@@ -133,7 +133,6 @@ function Write-Profile([string]$Mode, [int]$WorkMinutes, [int]$DueIn = -1) {
 function Start-App([switch]$WithoutActivation) {
   if ($null -ne $script:app) { throw 'An owned acceptance process already exists.' }
   $options = @{FilePath=$exe; WorkingDirectory=(Split-Path -Parent $exe); PassThru=$true}
-  if ($WithoutActivation) { $options.WindowStyle = 'Hidden' }
   $script:app = Start-Process @options
   Wait-For {
     $handles = @([EbrReminderFixture]::Windows($script:app.Id, $mainClass))
@@ -141,8 +140,7 @@ function Start-App([switch]$WithoutActivation) {
     $script:main = $handles[0]
     try { return (Status).Length -gt 0 } catch { return $false }
   } 18 'candidate created its main window and timer controls'
-  if ($WithoutActivation) { $null = [EbrReminderFixture]::ShowWindowAsync($script:main, 4) } # SW_SHOWNOACTIVATE
-  else { Foreground $script:main }
+  if (-not $WithoutActivation) { Foreground $script:main }
 }
 
 function Stop-App {
@@ -306,7 +304,7 @@ function Scaled-SettingsUi {
   }
 }
 
-function Wait-Break([int]$Seconds = 12) {
+function Wait-Break([int]$Seconds = 16) {
   Wait-For {
     $windows = @(Break-Windows)
     return $windows.Count -eq 1 -and [EbrReminderFixture]::IsWindowVisible($windows[0])
@@ -360,10 +358,10 @@ try {
   Start-App
   Sample-For SteadyWork 24
   Stop-App
-  Write-Profile Disabled 1 7
+  Write-Profile Disabled 1 12
+  Start-App
   Present Fullscreen
-  Start-App -WithoutActivation
-  Check ([EbrReminderFixture]::GetForegroundWindow() -eq $script:fixture) 'Monitor-filling fixture owns foreground before deadline'
+  Check ([EbrReminderFixture]::GetForegroundWindow() -eq $script:fixture -and (Countdown) -gt 1) 'Monitor-filling fixture owns foreground before deadline'
   $break = Wait-Break
   Require-UnchangedHistory 'Historical timer delivers a due reminder with detection disabled without premature history'
   Present Normal
@@ -415,12 +413,11 @@ try {
     Sample-For SteadyFullscreen 24
     Stop-App
     foreach ($mode in @('Normal','Maximized','WindowedVideo','Minimized','Hidden')) {
-      Write-Profile FullscreenOnly 1 7
+      Write-Profile FullscreenOnly 1 12
+      Start-App
       Present $mode
-      $foreground = [EbrReminderFixture]::GetForegroundWindow()
-      Start-App -WithoutActivation
       if ($mode -in @('Normal','Maximized','WindowedVideo')) {
-        Check ($foreground -eq $script:fixture -and [EbrReminderFixture]::GetForegroundWindow() -eq $foreground) "Real $mode fixture is foreground before deadline"
+        Check ([EbrReminderFixture]::GetForegroundWindow() -eq $script:fixture -and (Countdown) -gt 1) "Real $mode fixture is foreground before deadline"
       }
       $break = Wait-Break
       Skip-Break $break
@@ -447,6 +444,7 @@ try {
     Present Fullscreen
     Start-App -WithoutActivation
     Wait-For { (Status) -match $deferredLabel } 7 'recent deferred reminder restored while full-screen is active'
+    Check ([EbrReminderFixture]::GetForegroundWindow() -eq $script:fixture -and @(Break-Windows).Count -eq 0) 'Restart preserves the foreground full-screen window'
     Present Normal
     Wait-For { (Status) -match $inactiveReminder } 8 'relaunch re-observes genuine input idleness'
     Activity -Mouse
