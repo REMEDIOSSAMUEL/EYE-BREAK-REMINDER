@@ -10,7 +10,6 @@
 #include <sstream>
 #include <iomanip>
 #include <map>
-#include <optional>
 
 namespace eye {
 enum class Phase { Work, Break, Snooze };
@@ -223,18 +222,17 @@ public:
         return observationChanged;
     }
     Snapshot snapshot()const{return{phase,paused||lockPause,nowRemaining(),duration,cycle,held,phase!=Phase::Break&&idle,fullscreen,pendingSince!=0};}
-    void observeEnvironment(std::optional<std::uint64_t> idleAgeMs,bool full,double idleBoundaryScale=1) {
+    void observeEnvironment(std::uint64_t idleAgeMs,bool full,double idleBoundaryScale=1) {
         const auto threshold=std::uint64_t(settings.idleThresholdMinutes)*60000;
-        const auto age=idleAgeMs.value_or(0);
         full=full&&settings.fullscreenDetection;
-        const bool nextIdle=settings.idleDetection&&!full&&age>=threshold;
+        const bool nextIdle=settings.idleDetection&&!full&&idleAgeMs>=threshold;
         const bool idleChanged=idle!=nextIdle;
         const bool pendingStatusChanged=pendingSince&&fullscreen!=full;
         if(idleChanged&&phase!=Phase::Break){
             const double now=monotonic();
             if(running()){
                 // Charge through the threshold in ordinary use. On leaving full screen, charge through the observation.
-                const double overshoot=nextIdle&&!fullscreen?double(age-threshold)/1000*idleBoundaryScale:0;
+                const double overshoot=nextIdle&&!fullscreen?double(idleAgeMs-threshold)/1000*idleBoundaryScale:0;
                 remaining=std::max(0.0,remaining-std::max(0.0,now-anchor-overshoot));
             }
             anchor=now;

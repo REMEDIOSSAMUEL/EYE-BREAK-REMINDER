@@ -244,9 +244,11 @@ function Settings-Ui {
   Check-SettingsLayout
   Check ((-not (Checked 140)) -and (-not (Checked 142))) 'Legacy profile defaults to both intelligent features off'
   $combo = Control 141
-  Check ((-not [EbrReminderFixture]::IsWindowEnabled($combo)) -and
-    [EbrReminderFixture]::Send($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 1) 'Disabled idle control retains two-minute default'
   Capture 'settings-dark-both-disabled'
+  $thresholdEditable = [EbrReminderFixture]::IsWindowEnabled($combo)
+  $thresholdIndex = [EbrReminderFixture]::Send($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+  Check $thresholdEditable 'Idle threshold is editable before idle detection is enabled'
+  Check ($thresholdIndex -eq 1) 'Idle threshold defaults to two minutes' "Selected index=$thresholdIndex"
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   foreach ($item in @(@(140,'Intelligent idle detection'), @(141,'Pause after inactivity'), @(142,'Full-screen application detection'))) {

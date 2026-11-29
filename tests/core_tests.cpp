@@ -202,7 +202,7 @@ void intelligentReminderTests(){
 
  block("idle work accounting, manual pause and active break");
  Settings idle;idle.idleDetection=true;idle.workMinutes=4;
- const auto sample=[](Fixture& f,std::optional<std::uint64_t> age,bool full=false,double scale=1){
+ const auto sample=[](Fixture& f,std::uint64_t age,bool full=false,double scale=1){
   f.e.observeEnvironment(age,full,scale);f.e.tick();
  };
  {
@@ -243,7 +243,7 @@ void intelligentReminderTests(){
   expect(!f.e.snapshot().idle&&f.e.snapshot().remaining==114,"turning off idle detection removes its hold");
   f.s.idleDetection=true;f.e.configure(f.s);sample(f,127000,false,0);
   expect(f.e.snapshot().idle&&f.e.snapshot().remaining==114,"enabling detection during inactivity preserves prior accounting");
-  sample(f,std::nullopt);
+  sample(f,0); // The Windows adapter uses zero when the API no longer supplies a reliable age.
   expect(!f.e.snapshot().idle&&f.e.snapshot().remaining==114,"expired idle observation fails open without adding idle time");
  }
  {

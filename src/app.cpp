@@ -1106,7 +1106,7 @@ public:
   if(!settings.idleDetection&&!settings.fullscreenDetection){
    if(nextEnvironmentPoll>0){
     nextEnvironmentPoll=0;fullscreenExitSince.reset();inputIdleClock.reset();
-    engine->observeEnvironment(std::nullopt,false);
+    engine->observeEnvironment(0,false);
    }
    return;
   }
@@ -1134,7 +1134,8 @@ public:
     nextEnvironmentPoll=now+double(400-exitAge)/1000*seconds;
    }else fullscreenExitSince.reset();
   }else fullscreenExitSince.reset();
-  engine->observeEnvironment(inputAge,fullscreen,accountIdleBoundary?seconds:0);
+  // Without a reliable age, let the ordinary countdown and delivery rules apply.
+  engine->observeEnvironment(inputAge.value_or(0),fullscreen,accountIdleBoundary?seconds:0);
  }
  void tickTimer(){
   if(quitting||updateExitPending)return;
