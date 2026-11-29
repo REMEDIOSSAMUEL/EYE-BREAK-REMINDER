@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import hashlib
 import json
+import re
 import socket
 import threading
 import time
@@ -22,7 +23,6 @@ from pathlib import Path
 
 REPOSITORY = "REMEDIOSSAMUEL/EYE-BREAK-REMINDER"
 VERSION = "v1.4.1"
-ASSET_ROOT = f"/{REPOSITORY}/releases/download/{VERSION}/"
 API_PATH = f"/repos/{REPOSITORY}/releases/latest"
 
 
@@ -66,7 +66,11 @@ def make_handler(
     manifest: Path | None = None,
     signature: Path | None = None,
     payload_delay: float = 0,
+    version: str = VERSION,
 ):
+    if not re.fullmatch(r"v[0-9]+\.[0-9]+\.[0-9]+", version):
+        raise ValueError("Expected an exact stable release tag.")
+    asset_root = f"/{REPOSITORY}/releases/download/{version}/"
     setup_path = setup_path.resolve(strict=True)
     app_path = app_path.resolve(strict=True)
     if redirect_marker is not None:
@@ -81,15 +85,15 @@ def make_handler(
         assets["EyeBreakReminder-UpdateManifest.json"] = manifest.resolve(strict=True)
         assets["EyeBreakReminder-UpdateManifest.sig"] = signature.resolve(strict=True)
     release = {
-        "tag_name": VERSION,
-        "html_url": f"https://github.com/{REPOSITORY}/releases/tag/{VERSION}",
+        "tag_name": version,
+        "html_url": f"https://github.com/{REPOSITORY}/releases/tag/{version}",
         "draft": False,
         "prerelease": False,
         "body": "Controlled production-updater transaction served only by an isolated Windows runner.",
         "assets": [
             {
                 "name": name,
-                "browser_download_url": f"https://github.com{ASSET_ROOT}{name}",
+                "browser_download_url": f"https://github.com{asset_root}{name}",
                 "size": path.stat().st_size,
                 "digest": f"sha256:{sha256(path)}",
             }
@@ -131,8 +135,8 @@ def make_handler(
                 self.wfile.write(encoded_release)
                 return
 
-            if host == "github.com" and self.path.startswith(ASSET_ROOT):
-                name = self.path[len(ASSET_ROOT):]
+            if host == "github.com" and self.path.startswith(asset_root):
+                name = self.path[len(asset_root):]
                 path = assets.get(name)
                 if path is not None and "/" not in name:
                     if name == "EyeBreakReminder-Setup-x64.exe" and redirect_marker is not None:
@@ -193,6 +197,7 @@ def main() -> int:
     )
     parser.add_argument("--manifest", type=Path)
     parser.add_argument("--signature", type=Path)
+    parser.add_argument("--version", default=VERSION)
     args = parser.parse_args()
 
     handler = make_handler(
@@ -204,6 +209,7 @@ def main() -> int:
         args.manifest,
         args.signature,
         payload_delay=0.12 if args.manifest else 0,
+        version=args.version,
     )
     servers = [
         TLSHTTPServer(("127.0.0.1", 443), handler),

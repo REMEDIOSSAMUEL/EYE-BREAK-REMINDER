@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.5.0
+
+- Add optional intelligent idle detection that pauses the work timer after a configurable period of input inactivity.
+- Add optional full-screen detection that counts viewing time and holds one due reminder, including its alarm, until it can be shown.
+- Show idle and deferred states on the Timer page and in the tray. Manual pause remains in effect until resumed.
+- Keep both options off by default and preserve existing preferences and break history.
+
 ## 1.4.2
 
 - Correct updater dialog theme painting, radio styling, release-note formatting, download size precision and clipped download instructions.

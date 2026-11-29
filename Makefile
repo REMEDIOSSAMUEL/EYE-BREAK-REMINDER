@@ -7,6 +7,7 @@ STRIP ?= x86_64-w64-mingw32-strip
 UPDATER_SMOKE_ARGS ?=
 FLAGS = -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -mwindows -static -static-libgcc -static-libstdc++ -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE
 LIBS = -lcomctl32 -lcomdlg32 -ldwmapi -lwtsapi32 -lwinmm -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -ladvapi32 -luxtheme -lwinhttp -lversion -lbcrypt
+APP_HEADERS = src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp
 .PHONY: all test package gui-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
 all: test release/EyeBreakReminder.exe
 release:
@@ -15,12 +16,12 @@ build:
 	mkdir -p build
 release/resources.o: src/resources.rc src/app.manifest $(wildcard assets/*.ico assets/*.wav) | release
 	$(WINDRES) src/resources.rc -O coff -o $@
-release/EyeBreakReminder.exe: src/app.cpp src/core.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp release/resources.o
+release/EyeBreakReminder.exe: src/app.cpp $(APP_HEADERS) release/resources.o
 	$(CROSS_CXX) $(FLAGS) src/app.cpp release/resources.o -o $@ $(LIBS) -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--no-insert-timestamp
 	$(STRIP) --preserve-dates $@
 build/gui-test: | build
 	mkdir -p $@
-build/gui-test/EyeBreakReminder.exe: src/app.cpp src/core.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp release/resources.o | build/gui-test
+build/gui-test/EyeBreakReminder.exe: src/app.cpp $(APP_HEADERS) release/resources.o | build/gui-test
 	$(CROSS_CXX) $(FLAGS) -DEYEBREAK_TEST_BUILD src/app.cpp release/resources.o -o $@ $(LIBS) -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--no-insert-timestamp
 	$(STRIP) --preserve-dates $@
 gui-test: build/gui-test/EyeBreakReminder.exe
@@ -40,7 +41,7 @@ build/updater-failing-installer-resources.o: tests/updater_failing_installer.rc 
 build/updater-failing-installer.exe: tests/updater_failing_installer.cpp build/updater-failing-installer-resources.o | build
 	$(CROSS_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -mwindows -static -static-libgcc -static-libstdc++ $^ -o $@ -ladvapi32
 updater-test-artifacts: build/updater-failing-installer.exe
-tests/core-tests: tests/core_tests.cpp src/core.hpp src/update_presentation.hpp
+tests/core-tests: tests/core_tests.cpp src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/update_presentation.hpp
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
 test: tests/core-tests build/updater-metadata-tests package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test
 	./tests/core-tests

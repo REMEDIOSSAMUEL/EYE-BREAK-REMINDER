@@ -1,4 +1,6 @@
 #include "../src/core.hpp"
+#include "../src/fullscreen.hpp"
+#include "../src/input_idle.hpp"
 #include "../src/theme.hpp"
 #include "../src/update_checker.hpp"
 #include "../src/update_presentation.hpp"
@@ -21,6 +23,7 @@ struct Fixture {double mono=0;std::int64_t wall=1791288000,zone=0,dstFrom=0,dstT
  void advance(double seconds){mono+=seconds;wall+=static_cast<std::int64_t>(seconds);} };
 void geometryTests();
 void scheduleTests();
+void intelligentReminderTests();
 int main(int argc,char**argv){
  block("theme palette contrast and Windows preference resolution");
  for(auto mode:{theme::Mode::Light,theme::Mode::Dark,theme::Mode::HighContrastDark,theme::Mode::HighContrastLight}){
@@ -139,6 +142,7 @@ int main(int argc,char**argv){
  {Fixture f;f.e.takeBreak();auto saved=f.e.save();f.advance(100);Fixture g;g.wall=f.wall;g.e.restore(saved);g.advance(100);g.e.tick();expect(g.completions==0,"restart recovery of an interrupted break plays no completion alarm");}
  {Fixture f;f.e.takeBreak();f.advance(20);f.e.tick();f.advance(1200);f.e.tick();auto second=f.e.snapshot().cycle;f.advance(20);f.e.tick();expect(f.completions==2&&f.completedCycle==second,"each completed break announces separately");}
  scheduleTests();
+ intelligentReminderTests();
  block("scrolling model");
  // Scrolling model: wheel accumulation, bounded targets, short animation.
  {ScrollModel m;m.setRange(500);for(int i=0;i<10;++i)m.wheel(-12,60,false);expect(m.position()==60&&m.target()==60,"ten high-resolution wheel events accumulate exactly one notch");}
@@ -156,6 +160,189 @@ int main(int argc,char**argv){
   for(std::size_t i=0;i<accounts.size();++i){int end=i+1<accounts.size()?accounts[i+1].checksAtStart:checks;std::cout<<std::left<<std::setw(48)<<accounts[i].name<<std::right<<std::setw(7)<<end-accounts[i].checksAtStart<<" assertions"<<std::setw(7)<<accounts[i].combinations<<" combinations\n";}
  }
  std::cout<<"PASS: "<<checks<<" core assertions executed.\n";
+}
+
+void intelligentReminderTests(){
+ block("intelligent reminders — legacy settings and thresholds");
+ Settings settings;
+ expect(decodeSettings("workMinutes=42\ncustomPreference=keep me\n",settings)&&
+        !settings.idleDetection&&!settings.fullscreenDetection&&settings.idleThresholdMinutes==2,"legacy settings keep both detections off");
+ for(int minutes:idleThresholdChoices){
+  settings.idleDetection=true;settings.idleThresholdMinutes=minutes;settings.fullscreenDetection=minutes!=2;
+  Settings restored;
+  expect(decodeSettings(encodeSettings(settings),restored)&&restored.idleDetection&&restored.fullscreenDetection==(minutes!=2)&&
+         restored.idleThresholdMinutes==minutes&&restored.workMinutes==42&&restored.legacySettings==settings.legacySettings,
+         "independent detection preferences and unrelated settings round-trip");
+ }
+ for(auto value:{"-1","4","0","16","120junk","unknown","9999999999999999999999"}){
+  Settings recovered;
+  expect(decodeSettings(std::string("workMinutes=42\nidleThresholdMinutes=")+value+"\nidleDetection=invalid\nfullscreenDetection=3\n",recovered)&&
+         recovered.idleThresholdMinutes==2&&!recovered.idleDetection&&!recovered.fullscreenDetection&&recovered.workMinutes==42,
+         "invalid new keys safely default without rejecting existing preferences");
+ }
+
+ block("session input age — wraparound, timestamp anomalies and API failure");
+ InputIdleClock input;
+ const auto wrap=std::uint64_t{1}<<32;
+ expect(!input.observe(30,std::nullopt),"unavailable initial input has no idle estimate");
+ expect(!input.observe(31,40),"future input stamp cannot become a false idle measurement");
+ expect(input.observe(32,30)==2&&input.observe(32,29)==2,"older input stamp cannot erase recent activity");
+ expect(input.observe(120029,30)==119999&&input.observe(120030,30)==120000,"input age resolves the exact inactivity boundary");
+ expect(input.observe(121030,std::nullopt)==120000&&!input.observe(121530,std::nullopt),"brief failures retain the last age, then fail open");
+ expect(input.observe(121531,121500)==31,"fresh activity recovers after failure");
+ expect(!input.observe(9,8)&&input.observe(10,8)==2,"unexpected uptime regression resets the estimate safely");
+ input.reset();
+ expect(input.observe(wrap-5,std::uint32_t(wrap-15))==10&&input.observe(wrap+5,std::uint32_t(wrap-15))==20&&
+        input.observe(wrap+50,40)==10,"input age crosses a 32-bit counter wrap and recognizes fresh input");
+ expect(input.observe(2*wrap+50,40)==wrap+10,"unchanged input remains idle across an entire subsequent wrap");
+ input.reset();
+ expect(input.observe(wrap+5,std::uint32_t(wrap-15))==20,"first observation can resolve a recent input before a wrap");
+ input.reset();
+ expect(!input.observe(wrap,std::uint32_t(wrap/2)),"ambiguous half-wrap age is unavailable");
+
+ block("idle work accounting, manual pause and active break");
+ Settings idle;idle.idleDetection=true;idle.workMinutes=4;
+ const auto sample=[](Fixture& f,std::optional<std::uint64_t> age,bool full=false,double scale=1){
+  f.e.observeEnvironment(age,full,scale);f.e.tick();
+ };
+ {
+  Fixture off;off.advance(1200);sample(off,900000,true);
+  expect(off.reminders==1&&off.alarms==1&&!off.e.snapshot().idle&&!off.e.snapshot().fullscreen,"disabled options preserve ordinary reminder delivery");
+ }
+ {
+  Fixture f(idle);
+  f.advance(119);sample(f,119000);
+  expect(!f.e.snapshot().idle&&f.e.snapshot().remaining==121,"inactive grace counts as work");
+  f.advance(1);sample(f,120000);
+  const auto cycle=f.e.snapshot().cycle;
+  expect(f.e.snapshot().idle&&!f.e.snapshot().paused&&f.e.snapshot().remaining==120,"exact threshold creates only an automatic hold");
+  f.advance(600);sample(f,720000);f.wall-=10000;f.e.tick();
+  expect(f.e.snapshot().remaining==120&&f.reminders==0&&f.records.empty(),"extended idle and wall-clock changes leave work and history unchanged");
+  sample(f,0);f.advance(30);sample(f,30000);
+  expect(f.e.snapshot().cycle==cycle&&f.e.snapshot().remaining==90&&!f.e.snapshot().idle,"activity resumes the same interval from its frozen value");
+ }
+ {
+  Fixture f(idle);f.advance(121);sample(f,121000);
+  expect(f.e.snapshot().remaining==120,"a delayed idle sample charges only through the threshold");
+  f.e.pause();sample(f,0);f.advance(15);sample(f,15000);
+  expect(f.e.snapshot().paused&&f.e.snapshot().remaining==120,"real input cannot clear a manual pause");
+  f.e.resume();f.advance(5);sample(f,0);
+  expect(f.e.snapshot().remaining==115,"manual Resume clears only the manual pause");
+  f.e.pause();f.s.idleDetection=false;f.e.configure(f.s);sample(f,300000);
+  expect(f.e.snapshot().paused&&f.e.snapshot().remaining==115,"disabling idle detection cannot clear a manual pause");
+ }
+ {
+  Fixture f(idle);f.advance(120);sample(f,120000);
+  f.s.idleThresholdMinutes=5;expect(f.e.configure(f.s),"a live threshold change requests a fresh observation");
+  sample(f,120000,false,0);f.advance(5);sample(f,125000);
+  expect(!f.e.snapshot().idle&&f.e.snapshot().remaining==115,"raising the threshold resumes from preserved work");
+  f.s.idleThresholdMinutes=1;f.e.configure(f.s);sample(f,125000,false,0);
+  expect(f.e.snapshot().idle&&f.e.snapshot().remaining==115,"lowering the threshold acts prospectively");
+  f.s.idleDetection=false;f.e.configure(f.s);sample(f,126000,false,0);
+  f.advance(1);
+  expect(!f.e.snapshot().idle&&f.e.snapshot().remaining==114,"turning off idle detection removes its hold");
+  f.s.idleDetection=true;f.e.configure(f.s);sample(f,127000,false,0);
+  expect(f.e.snapshot().idle&&f.e.snapshot().remaining==114,"enabling detection during inactivity preserves prior accounting");
+  sample(f,std::nullopt);
+  expect(!f.e.snapshot().idle&&f.e.snapshot().remaining==114,"expired idle observation fails open without adding idle time");
+ }
+ {
+  Fixture f(idle);sample(f,300000,false,0);
+  expect(f.e.snapshot().remaining==240&&f.e.snapshot().idle,"starting while inactive preserves the full fresh interval");
+  f.e.takeBreak();f.advance(21);sample(f,321000);
+  expect(f.reminders==1&&f.completions==1&&f.records.size()==1&&f.records[0].completed&&
+         f.e.snapshot().idle&&f.e.snapshot().remaining==240,"an explicit break completes normally and the next interval respects idle state");
+  for(int cycle=0;cycle<4;++cycle){
+   sample(f,0);f.advance(2);sample(f,121000);f.advance(300);sample(f,421000);
+  }
+  expect(f.reminders==1&&f.records.size()==1&&f.e.snapshot().remaining==236,"repeated activity transitions do not create additional breaks or history");
+ }
+
+ block("full-screen foreground eligibility and monitor geometry");
+ FullscreenWindow window;
+ window.visible=true;
+ for(const auto& bounds:{FullscreenRect{0,0,1920,1080},FullscreenRect{1920,0,4480,1440},FullscreenRect{-2560,-360,0,1080}}){
+  window.monitor=bounds;window.frame=bounds;
+  expect(isFullscreenWindow(window),"borderless browser, game or presentation frame matches its physical monitor");
+  window.frame.bottom-=1;
+  expect(!isFullscreenWindow(window),"windowed or work-area video leaves an unmatched monitor edge");
+  window.frame=bounds;window.frame.right+=1;
+  expect(!isFullscreenWindow(window),"a window extending onto another monitor is not a monitor match");
+  window.frame=bounds;window.framed=true;
+  expect(!isFullscreenWindow(window),"ordinary framed maximized window is excluded even with auto-hidden taskbar geometry");
+  window.framed=false;
+ }
+ for(auto flag:{&FullscreenWindow::minimized,&FullscreenWindow::cloaked,&FullscreenWindow::desktopOrShell,
+                &FullscreenWindow::ownProcess,&FullscreenWindow::auxiliary}){
+  auto excluded=window;excluded.*flag=true;
+  expect(!isFullscreenWindow(excluded),"ineligible foreground window cannot suppress a reminder");
+ }
+ window.visible=false;
+ expect(!isFullscreenWindow(window)&&!isFullscreenWindow({}),"hidden or unavailable foreground observations fail open");
+
+ block("combined deferral, schedule, snooze and checkpoint transitions");
+ Settings both;both.idleDetection=true;both.fullscreenDetection=true;both.workMinutes=3;
+ {
+  Fixture f(both);sample(f,0,true);f.advance(150);sample(f,150000,true);
+  expect(f.e.snapshot().remaining==30&&!f.e.snapshot().idle&&f.reminders==0,"full screen takes precedence over idle and keeps charging work");
+  f.advance(30);sample(f,180000,true);
+  const auto dueCycle=f.e.snapshot().cycle;
+  expect(f.e.snapshot().pending&&f.e.snapshot().phase==Phase::Work&&f.reminders==0&&f.alarms==0&&f.records.empty(),
+         "a due full-screen reminder freezes at zero before break, notification, audio or history");
+  for(int i=0;i<4;++i){f.advance(3600);sample(f,3600000,true);}
+  expect(f.e.snapshot().remaining==0&&f.e.snapshot().cycle==dueCycle&&f.reminders==0,"long full-screen use retains one pending cycle");
+  sample(f,4000000);expect(f.e.snapshot().idle&&f.e.snapshot().pending&&f.reminders==0,"leaving full screen while idle retains the reminder");
+  f.e.pause();sample(f,0);expect(f.e.snapshot().paused&&f.e.snapshot().pending&&f.reminders==0,"activity leaves a manually paused reminder pending");
+  f.s.schedule.enabled=true;f.s.schedule.days.fill(false);f.e.configure(f.s);f.e.resume();sample(f,0);
+  expect(!f.e.snapshot().paused&&f.e.snapshot().held&&f.e.snapshot().pending&&f.reminders==0,"schedule suppression survives explicit resume");
+  f.s.schedule.enabled=false;f.e.configure(f.s);sample(f,0);
+  expect(!f.e.snapshot().pending&&f.e.snapshot().phase==Phase::Break&&f.reminders==1&&f.alarms==1&&
+         f.e.snapshot().cycle==dueCycle+1&&f.records.empty(),"all gates clear and deliver one paused reminder without recording a break");
+  f.advance(5);sample(f,3600000,true);
+  expect(f.e.snapshot().phase==Phase::Break&&f.e.snapshot().remaining==15&&f.reminders==1,"new environmental conditions leave an active break running");
+  f.advance(15);sample(f,3600000);
+  expect(f.records.size()==1&&f.records[0].completed&&f.e.snapshot().idle&&f.e.snapshot().remaining==180&&f.reminders==1,
+         "only the completed active break writes history");
+ }
+ {
+  Settings full=both;full.idleDetection=false;
+  Fixture f(full);f.e.takeBreak();f.e.snooze(1);f.advance(60);sample(f,99999999,true);
+  expect(f.e.snapshot().phase==Phase::Snooze&&f.e.snapshot().pending&&!f.e.snapshot().idle&&f.reminders==1,"snoozed reminder uses the same deferral slot");
+  f.e.pause();sample(f,0,false);expect(f.e.snapshot().paused&&f.e.snapshot().pending&&f.reminders==1,"full-screen exit while manually paused cannot present reminder");
+  f.e.resume();expect(f.reminders==2&&!f.e.snapshot().pending,"resume delivers the pending snoozed reminder once");
+  f.e.reset();f.advance(180);sample(f,0,true);f.s.fullscreenDetection=false;f.e.configure(f.s);sample(f,0,true);
+  expect(f.reminders==3&&!f.e.snapshot().pending&&f.records.size()==1&&!f.records[0].completed,
+         "disabling full-screen detection delivers once; only an explicit reset of a break writes a skipped record");
+ }
+ {
+  Fixture f(both);f.advance(90);sample(f,300000,true);sample(f,300000,false);
+  expect(f.e.snapshot().idle&&f.e.snapshot().remaining==90,"full-screen exit does not rewind viewing time");
+  Saved saved;expect(decodeTimer(encodeTimer(f.e.save()),saved)&&saved.idle&&!saved.pendingSince,"idle checkpoint keeps an idle-at-save marker");
+  Fixture restored(both,f.wall+360);sample(restored,660000,false,0);
+  expect(restored.e.restore(saved)&&restored.e.snapshot().idle&&restored.e.snapshot().remaining==90,"idle downtime is not charged on restart");
+  sample(restored,0);restored.advance(2);
+  expect(restored.e.snapshot().remaining==88&&restored.reminders==0,"active relaunch resumes the preserved remaining work");
+ }
+ {
+  Fixture f(both);sample(f,0,true);f.advance(180);
+  Saved saved;expect(decodeTimer(encodeTimer(f.e.save()),saved)&&saved.pendingSince==f.wall,"checkpoint before a queued due tick captures a suppressed deadline");
+  f.e.tick();f.e.pause();saved=f.e.save();
+  Fixture restored(both,f.wall+360);expect(restored.e.restore(saved),"fresh pending checkpoint restores");
+  sample(restored,360000);expect(restored.e.snapshot().paused&&restored.e.snapshot().pending&&restored.reminders==0,"manual pause and pending reminder survive relaunch");
+  restored.e.resume();sample(restored,0);sample(restored,0);
+  expect(restored.reminders==1&&restored.alarms==1&&restored.records.empty(),"restore delivers the pending reminder exactly once after activity");
+  Fixture stale(both,f.wall+86400);
+  expect(stale.e.restore(saved)&&stale.e.snapshot().remaining==180&&!stale.e.snapshot().pending&&stale.e.snapshot().paused,
+         "stale pending checkpoint starts a fresh interval and respects manual pause");
+  expect(!decodeTimer("0 0 0 180 7 1791288000 env1 2 0",saved),"invalid checkpoint extension is rejected");
+ }
+ {
+  Fixture f(both);f.advance(120);sample(f,120000);f.e.suspend(true);f.advance(3600);
+  f.e.wake(false);sample(f,3720000,false,0);
+  expect(f.e.snapshot().idle&&f.e.snapshot().remaining==60&&f.reminders==0,"lock and wake preserve idle work and use a fresh observation");
+  sample(f,0);f.e.suspend(false);f.mono+=10;f.wall+=3600;f.e.wake(false);sample(f,0,false,0);
+  expect(f.e.snapshot().remaining==50&&f.reminders==0,"with intelligent features, wake accounting uses the monotonic elapsed time");
+ }
 }
 
 // ============================================================================================================================
