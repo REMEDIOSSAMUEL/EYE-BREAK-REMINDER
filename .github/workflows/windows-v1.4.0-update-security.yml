@@ -13,6 +13,7 @@ on:
       - 'src/update_client.hpp'
       - 'src/update_coordinator.hpp'
       - 'tests/updater_windows_tests.cpp'
+      - 'tests/build_production_trust_baseline.ps1'
       - 'tests/windows_signed_update_gui_acceptance.ps1'
       - 'tests/windows_dns_failure_gui_acceptance.ps1'
       - '.github/workflows/windows-v1.4.0-update-security.yml'
@@ -75,7 +76,9 @@ jobs:
       - name: Run isolated updater and SEC-028 side-effect matrix
         shell: pwsh
         run: |
-          $env:EBR_TEST_PREVIOUS_APP = Join-Path $PWD 'build\gui-test\EyeBreakReminder.exe'
+          $ErrorActionPreference = 'Stop'
+          & .\tests\build_production_trust_baseline.ps1 -BaselineVersion '1.4.0'
+          $env:EBR_TEST_PREVIOUS_APP = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-ProductionTrust-Baseline-1.4.0\release\EyeBreakReminder.exe'
           & .\build\updater-windows-tests.exe
 
       - name: Verify the retained authoritative production candidate run and artifact

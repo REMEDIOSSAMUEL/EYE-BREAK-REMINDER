@@ -109,7 +109,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        kind: [installed, portable]
+        include:
+          - kind: installed
+            scenario: SignedPreserve
+            evidence: installed
+          - kind: portable
+            scenario: SignedPreserve
+            evidence: portable
+          - kind: installed
+            scenario: SignedClean
+            evidence: installed-clean
     runs-on: windows-2025
     timeout-minutes: 25
     steps:
@@ -162,6 +171,7 @@ jobs:
         shell: pwsh
         env:
           PACKAGE_KIND: ${{ matrix.kind }}
+          UPDATE_SCENARIO: ${{ matrix.scenario }}
         run: |
           $ErrorActionPreference = 'Stop'
           $base = 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.2'
@@ -175,7 +185,7 @@ jobs:
               (Get-FileHash $setup).Hash -cne '1B4FEB491B9262B2B8B420BE2EE2ED5BAC568350D8B860D67984254E904B8ED2') { throw 'Public predecessor hash mismatch.' }
           $release = Join-Path $PWD 'signed-candidate/release'
           $parameters = @{
-            Scenario = 'SignedPreserve'
+            Scenario = $env:UPDATE_SCENARIO
             PackageKind = $env:PACKAGE_KIND
             ExpectedBaselineVersion = '1.4.2'
             ExpectedSuccessorVersion = '1.5.0'
@@ -192,7 +202,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: EyeBreakReminder-v1.5.0-evidence-${{ matrix.kind }}
+          name: EyeBreakReminder-v1.5.0-evidence-${{ matrix.evidence }}
           path: build/v1.5.0-updater-evidence/
           if-no-files-found: error
           retention-days: 90

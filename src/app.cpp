@@ -84,7 +84,7 @@ public:
  double nextEnvironmentPoll=0,nextScheduleCheck=0;
  std::optional<std::uint64_t> fullscreenExitSince;
  // Dynamic Annotation gives schedule fields full accessible names ("Monday, period 1, start time") beyond their short visible labels.
- IAccPropServices* accessibility{};std::vector<HWND> annotated;
+ IAccPropServices* accessibility{};std::vector<std::pair<HWND,MSAAPROPID>> annotated;
  std::atomic_bool updateCheckActive{false};std::thread updateCheckWorker;std::shared_ptr<UpdateDispatch> updateDispatch;std::wstring updateReleaseUrl;std::string dismissedUpdateVersion;std::optional<UpdateMessage> deferredAutomaticUpdate;bool updateExitPending=false;
  static Application* app;
  int px(double value)const{return geometry::scaled(value,int(dpi));}
@@ -361,11 +361,14 @@ public:
  }
  void number(const wchar_t*labelText,int id,int value,int low,int high){label(labelText,Kind::Caption);HWND h=control(L"EDIT",std::to_wstring(value).c_str(),ES_NUMBER|ES_AUTOHSCROLL,id,2,Kind::Field,settingsPane);SendMessageW(h,EM_SETLIMITTEXT,3,0);SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(10),px(10)));
   HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
- void accessibleName(HWND h,const std::wstring&name){
+ void accessibleName(HWND h,const std::wstring&name,const MSAAPROPID&property=PROPID_ACC_NAME){
   if(!accessibility&&FAILED(CoCreateInstance(CLSID_AccPropServices,nullptr,CLSCTX_INPROC_SERVER,IID_IAccPropServices,reinterpret_cast<void**>(&accessibility))))accessibility=nullptr;
-  if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,name.c_str())))annotated.push_back(h);
+  if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),property,name.c_str())))annotated.emplace_back(h,property);
  }
-  void clearAccessibleNames(){if(accessibility){for(HWND h:annotated){MSAAPROPID name=PROPID_ACC_NAME;accessibility->ClearHwndProps(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),&name,1);}}annotated.clear();}
+ void clearAccessibleNames(){
+  if(accessibility)for(auto&[window,property]:annotated)accessibility->ClearHwndProps(window,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),&property,1);
+  annotated.clear();
+ }
  // Inline row parts for the weekly hours. A row starts with an indented label; the label is kept on the same line as its field.
  void rowLabel(const wchar_t*text,int day,bool first){label(text,Kind::Inline);auto&c=controls.back();c.sameRow=!first;c.indent=first;c.keep=true;c.group=day;}
  void timeField(int id,int minutes,int day,const std::wstring&name){
@@ -709,8 +712,13 @@ public:
   std::vector<std::wstring> idleThresholdLabels;
   for(int minutes:idleThresholdChoices)idleThresholdLabels.push_back(std::to_wstring(minutes)+(minutes==1?L" minute":L" minutes"));
   auto idleThreshold=std::find(idleThresholdChoices.begin(),idleThresholdChoices.end(),settings.idleThresholdMinutes);
-  combo(L"Pause after inactivity",IDLE_THRESHOLD,idleThresholdLabels,int(idleThreshold-idleThresholdChoices.begin()));
-  accessibleName(find(IDLE_THRESHOLD),L"Pause after inactivity");
+  constexpr wchar_t idleThresholdLabel[]=L"Pause after inactivity";
+  combo(idleThresholdLabel,IDLE_THRESHOLD,idleThresholdLabels,int(idleThreshold-idleThresholdChoices.begin()));
+  HWND idleThresholdControl=find(IDLE_THRESHOLD);
+  accessibleName(idleThresholdControl,idleThresholdLabel);
+  // The native UI Automation provider exposes the current selection as its
+  // name unless the label is set on its own Name property.
+  accessibleName(idleThresholdControl,idleThresholdLabel,Name_Property_GUID);
   checkbox(L"Full-screen application detection",FULLSCREEN_DETECTION,2,settings.fullscreenDetection,settingsPane);
   hint(L"The work timer continues during full-screen use. A due reminder waits until you leave full-screen mode and can receive it.",true);
   label(L"Break window",Kind::Heading);

@@ -4,7 +4,7 @@
 
 - Add optional intelligent idle detection that pauses the work timer after a configurable period of input inactivity.
 - Add optional full-screen detection that counts viewing time and holds one due reminder, including its alarm, until it can be shown.
-- Show idle and deferred states on the Timer page and in the tray. Manual pause remains in effect until resumed.
+- Show idle and deferred states on the Timer page and in the tray. Detection preserves an explicit manual pause.
 - Keep both options off by default and preserve existing preferences and break history.
 
 ## 1.4.2

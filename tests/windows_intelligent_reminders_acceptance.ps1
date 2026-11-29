@@ -34,6 +34,7 @@ $settingsPath = Join-Path $profile 'settings.ini'
 $historyPath = Join-Path $profile 'history.dat'
 $utf8 = [Text.UTF8Encoding]::new($false)
 $events = [Collections.Generic.List[object]]::new()
+$visualFailures = [Collections.Generic.List[object]]::new()
 $samples = [Collections.Generic.List[object]]::new()
 $captures = [Collections.Generic.List[object]]::new()
 $runClock = [Diagnostics.Stopwatch]::StartNew()
@@ -107,10 +108,10 @@ function Present([EbrReminderFixture+Mode]$Mode) {
   if ($Mode -ne 'Hidden' -and $Mode -ne 'Minimized') { Foreground $script:fixture }
 }
 
-function Write-Profile([string]$Mode, [int]$WorkMinutes, [int]$DueIn = -1) {
+function Write-Profile([string]$Mode, [int]$WorkMinutes, [int]$DueIn = -1, [int]$Theme = 2) {
   if ($null -ne $script:app) { throw 'Stop the disposable test process before seeding fixtures.' }
   $script:mode = $Mode
-  $entries = @("workMinutes=$WorkMinutes", 'breakSeconds=30', 'theme=2', 'alarm=0', 'notifications=0',
+  $entries = @("workMinutes=$WorkMinutes", 'breakSeconds=30', "theme=$Theme", 'alarm=0', 'notifications=0',
     'snooze=1', 'autoStart=1', 'startup=0', 'tray=0', 'restore=1', 'history=1', 'trayExplained=1',
     'autoCheckUpdates=0', 'autoDownloadUpdates=0')
   if ($Mode -ne 'LegacySettings' -and -not $Baseline) {
@@ -152,6 +153,17 @@ function Stop-App {
   $script:app.Dispose()
   $script:app = $null
   $script:main = [IntPtr]::Zero
+}
+
+function Test-VisualCase([string]$Name, [scriptblock]$Case) {
+  try {
+    & $Case
+  } catch {
+    $visualFailures.Add([pscustomobject]@{Name=$Name; Error=$_.ToString(); Location=$_.ScriptStackTrace})
+    Write-Warning "$Name failed: $_"
+  } finally {
+    Stop-App
+  }
 }
 
 function Activity([switch]$Mouse) {
@@ -241,10 +253,10 @@ function Check-SettingsLayout {
 function Settings-Ui {
   Click 12
   Click 133
+  Capture 'settings-dark-both-disabled'
   Check-SettingsLayout
   Check ((-not (Checked 140)) -and (-not (Checked 142))) 'Legacy profile defaults to both intelligent features off'
   $combo = Control 141
-  Capture 'settings-dark-both-disabled'
   $thresholdEditable = [EbrReminderFixture]::IsWindowEnabled($combo)
   $thresholdIndex = [EbrReminderFixture]::Send($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
   Check $thresholdEditable 'Idle threshold is editable before idle detection is enabled'
@@ -296,8 +308,8 @@ function Scaled-SettingsUi {
     Start-App
     Click 12
     Click 133
-    Check-SettingsLayout
     Capture 'settings-light-125-percent-text'
+    Check-SettingsLayout
     Stop-App
   } finally {
     if ($null -eq $original) { $key.DeleteValue('TextScaleFactor', $false) }
@@ -370,10 +382,15 @@ try {
   Skip-Break $break
   Stop-App
   if (-not $Baseline) {
-    Write-Profile LegacySettings 5
-    Start-App
-    Settings-Ui
-    Scaled-SettingsUi
+    Test-VisualCase 'Intelligent reminders settings' {
+      Write-Profile LegacySettings 5
+      Start-App
+      Settings-Ui
+    }
+    Test-VisualCase 'Intelligent reminders at 125% text scale' {
+      Write-Profile Both 5 -Theme 1
+      Scaled-SettingsUi
+    }
 
     Write-Profile IdleOnly 5
     Present Normal
@@ -500,7 +517,9 @@ try {
   }
   [EbrReminderFixture]::Stop()
   $summary = [ordered]@{
-    Status=if ($failure) { 'FAIL' } else { 'PASS' }; Failure=if ($failure) { $failure.ToString() } else { $null }
+    Status=if ($failure -or $visualFailures.Count) { 'FAIL' } else { 'PASS' }
+    Failure=if ($failure) { $failure.ToString() } else { $null }
+    VisualFailures=$visualFailures.ToArray()
     Version=$expectedVersion; SHA256=$digest; OsVersion=[Environment]::OSVersion.Version.ToString()
     DisplayCount=[EbrReminderFixture]::GetSystemMetrics(80)
     Executable=$exe; ForegroundFixture='Win32 window owned by the test process'; RuntimeSeconds=$runClock.Elapsed.TotalSeconds
@@ -512,3 +531,4 @@ try {
   $samples | Export-Csv -LiteralPath (Join-Path $evidence 'resources.csv') -NoTypeInformation -Encoding utf8
 }
 if ($failure) { throw $failure }
+if ($visualFailures.Count) { throw "Visual acceptance failed: $($visualFailures.Name -join ', ')." }

@@ -19,7 +19,8 @@ $appKey='HKCU:\Software\EyeBreakReminder';$uninstallKey='HKCU:\Software\Microsof
 if((Test-Path -LiteralPath $appKey) -or (Test-Path -LiteralPath $uninstallKey)){throw 'Refusing to run with pre-existing Eye Break Reminder registry state.'}
 
 $testApp=[IO.Path]::GetFullPath($TestApplication)
-if(-not(Test-Path -LiteralPath $testApp -PathType Leaf) -or (Get-Item -LiteralPath $testApp).VersionInfo.ProductVersion -notmatch '^1\.4\.0(\.0)?$'){throw 'The DNS GUI test requires the isolated v1.4.0 test integration executable.'}
+$checkoutVersion=(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()
+if($checkoutVersion -cnotmatch '^\d+\.\d+\.\d+$' -or -not(Test-Path -LiteralPath $testApp -PathType Leaf) -or (Get-Item -LiteralPath $testApp).VersionInfo.ProductVersion -notin @($checkoutVersion,"$checkoutVersion.0")){throw "The DNS GUI test requires the isolated v$checkoutVersion test integration executable."}
 $evidence=[IO.Path]::GetFullPath($EvidencePath);$evidenceRoot=[IO.Path]::GetFullPath((Join-Path (Get-Location) 'build/v1.4.0-updater-evidence'))
 if(-not $evidence.StartsWith($evidenceRoot.TrimEnd('\')+'\',[StringComparison]::OrdinalIgnoreCase)){throw 'Evidence must remain under build/v1.4.0-updater-evidence.'}
 
