@@ -41,7 +41,9 @@ class Provider final : public IRawElementProviderSimple,
                        public IInvokeProvider,
                        public ISelectionItemProvider,
                        public IToggleProvider,
-                       public IRangeValueProvider {
+                       public IRangeValueProvider,
+                       public IExpandCollapseProvider,
+                       public IValueProvider {
 public:
     Provider(HWND window, Kind kind, bool stripMnemonic, const wchar_t* accessibleName)
         : window_(window), kind_(kind), stripMnemonic_(stripMnemonic), accessibleName_(accessibleName ? accessibleName : L"") {}
@@ -59,6 +61,10 @@ public:
             *result = static_cast<IToggleProvider*>(this);
         } else if (kind_ == Kind::Progress && IsEqualIID(iid, IID_IRangeValueProvider)) {
             *result = static_cast<IRangeValueProvider*>(this);
+        } else if (kind_ == Kind::NamedComboBox && IsEqualIID(iid, IID_IExpandCollapseProvider)) {
+            *result = static_cast<IExpandCollapseProvider*>(this);
+        } else if (kind_ == Kind::NamedComboBox && IsEqualIID(iid, IID_IValueProvider)) {
+            *result = static_cast<IValueProvider*>(this);
         } else {
             return E_NOINTERFACE;
         }
@@ -90,6 +96,10 @@ public:
             *result = static_cast<IToggleProvider*>(this);
         } else if (kind_ == Kind::Progress && pattern == UIA_RangeValuePatternId) {
             *result = static_cast<IRangeValueProvider*>(this);
+        } else if (kind_ == Kind::NamedComboBox && pattern == UIA_ExpandCollapsePatternId) {
+            *result = static_cast<IExpandCollapseProvider*>(this);
+        } else if (kind_ == Kind::NamedComboBox && pattern == UIA_ValuePatternId) {
+            *result = static_cast<IValueProvider*>(this);
         } else {
             return S_OK;
         }
@@ -101,9 +111,6 @@ public:
         if (!value) return E_POINTER;
         VariantInit(value);
         if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
-        // Leave the native combo box's other properties and patterns to Windows.
-        if (kind_ == Kind::NamedComboBox && property != UIA_NamePropertyId && property != UIA_ControlTypePropertyId)
-            return S_OK;
         if (property == UIA_ControlTypePropertyId) {
             value->vt = VT_I4;
             switch (kind_) {
@@ -135,14 +142,14 @@ public:
             if (!value->bstrVal && !automationId.empty()) return E_OUTOFMEMORY;
         } else if (property == UIA_IsKeyboardFocusablePropertyId) {
             value->vt = VT_BOOL;
-            value->boolVal = (GetWindowLongPtrW(window_, GWL_STYLE) & WS_TABSTOP) && IsWindowEnabled(window_)
+            value->boolVal = (GetWindowLongPtrW(window_, GWL_STYLE) & WS_TABSTOP) && enabled()
                                  ? VARIANT_TRUE : VARIANT_FALSE;
         } else if (property == UIA_HasKeyboardFocusPropertyId) {
             value->vt = VT_BOOL;
-            value->boolVal = GetFocus() == window_ ? VARIANT_TRUE : VARIANT_FALSE;
+            value->boolVal = hasKeyboardFocus() ? VARIANT_TRUE : VARIANT_FALSE;
         } else if (property == UIA_IsEnabledPropertyId) {
             value->vt = VT_BOOL;
-            value->boolVal = IsWindowEnabled(window_) ? VARIANT_TRUE : VARIANT_FALSE;
+            value->boolVal = enabled() ? VARIANT_TRUE : VARIANT_FALSE;
         } else if (property == UIA_IsControlElementPropertyId || property == UIA_IsContentElementPropertyId) {
             value->vt = VT_BOOL;
             value->boolVal = VARIANT_TRUE;
@@ -158,6 +165,19 @@ public:
         } else if (kind_ == Kind::Progress && property == UIA_RangeValueMaximumPropertyId) {
             value->vt = VT_R8;
             value->dblVal = 1000.0;
+        } else if (kind_ == Kind::NamedComboBox && property == UIA_ExpandCollapseExpandCollapseStatePropertyId) {
+            ExpandCollapseState state{};
+            const HRESULT result = get_ExpandCollapseState(&state);
+            if (FAILED(result)) return result;
+            value->vt = VT_I4;
+            value->lVal = state;
+        } else if (kind_ == Kind::NamedComboBox && property == UIA_ValueValuePropertyId) {
+            const HRESULT result = get_Value(&value->bstrVal);
+            if (FAILED(result)) return result;
+            value->vt = VT_BSTR;
+        } else if (kind_ == Kind::NamedComboBox && property == UIA_ValueIsReadOnlyPropertyId) {
+            value->vt = VT_BOOL;
+            value->boolVal = VARIANT_TRUE;
         }
         return S_OK;
     }
@@ -212,6 +232,7 @@ public:
     }
     HRESULT STDMETHODCALLTYPE get_IsReadOnly(BOOL* result) override {
         if (!result) return E_POINTER;
+        if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
         *result = TRUE;
         return S_OK;
     }
@@ -236,7 +257,64 @@ public:
         return S_OK;
     }
 
+    HRESULT STDMETHODCALLTYPE Expand() override { return setExpanded(true); }
+    HRESULT STDMETHODCALLTYPE Collapse() override { return setExpanded(false); }
+    HRESULT STDMETHODCALLTYPE get_ExpandCollapseState(ExpandCollapseState* result) override {
+        if (!result) return E_POINTER;
+        if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
+        *result = SendMessageW(window_, CB_GETDROPPEDSTATE, 0, 0)
+                      ? ExpandCollapseState_Expanded : ExpandCollapseState_Collapsed;
+        return S_OK;
+    }
+
+    HRESULT STDMETHODCALLTYPE SetValue(LPCWSTR) override {
+        if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
+        return enabled() ? UIA_E_INVALIDOPERATION : UIA_E_ELEMENTNOTENABLED;
+    }
+    HRESULT STDMETHODCALLTYPE get_Value(BSTR* result) override {
+        if (!result) return E_POINTER;
+        *result = nullptr;
+        if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
+        const int count = GetWindowTextLengthW(window_);
+        BSTR text = SysAllocStringLen(nullptr, UINT(count));
+        if (!text) return E_OUTOFMEMORY;
+        if (count && GetWindowTextW(window_, text, count + 1) != count) {
+            SysFreeString(text);
+            return E_FAIL;
+        }
+        *result = text;
+        return S_OK;
+    }
+
+    void detach() { window_ = nullptr; }
+
 private:
+    bool enabled() const {
+        if (kind_ != Kind::NamedComboBox) return IsWindowEnabled(window_) != FALSE;
+        for (HWND window = window_; window; window = GetAncestor(window, GA_PARENT))
+            if (!IsWindowEnabled(window)) return false;
+        return true;
+    }
+
+    bool hasKeyboardFocus() const {
+        if (kind_ != Kind::NamedComboBox) return GetFocus() == window_;
+        GUITHREADINFO thread{};
+        thread.cbSize = sizeof(thread);
+        if (!GetGUIThreadInfo(0, &thread)) return false;
+        if (thread.hwndFocus == window_) return true;
+        COMBOBOXINFO combo{};
+        combo.cbSize = sizeof(combo);
+        return thread.hwndFocus && GetComboBoxInfo(window_, &combo) &&
+               (thread.hwndFocus == combo.hwndItem || thread.hwndFocus == combo.hwndList);
+    }
+
+    HRESULT setExpanded(bool expanded) {
+        if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
+        if (!enabled()) return UIA_E_ELEMENTNOTENABLED;
+        SendMessageW(window_, CB_SHOWDROPDOWN, expanded ? TRUE : FALSE, 0);
+        return S_OK;
+    }
+
     static std::wstring plainLabel(const std::wstring& label) {
         std::wstring result;
         result.reserve(label.size());
@@ -276,7 +354,10 @@ inline LRESULT CALLBACK controlProc(HWND window, UINT message, WPARAM wParam, LP
     }
     if (message == WM_NCDESTROY) {
         RemoveWindowSubclass(window, controlProc, subclassId);
-        if (provider) provider->Release();
+        if (provider) {
+            provider->detach();
+            provider->Release();
+        }
     }
     return DefSubclassProc(window, message, wParam, lParam);
 }

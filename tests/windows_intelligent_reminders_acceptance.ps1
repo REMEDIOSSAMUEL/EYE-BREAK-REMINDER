@@ -293,6 +293,9 @@ function Settings-Ui {
       Check ($current.ControlType -eq [Windows.Automation.ControlType]::ComboBox) 'Idle threshold is an accessible combo box'
       $expandCollapse = $null
       Check ($element.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expandCollapse)) 'Idle threshold exposes the UI Automation ExpandCollapse pattern'
+      $thresholdValue = $null
+      Check ($element.TryGetCurrentPattern([Windows.Automation.ValuePattern]::Pattern, [ref]$thresholdValue) -and
+        $thresholdValue.Current.IsReadOnly -and $thresholdValue.Current.Value -ceq '2 minutes') 'UI Automation reads the selected two-minute threshold'
     }
   }
   Check ([EbrReminderFixture]::Focus((Control 140))) 'Keyboard focus reaches idle checkbox'
@@ -309,6 +312,7 @@ function Settings-Ui {
   Wait-For { $expandCollapse.Current.ExpandCollapseState -eq 'Collapsed' } 4 'Escape closes the threshold dropdown'
   [EbrReminderFixture]::PressKey(0x26) # Up selects the one-minute option.
   Wait-For { [EbrReminderFixture]::Send($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 0 } 4 'Keyboard changes the selected idle threshold'
+  Check ($thresholdValue.Current.Value -ceq '1 minute') 'UI Automation reads the keyboard-selected threshold'
   Click 142
   Check ((Checked 140) -and (Checked 142)) 'Both reminder options can be enabled from the real Settings UI'
   Click 134
