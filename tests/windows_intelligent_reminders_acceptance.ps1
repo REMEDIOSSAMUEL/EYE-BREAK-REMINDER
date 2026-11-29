@@ -41,7 +41,7 @@ $runClock = [Diagnostics.Stopwatch]::StartNew()
 $script:app = $null
 $script:main = [IntPtr]::Zero
 $script:fixture = [IntPtr]::Zero
-$script:mode = ''
+$script:resourceMode = ''
 $mainClass = 'EyeBreakReminder.Native'
 $breakClass = 'EyeBreakReminder.Break'
 $exitMessage = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Exit.Native.1')
@@ -110,7 +110,7 @@ function Present([EbrReminderFixture+Mode]$Mode) {
 
 function Write-Profile([string]$Mode, [int]$WorkMinutes, [int]$DueIn = -1, [int]$Theme = 2) {
   if ($null -ne $script:app) { throw 'Stop the disposable test process before seeding fixtures.' }
-  $script:mode = $Mode
+  $script:resourceMode = $Mode
   $entries = @("workMinutes=$WorkMinutes", 'breakSeconds=30', "theme=$Theme", 'alarm=0', 'notifications=0',
     'snooze=1', 'autoStart=1', 'startup=0', 'tray=0', 'restore=1', 'history=1', 'trayExplained=1',
     'autoCheckUpdates=0', 'autoDownloadUpdates=0')
@@ -175,7 +175,7 @@ function Sample([string]$Stage, [int]$Cycle = 0) {
   $script:app.Refresh()
   if ($script:app.HasExited) { throw 'Candidate exited during resource sampling.' }
   $samples.Add([pscustomobject]@{
-    Mode=$script:mode; Stage=$Stage; Cycle=$Cycle; Seconds=$runClock.Elapsed.TotalSeconds
+    Mode=$script:resourceMode; Stage=$Stage; Cycle=$Cycle; Seconds=$runClock.Elapsed.TotalSeconds
     CpuMs=$script:app.TotalProcessorTime.TotalMilliseconds; PrivateBytes=$script:app.PrivateMemorySize64
     WorkingSetBytes=$script:app.WorkingSet64; Handles=$script:app.HandleCount; Threads=$script:app.Threads.Count
     User=[EbrReminderFixture]::GetGuiResources($script:app.Handle, 1)
@@ -264,8 +264,36 @@ function Settings-Ui {
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   foreach ($item in @(@(140,'Intelligent idle detection'), @(141,'Pause after inactivity'), @(142,'Full-screen application detection'))) {
-    $element = [Windows.Automation.AutomationElement]::FromHandle((Control $item[0]))
-    Check ($element.Current.Name -ceq $item[1]) "Accessible name for control $($item[0])" $element.Current.Name
+    $handle = Control $item[0]
+    $element = [Windows.Automation.AutomationElement]::FromHandle($handle)
+    $current = $element.Current
+    $details = $current.Name
+    if ($item[0] -eq 141 -and $current.Name -cne $item[1]) {
+      $diagnostics = [ordered]@{
+        Name=$current.Name; NativeWindowHandle=$current.NativeWindowHandle; ControlType=$current.ControlType.ProgrammaticName
+        LabeledBy=if ($current.LabeledBy) { $current.LabeledBy.Current.Name }
+      }
+      try { $diagnostics.LegacyIAccessibleName = [EbrReminderFixture]::AutomationStringProperty($handle, 30092) }
+      catch { $diagnostics.LegacyIAccessibleError = $_.ToString() }
+      try { $diagnostics.ProviderDescription = [EbrReminderFixture]::AutomationStringProperty($handle, 30107) }
+      catch { $diagnostics.ProviderDescriptionError = $_.ToString() }
+      $previous = [EbrReminderFixture]::PreviousSibling($handle)
+      if ($previous -ne [IntPtr]::Zero) {
+        try {
+          $diagnostics.PreviousSibling = [ordered]@{
+            Class=[EbrReminderFixture]::Class($previous); Title=[EbrReminderFixture]::Text($previous)
+            GetDlgCode=('0x{0:x}' -f [EbrReminderFixture]::Send($previous, 0x0087, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32())
+          }
+        } catch { $diagnostics.PreviousSiblingError = $_.ToString() }
+      }
+      $details = $diagnostics | ConvertTo-Json -Depth 4 -Compress
+    }
+    Check ($current.Name -ceq $item[1]) "Accessible name for control $($item[0])" $details
+    if ($item[0] -eq 141) {
+      Check ($current.ControlType -eq [Windows.Automation.ControlType]::ComboBox) 'Idle threshold is an accessible combo box'
+      $expandCollapse = $null
+      Check ($element.TryGetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern, [ref]$expandCollapse)) 'Idle threshold exposes the UI Automation ExpandCollapse pattern'
+    }
   }
   Check ([EbrReminderFixture]::Focus((Control 140))) 'Keyboard focus reaches idle checkbox'
   [EbrReminderFixture]::PressKey(0x20)
@@ -274,10 +302,13 @@ function Settings-Ui {
   [EbrReminderFixture]::PressKey(9)
   Wait-For { [EbrReminderFixture]::Focused($script:main) -eq $combo } 4 'Tab reaches idle threshold'
   Check ([EbrReminderFixture]::Send($combo, 0x0146, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 6) 'Six idle threshold choices are exposed'
-  $null = [EbrReminderFixture]::Send($combo, 0x014F, [IntPtr]1, [IntPtr]::Zero)
+  $expandCollapse.Expand()
+  Wait-For { $expandCollapse.Current.ExpandCollapseState -eq 'Expanded' } 4 'UI Automation can open the native threshold dropdown'
   Capture 'settings-dark-threshold-choices' -Desktop
   [EbrReminderFixture]::PressKey(0x1B)
-  Select-Combo 141 0
+  Wait-For { $expandCollapse.Current.ExpandCollapseState -eq 'Collapsed' } 4 'Escape closes the threshold dropdown'
+  [EbrReminderFixture]::PressKey(0x26) # Up selects the one-minute option.
+  Wait-For { [EbrReminderFixture]::Send($combo, 0x0147, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32() -eq 0 } 4 'Keyboard changes the selected idle threshold'
   Click 142
   Check ((Checked 140) -and (Checked 142)) 'Both reminder options can be enabled from the real Settings UI'
   Click 134
@@ -431,14 +462,20 @@ try {
     Present Fullscreen
     Sample-For SteadyFullscreen 24
     Stop-App
-    foreach ($mode in @('Normal','Maximized','WindowedVideo','Minimized','Hidden')) {
+    foreach ($fixtureMode in @('Normal','Maximized','WindowedVideo','Minimized','Hidden')) {
       Write-Profile FullscreenOnly 1 12
       Start-App
-      Present $mode
-      if ($mode -in @('Normal','Maximized','WindowedVideo')) {
-        Check ([EbrReminderFixture]::GetForegroundWindow() -eq $script:fixture -and (Countdown) -gt 1) "Real $mode fixture is foreground before deadline"
+      Present $fixtureMode
+      if ($fixtureMode -in @('Normal','Maximized','WindowedVideo')) {
+        Check ([EbrReminderFixture]::GetForegroundWindow() -eq $script:fixture -and (Countdown) -gt 1) "Real $fixtureMode fixture is foreground before deadline"
+      }
+      switch ($fixtureMode) {
+        Maximized { Check ([EbrReminderFixture]::IsZoomed($script:fixture)) 'Native fixture is actually maximized' }
+        Minimized { Check ([EbrReminderFixture]::IsIconic($script:fixture)) 'Native fixture is actually minimized' }
+        Hidden { Check (-not [EbrReminderFixture]::IsWindowVisible($script:fixture)) 'Native fixture is actually hidden' }
       }
       $break = Wait-Break
+      Check (@(Break-Windows).Count -eq 1) "The $fixtureMode fixture does not suppress a due reminder"
       Skip-Break $break
       Stop-App
     }

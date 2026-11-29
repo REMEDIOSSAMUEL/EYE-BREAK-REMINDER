@@ -84,7 +84,7 @@ public:
  double nextEnvironmentPoll=0,nextScheduleCheck=0;
  std::optional<std::uint64_t> fullscreenExitSince;
  // Dynamic Annotation gives schedule fields full accessible names ("Monday, period 1, start time") beyond their short visible labels.
- IAccPropServices* accessibility{};std::vector<std::pair<HWND,MSAAPROPID>> annotated;
+ IAccPropServices* accessibility{};std::vector<HWND> annotated;
  std::atomic_bool updateCheckActive{false};std::thread updateCheckWorker;std::shared_ptr<UpdateDispatch> updateDispatch;std::wstring updateReleaseUrl;std::string dismissedUpdateVersion;std::optional<UpdateMessage> deferredAutomaticUpdate;bool updateExitPending=false;
  static Application* app;
  int px(double value)const{return geometry::scaled(value,int(dpi));}
@@ -361,14 +361,11 @@ public:
  }
  void number(const wchar_t*labelText,int id,int value,int low,int high){label(labelText,Kind::Caption);HWND h=control(L"EDIT",std::to_wstring(value).c_str(),ES_NUMBER|ES_AUTOHSCROLL,id,2,Kind::Field,settingsPane);SendMessageW(h,EM_SETLIMITTEXT,3,0);SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(10),px(10)));
   HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
- void accessibleName(HWND h,const std::wstring&name,const MSAAPROPID&property=PROPID_ACC_NAME){
+ void accessibleName(HWND h,const std::wstring&name){
   if(!accessibility&&FAILED(CoCreateInstance(CLSID_AccPropServices,nullptr,CLSCTX_INPROC_SERVER,IID_IAccPropServices,reinterpret_cast<void**>(&accessibility))))accessibility=nullptr;
-  if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),property,name.c_str())))annotated.emplace_back(h,property);
+  if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,name.c_str())))annotated.push_back(h);
  }
- void clearAccessibleNames(){
-  if(accessibility)for(auto&[window,property]:annotated)accessibility->ClearHwndProps(window,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),&property,1);
-  annotated.clear();
- }
+  void clearAccessibleNames(){if(accessibility){for(HWND h:annotated){MSAAPROPID name=PROPID_ACC_NAME;accessibility->ClearHwndProps(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),&name,1);}}annotated.clear();}
  // Inline row parts for the weekly hours. A row starts with an indented label; the label is kept on the same line as its field.
  void rowLabel(const wchar_t*text,int day,bool first){label(text,Kind::Inline);auto&c=controls.back();c.sameRow=!first;c.indent=first;c.keep=true;c.group=day;}
  void timeField(int id,int minutes,int day,const std::wstring&name){
@@ -716,9 +713,7 @@ public:
   combo(idleThresholdLabel,IDLE_THRESHOLD,idleThresholdLabels,int(idleThreshold-idleThresholdChoices.begin()));
   HWND idleThresholdControl=find(IDLE_THRESHOLD);
   accessibleName(idleThresholdControl,idleThresholdLabel);
-  // The native UI Automation provider exposes the current selection as its
-  // name unless the label is set on its own Name property.
-  accessibleName(idleThresholdControl,idleThresholdLabel,Name_Property_GUID);
+  update_accessibility::attach(idleThresholdControl,update_accessibility::Kind::NamedComboBox,false,idleThresholdLabel);
   checkbox(L"Full-screen application detection",FULLSCREEN_DETECTION,2,settings.fullscreenDetection,settingsPane);
   hint(L"The work timer continues during full-screen use. A due reminder waits until you leave full-screen mode and can receive it.",true);
   label(L"Break window",Kind::Heading);
@@ -1314,7 +1309,7 @@ public:
   trayMenuOwner=CreateWindowExW(WS_EX_TOOLWINDOW,TRAY_MENU_CLASS,L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);if(!trayMenuOwner)throw std::runtime_error("Tray menu window unavailable");
   main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);
   auto list=monitors();Monitor selected=preferred(settings,main);for(auto&m:list)if(settings.x>=m.work.left&&settings.x<m.work.right&&settings.y>=m.work.top&&settings.y<m.work.bottom)selected=m;RECT work=selected.work;
-  int width=std::min(px(settings.width),int(work.right-work.left)),height=std::min(px(settings.height),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER);
+  int width=std::min(px(settings.width),int(work.right-work.left)),height=std::min(px(settings.height),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
   createControls();applyTheme();addTray();WTSRegisterSessionNotification(main,NOTIFY_FOR_THIS_SESSION);
    engine->changed=[this]{changed();};engine->environmentChanged=[this]{environmentChanged();};engine->due=[this](auto cycle,bool alarm){breakDue(cycle,alarm);};engine->breakCompleted=[this](auto cycle,bool alarm){breakCompleted(cycle,alarm);};engine->ended=[this](Record record){if(settings.history){history.push_back(record);if(history.size()>10000)history.erase(history.begin());saveHistory();updateHistory();}};
    worker=CreateThread(nullptr,0,Application::work,this,0,nullptr);if(!worker)throw std::runtime_error("Timer worker unavailable");changed();SetTimer(main,CHECKPOINT,30000,nullptr);

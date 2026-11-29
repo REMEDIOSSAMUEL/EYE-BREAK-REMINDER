@@ -95,6 +95,29 @@ public static class EbrReminderFixture
     private delegate IntPtr WindowProcedure(IntPtr window, uint msg, IntPtr wParam, IntPtr lParam);
     private delegate bool WindowEnumeration(IntPtr window, IntPtr unused);
 
+    // UIAutomationClient.h vtable prefixes. The managed UIA API does not expose the LegacyIAccessible property.
+    [ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomation
+    {
+        [PreserveSig] int CompareElements(IntPtr first, IntPtr second, out int same);
+        [PreserveSig] int CompareRuntimeIds(IntPtr first, IntPtr second, out int same);
+        [PreserveSig] int GetRootElement(out IntPtr element);
+        [PreserveSig] int ElementFromHandle(IntPtr window, out IUIAutomationElement element);
+    }
+
+    [ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+    private interface IUIAutomationElement
+    {
+        [PreserveSig] int SetFocus();
+        [PreserveSig] int GetRuntimeId(out IntPtr id);
+        [PreserveSig] int FindFirst(int scope, IntPtr condition, out IntPtr found);
+        [PreserveSig] int FindAll(int scope, IntPtr condition, out IntPtr found);
+        [PreserveSig] int FindFirstBuildCache(int scope, IntPtr condition, IntPtr cache, out IntPtr found);
+        [PreserveSig] int FindAllBuildCache(int scope, IntPtr condition, IntPtr cache, out IntPtr found);
+        [PreserveSig] int BuildUpdatedCache(IntPtr cache, out IntPtr updated);
+        [PreserveSig] int GetCurrentPropertyValue(int property, [MarshalAs(UnmanagedType.Struct)] out object value);
+    }
+
     [DllImport("kernel32.dll")] private static extern IntPtr GetModuleHandleW(IntPtr name);
     [DllImport("kernel32.dll")] private static extern uint GetCurrentThreadId();
     [DllImport("kernel32.dll")] private static extern uint GetTickCount();
@@ -125,8 +148,11 @@ public static class EbrReminderFixture
     [DllImport("user32.dll")] private static extern IntPtr SetFocus(IntPtr window);
     [DllImport("user32.dll")] public static extern IntPtr GetForegroundWindow();
     [DllImport("user32.dll")] public static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] public static extern bool IsWindowEnabled(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsIconic(IntPtr window);
+    [DllImport("user32.dll")] public static extern bool IsZoomed(IntPtr window);
     [DllImport("user32.dll")] public static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr window, out Rect rect);
     [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
@@ -294,6 +320,25 @@ public static class EbrReminderFixture
         var name = new StringBuilder(256);
         GetClassNameW(window, name, name.Capacity);
         return name.ToString();
+    }
+
+    public static IntPtr PreviousSibling(IntPtr window) { return GetWindow(window, 3); }
+
+    public static string AutomationStringProperty(IntPtr window, int property)
+    {
+        var cls = Type.GetTypeFromCLSID(new Guid("ff48dba4-60ef-4201-aa87-54103eef594e"));
+        var automation = (IUIAutomation)Activator.CreateInstance(cls);
+        IUIAutomationElement element = null;
+        try {
+            Marshal.ThrowExceptionForHR(automation.ElementFromHandle(window, out element));
+            object value;
+            Marshal.ThrowExceptionForHR(element.GetCurrentPropertyValue(property, out value));
+            return value as string;
+        }
+        finally {
+            if (element != null) Marshal.ReleaseComObject(element);
+            Marshal.ReleaseComObject(automation);
+        }
     }
 
     public static IntPtr Send(IntPtr window, uint msg, IntPtr wp, IntPtr lp)

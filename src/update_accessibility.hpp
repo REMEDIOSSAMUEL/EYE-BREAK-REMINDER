@@ -14,7 +14,7 @@
 
 namespace eye::update_accessibility {
 
-enum class Kind { Button, Radio, CheckBox, Text, Progress, ProgressActivity };
+enum class Kind { Button, Radio, CheckBox, Text, Progress, ProgressActivity, NamedComboBox };
 
 inline HMODULE automationCoreModule() {
     static HMODULE module = LoadLibraryExW(L"uiautomationcore.dll", nullptr, LOAD_LIBRARY_SEARCH_SYSTEM32);
@@ -101,6 +101,9 @@ public:
         if (!value) return E_POINTER;
         VariantInit(value);
         if (!IsWindow(window_)) return UIA_E_ELEMENTNOTAVAILABLE;
+        // Leave the native combo box's other properties and patterns to Windows.
+        if (kind_ == Kind::NamedComboBox && property != UIA_NamePropertyId && property != UIA_ControlTypePropertyId)
+            return S_OK;
         if (property == UIA_ControlTypePropertyId) {
             value->vt = VT_I4;
             switch (kind_) {
@@ -110,6 +113,7 @@ public:
                 case Kind::Text: value->lVal = UIA_TextControlTypeId; break;
                 case Kind::Progress: value->lVal = UIA_ProgressBarControlTypeId; break;
                 case Kind::ProgressActivity: value->lVal = UIA_ProgressBarControlTypeId; break;
+                case Kind::NamedComboBox: value->lVal = UIA_ComboBoxControlTypeId; break;
             }
         } else if (property == UIA_NamePropertyId) {
             std::wstring name = accessibleName_;
