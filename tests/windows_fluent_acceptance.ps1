@@ -65,6 +65,14 @@ function Click([int]$Id,[IntPtr]$Root=$script:main) {
   $null = [EbrReminderFixture]::Send((Control $Id $Root),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
 }
 
+function Select-Theme([int]$Theme) {
+  $combo = Control 106
+  $null = [EbrReminderFixture]::Send($combo,0x014E,[IntPtr]$Theme,[IntPtr]::Zero)
+  $null = [EbrReminderFixture]::Send([EbrReminderFixture]::GetParent($combo),0x0111,[IntPtr](0x10000+106),$combo)
+  $configured = Get-Content -LiteralPath (Join-Path $profile 'settings.ini')
+  if ("theme=$Theme" -cnotin $configured) { throw "Theme $Theme was not applied and persisted." }
+}
+
 function Capture([string]$Name,[IntPtr]$Root=$script:main) {
   $null = [EbrReminderFixture]::Activate($Root)
   Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $Root } "foreground window for $Name"
@@ -225,6 +233,24 @@ try {
       else { $key.SetValue('TextScaleFactor',$oldScale,$oldKind) }
       $key.Dispose()
     }
+    Open-App 0 'follow-windows'
+    Capture 'follow-windows-overview'
+    Click 12
+    Click 134
+    Sample 'before-theme-switches'
+    foreach ($case in @{ Name='light-live';Theme=1 },@{ Name='dark-live';Theme=2 },
+      @{ Name='high-contrast-dark';Theme=3 },@{ Name='high-contrast-light';Theme=4 }) {
+      Select-Theme $case.Theme
+      Capture "$($case.Name)-settings"
+      Click 10
+      Capture "$($case.Name)-overview"
+      Click 12
+      Click 134
+    }
+    for ($cycle=0;$cycle -lt 5;$cycle++) { Select-Theme 1; Select-Theme 2 }
+    Select-Theme 0
+    Sample 'after-theme-switches'
+    Stop-App
     foreach ($accent in '3B82F6','8B5CF6','22C55E','EF4444','F97316','FFFFFF','000000') {
       $theme = if ($accent -eq 'FFFFFF') { 1 } else { 2 }
       Open-App $theme "accent-$accent" 900 735 ([Convert]::ToInt32($accent,16))

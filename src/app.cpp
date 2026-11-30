@@ -944,9 +944,9 @@ public:
   label(L"Privacy",Kind::Heading);
   hint(L"Settings and history stay on this device. Eye Break Reminder runs offline and connects to GitHub for updates. It does not require an account or collect telemetry.");
   label(L"Accessibility",Kind::Heading);hint(L"Uses Windows text scaling, high contrast and keyboard focus.");
+  hint(L"Ctrl+R: Reset · Ctrl+Shift+B: Take break · Ctrl+comma: Settings");
   label(L"Third-party licences",Kind::Heading);
   control(L"BUTTON",L"View third-party notices",BS_PUSHBUTTON,ABOUT_LICENSES,2,Kind::Button,settingsPane);
-  hint(L"Ctrl+R: Reset · Ctrl+Shift+B: Take break · Ctrl+comma: Settings");
   label(L"Restore defaults",Kind::Heading);
   control(L"BUTTON",L"Reset all settings",BS_PUSHBUTTON,RESET_SETTINGS,2,Kind::Button,settingsPane);loading=false;refreshPreview();layout();
  }
