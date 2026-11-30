@@ -1,0 +1,119 @@
+name: Freeze and verify the v1.5.0 production candidate
+
+# Add this workflow after the reviewed development head passes its native and required PR checks.
+on:
+  push:
+    branches: [feature/v1.5.0-intelligent-reminders]
+    paths:
+      - .github/workflows/windows-v1.5.0-production-candidate.yml
+
+permissions:
+  contents: read
+
+jobs:
+  build-candidate:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Install the production package toolchain
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 install --no-install-recommends --yes build-essential g++-mingw-w64-x86-64-posix nsis python3
+      - name: Build and verify the five frozen files
+        run: make package CROSS_CXX=x86_64-w64-mingw32-g++-posix
+      - name: Record release source and file identities
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $version = (Get-Content VERSION -Raw).Trim()
+          if ($version -cne '1.5.0' -or (git rev-parse HEAD) -cne $env:GITHUB_SHA) { throw 'Wrong version or checked-out candidate source.' }
+          if (git status --porcelain --untracked-files=no) { throw 'The candidate build changed tracked files.' }
+          $null = New-Item -ItemType Directory -Path candidate-evidence
+          $files = @('EyeBreakReminder.exe','EyeBreakReminder-Setup-x64.exe','EyeBreakReminder-Portable-x64.zip','EyeBreakReminder-Source.zip','EyeBreakReminder-SHA256.txt')
+          $identities = @(foreach ($name in $files) {
+            $file = Get-Item -LiteralPath (Join-Path release $name)
+            [ordered]@{Name=$name; Bytes=$file.Length; SHA256=(Get-FileHash $file.FullName -Algorithm SHA256).Hash.ToLowerInvariant()}
+          })
+          [ordered]@{Status='PASS';Version=$version;Repository=$env:GITHUB_REPOSITORY;Branch=$env:GITHUB_REF_NAME;SourceCommit=$env:GITHUB_SHA;RunId=$env:GITHUB_RUN_ID;Files=$identities} |
+            ConvertTo-Json -Depth 5 | Set-Content candidate-evidence/candidate-provenance.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: eye-break-reminder-v1.5.0-candidate-${{ github.run_id }}
+          path: |
+            release/EyeBreakReminder.exe
+            release/EyeBreakReminder-Setup-x64.exe
+            release/EyeBreakReminder-Portable-x64.zip
+            release/EyeBreakReminder-Source.zip
+            release/EyeBreakReminder-SHA256.txt
+            candidate-evidence/candidate-provenance.json
+          if-no-files-found: error
+          retention-days: 90
+
+  verify-native:
+    name: Verify the frozen executable (${{ matrix.scope }})
+    needs: build-candidate
+    runs-on: windows-2025
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [intelligent-reminders, established-resource-soak]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v4.3.0
+        with:
+          name: eye-break-reminder-v1.5.0-candidate-${{ github.run_id }}
+          path: candidate
+      - name: Verify the downloaded candidate files and Windows metadata
+        shell: pwsh
+        run: |
+          $p = Get-Content candidate/candidate-evidence/candidate-provenance.json -Raw | ConvertFrom-Json
+          if ($p.Status -cne 'PASS' -or $p.Version -cne '1.5.0' -or $p.SourceCommit -cne $env:GITHUB_SHA -or
+              $p.RunId -ne $env:GITHUB_RUN_ID -or $p.Branch -cne $env:GITHUB_REF_NAME -or $p.Repository -cne $env:GITHUB_REPOSITORY -or
+              @($p.Files).Count -ne 5) { throw 'Wrong candidate provenance.' }
+          foreach ($entry in $p.Files) {
+            $file = Get-Item -LiteralPath (Join-Path candidate/release $entry.Name)
+            if ($file.Length -ne $entry.Bytes -or (Get-FileHash $file.FullName).Hash.ToLowerInvariant() -cne $entry.SHA256) {
+              throw "Candidate file identity mismatch for $($entry.Name)."
+            }
+          }
+          foreach ($name in @('EyeBreakReminder.exe','EyeBreakReminder-Setup-x64.exe')) {
+            $version = (Get-Item -LiteralPath (Join-Path candidate/release $name)).VersionInfo
+            if ($version.ProductVersion -cne '1.5.0' -or $version.FileVersion -cne '1.5.0.0' -or
+                $version.ProductVersionRaw.ToString() -cne '1.5.0.0' -or $version.FileVersionRaw.ToString() -cne '1.5.0.0') {
+              throw "Windows version mismatch for $name."
+            }
+          }
+      - name: Verify new behavior, rendered controls and feature resource stability
+        if: matrix.scope == 'intelligent-reminders'
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'ebr-v150-candidate-evidence'
+          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath candidate/release/EyeBreakReminder.exe -EvidenceDirectory $evidence -ReminderCycles 12
+          $report = Get-Content (Join-Path $evidence 'acceptance.json') -Raw | ConvertFrom-Json
+          $hash = (Get-FileHash candidate/release/EyeBreakReminder.exe).Hash.ToLowerInvariant()
+          if ($report.Status -cne 'PASS' -or $report.SHA256 -cne $hash) { throw 'Exact candidate native acceptance did not pass.' }
+      - name: Run the established 110-cycle native USER and GDI resource soak
+        if: matrix.scope == 'established-resource-soak'
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'ebr-v150-candidate-evidence'
+          & ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath candidate/release/EyeBreakReminder.exe -EvidenceDirectory $evidence -Cycles 110 -ExpectedProductVersion '1.5.0' -ExpectedResourceBehavior NoGrowth
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          & ./tests/windows_resource_soak_summary_tests.ps1 -EvidenceDirectory $evidence -ExecutablePath candidate/release/EyeBreakReminder.exe
+          $report = Get-Content (Join-Path $evidence 'soak-summary.json') -Raw | ConvertFrom-Json
+          if ($report.CompletedCycles -ne 110 -or $report.Fail -ne 0 -or -not $report.DiagnosticTelemetryComplete) {
+            throw 'The exact candidate soak did not meet the established gate.'
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: eye-break-reminder-v1.5.0-candidate-${{ matrix.scope }}-${{ github.run_id }}
+          path: ${{ runner.temp }}/ebr-v150-candidate-evidence/
+          if-no-files-found: error
+          retention-days: 90

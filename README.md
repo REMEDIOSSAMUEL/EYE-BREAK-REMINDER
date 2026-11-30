@@ -1,4 +1,4 @@
-# Eye Break Reminder 1.4.2 — Windows 11 x64
+# Eye Break Reminder 1.5.0 — Windows 11 x64
 
 A native Windows desktop eye-break utility, compiled from Linux with C++17 and MinGW-w64. It uses Win32 system controls, Windows common dialogs, native title bars, native tray integration, and a custom timer dial. It has no browser, console, .NET dependency or external assets at runtime.
 
@@ -8,7 +8,7 @@ A native Windows desktop eye-break utility, compiled from Linux with C++17 and M
 
 **Portable:** extract `EyeBreakReminder-Portable-x64.zip` and double-click `EyeBreakReminder.exe`. You can also use the separately supplied `EyeBreakReminder.exe` directly: its icon and five sounds are embedded. No compiler or SDK is needed to run it. Only Windows 11 on a native x64 operating system is supported.
 
-**Windows signing:** the v1.4.2 production update uses signed update metadata. The installer and executable may be Authenticode unsigned. Windows can show publisher or SmartScreen warnings; this project does not change or bypass Windows security. The initial installer is a manual bootstrap and is not authenticated by the updater manifest. GitHub HTTPS and a checksum do not independently authenticate the publisher if the repository or release channel is compromised.
+**Windows signing:** production updates use signed update metadata. The installer and executable may be Authenticode unsigned. Windows can show publisher or SmartScreen warnings; this project does not change or bypass Windows security. The initial installer is a manual bootstrap and is not authenticated by the updater manifest. GitHub HTTPS and a checksum do not independently authenticate the publisher if the repository or release channel is compromised.
 
 **Automatic update trust:** after a trusted initial installation, production updates for clients starting with v1.4.0 must include an ECDSA P-256/SHA-256 signed manifest verified by the public key embedded in the application. The manifest binds each supported update payload to its identity, version, architecture, size and SHA-256 digest. Missing or invalid signatures are rejected with no unsigned-update fallback. This signature does not Authenticode-sign the initial installer or remove Windows warnings.
 
@@ -32,9 +32,18 @@ During work the timer uses the familiar blue accent and says **Running**. During
 
 Settings → About includes **Check for Updates**, **Automatically check for updates**, and **Automatically download updates**. The optional automatic checks run at most daily; downloads and installation are always explained to and confirmed by the user. An available stable release opens a native themed dialog with release notes, versions, size, Preserve Settings (selected by default), and Clean Install. Downloads stream over HTTPS with Windows certificate validation, progress, cancellation, strict GitHub asset URL checks and SHA-256 verification. A separate per-user coordinator waits for the app to close before invoking the existing NSIS installer; portable copies replace only their executable. Recovery backups and a next-sign-in recovery entry protect interrupted installs. See the [updater architecture](docs/V1.4.0_UPDATER_ARCHITECTURE.md), [security model](docs/V1.4.0_UPDATE_SECURITY.md), [update guide](docs/UPDATES.md), and [installer behavior](docs/INSTALLER.md).
 
-**v1.4.2** is a visual hotfix for updater dialogs and the update completion window. It leaves the authenticated update, installation and recovery mechanisms unchanged. See the [v1.4.2 release notes](docs/V1.4.2_RELEASE_NOTES.md) and the [v1.4.0 published verification](docs/V1.4.0_PUBLISHED_RELEASE_VERIFICATION.md) for the stable baseline and its documented limitations.
+**v1.5.0** adds optional idle and full-screen detection in **Settings → Reminders**. The [release notes](docs/V1.5.0_RELEASE_NOTES.md) describe the timing and the [v1.4.2 release notes](docs/V1.4.2_RELEASE_NOTES.md) cover the preceding visual fixes.
 
 The published v1.3.0 build only links to the release page, so its one-time upgrade to v1.4.0 still requires downloading and running the v1.4.0 setup file. After v1.4.0 is installed, future supported releases can be installed in the app.
+
+## Intelligent reminders
+
+Both options in **Settings → Reminders → Intelligent reminders** default off on a fresh installation and on upgrade. Enable either one independently.
+
+- **Intelligent idle detection** pauses after 1, 2, 3, 5, 10 or 15 minutes of Windows session input inactivity. The default is two minutes. The grace period counts as work. At the threshold the remaining time freezes. Activity resumes that interval when any manual pause or schedule hold has cleared. Input inactivity is a proxy for being away from the screen.
+- **Full-screen application detection** looks at the foreground window on its own monitor. Work time keeps counting during recognized full-screen use, even without recent input. A due reminder and its alarm wait until full-screen use ends and any idle, manual-pause or scheduling condition clears. The app holds one reminder. An active break continues under its usual rules.
+
+Deferring a reminder or pausing for inactivity does not create a history record. Some display modes provide no eligible foreground Win32 window. See [settings and timing details](docs/SETTINGS.md#intelligent-reminders).
 
 ## Operating schedule
 
@@ -48,13 +57,13 @@ The operating schedule limits automatic eye-break reminders to the days and hour
 
 **Outside operating hours** the work countdown stands still and shows *On hold*, and the Timer page and tray tooltip say *Outside scheduled hours* together with the next start. No automatic break, alarm, repeated alarm, completion alarm or notification occurs, and missed reminders are not queued. When a period ends, an automatic break or snooze in progress is closed and its sound and notification are cleared; it is **not** recorded as completed or skipped. Breaks completed or skipped earlier stay in history. Pause/Resume, Reset, Settings, History and alarm preview remain available. **Take a break now** still starts a break you ask for, without the alarm, without snooze buttons and without a completion alarm; it is recorded as usual and does not start a reminder cycle. A break you started yourself before the end of a period may run to its end.
 
-**When a period begins** after time outside the schedule, a fresh full work interval starts, so the first reminder comes one work interval later (at 09:20 for 09:00 with 20-minute work), never immediately.
+**When a period begins** after time outside the schedule, a fresh full work interval normally starts. A reminder already deferred by Intelligent reminders remains pending and can be shown once its other conditions clear.
 
 **Pause:** a manual pause is separate from scheduled inactivity. A timer you paused stays paused, with its remaining time, through the end and the next start of operating hours. Resume outside operating hours does not override the schedule: the countdown stays on hold until the next period, which then begins with a fresh interval. With the schedule off, Pause behaves as before.
 
 **The app must be running** (in a window or in the tray) for the schedule to apply. The schedule never starts the app; use *Start with Windows* for that. No Windows service or scheduled task is created.
 
-**Sleep, restart and clock changes:** the schedule uses the Windows time zone and its daylight-saving rules, and is re-checked at every boundary, when Windows reports a time or time-zone change, and at least once a minute. Inside one continuous operating period, sleep, lock and restart recovery work as described below. If a period ended or began while the device slept, was locked or the app was closed, no time outside operating hours is counted, nothing is owed, and work restarts with a fresh interval if a period is open (a manual pause is kept). Changing the clock or the time zone takes effect at once; it never produces a burst of missed reminders. On the night clocks go forward, a period starting in the skipped hour begins when the clock jumps; when clocks go back, the repeated hour is evaluated as the clock shows it, so a period ending in that hour can end, reopen and end again.
+**Sleep, restart and clock changes:** the schedule uses the Windows time zone and its daylight-saving rules. It is rechecked at every boundary, when Windows reports a time or time-zone change, and at least once a minute. Across a closed period, ordinary work restarts with a fresh interval, and a manual pause or an eligible deferred reminder is kept. Changing the clock or time zone takes effect at once. When clocks go forward, a period starting in the skipped hour begins when the clock jumps. When clocks go back, the repeated hour is evaluated as the clock shows it.
 
 ## Timing, recovery and data
 
@@ -64,7 +73,7 @@ Sleep counts as elapsed work. Wake produces at most one fresh reminder if work e
 
 The rules above apply inside operating hours or with the operating schedule off; across a scheduled boundary the operating-schedule rules take precedence.
 
-Data stays in `%LOCALAPPDATA%\EyeBreakReminder`: `settings.ini`, `timer.dat` and `history.dat`. The operating schedule is stored in `settings.ini` as integer lines that earlier versions ignore: `schedule=0|1`, `scheduleMonday=0|1` (one per day, Monday to Sunday) and `scheduleMonday1=HHMMHHMM` for periods 1 to 3 (for example `09001700`; `2400` is midnight at the end of the day). Files without these lines load with the schedule off and the default hours. An invalid schedule line is treated like any other corrupt setting. `timer.dat` is unchanged. Writes use flushed temporary files and replacement. Corrupt files are quarantined with `.corrupt`; a native message explains recovery. History retains the latest 10,000 records and displays the latest 100. Statistics use the Windows local calendar and Monday weeks. Clear history and Reset all settings require confirmation. Delete the data folder after quitting if you want to remove personal data completely. Earlier WinUI `.json` files are preserved but are not read by this version.
+Data stays in `%LOCALAPPDATA%\EyeBreakReminder`: `settings.ini`, `timer.dat` and `history.dat`. The operating schedule is stored in `settings.ini` as integer lines that earlier versions ignore: `schedule=0|1`, `scheduleMonday=0|1` (one per day, Monday to Sunday) and `scheduleMonday1=HHMMHHMM` for periods 1 to 3 (for example `09001700`; `2400` is midnight at the end of the day). Files without these lines load with the schedule off and the default hours. An invalid schedule line is treated like any other corrupt setting. Writes use flushed temporary files and replacement. Corrupt files are quarantined with `.corrupt`; a native message explains recovery. History retains the latest 10,000 records and displays the latest 100. Statistics use the Windows local calendar and Monday weeks. Clear history and Reset all settings require confirmation. Delete the data folder after quitting if you want to remove personal data completely. Earlier WinUI `.json` files are preserved but are not read by this version.
 
 ## Source layout
 

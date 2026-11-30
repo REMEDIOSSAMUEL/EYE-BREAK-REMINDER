@@ -1,0 +1,130 @@
+name: Windows intelligent reminders acceptance
+
+on:
+  push:
+    branches: [feature/v1.5.0-intelligent-reminders]
+    paths:
+      - VERSION
+      - src/**
+      - assets/**
+      - Makefile
+      - tests/windows_intelligent_reminders_acceptance.ps1
+      - tests/windows_intelligent_reminders_fixture.cs
+      - .github/workflows/windows-v1.5.0-intelligent-reminders.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - name: Build an unspecialized executable for native acceptance
+        run: |
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 update
+          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 install --no-install-recommends --yes make g++-mingw-w64-x86-64-posix
+          make release/EyeBreakReminder.exe CROSS_CXX=x86_64-w64-mingw32-g++-posix
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: intelligent-reminders-test-executable-${{ github.run_id }}
+          path: release/EyeBreakReminder.exe
+          retention-days: 7
+          if-no-files-found: error
+
+  windows:
+    name: Native Windows acceptance (${{ matrix.case }})
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 35
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [development, predecessor]
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v4.3.0
+        if: matrix.case == 'development'
+        with:
+          name: intelligent-reminders-test-executable-${{ github.run_id }}
+          path: ${{ runner.temp }}/ebr-intelligent-bin
+      - name: Download the published resource baseline
+        if: matrix.case == 'predecessor'
+        shell: pwsh
+        run: |
+          $root = Join-Path $env:RUNNER_TEMP 'ebr-intelligent-bin'
+          $null = New-Item -ItemType Directory -Path $root
+          Invoke-WebRequest -Uri 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.2/EyeBreakReminder.exe' -OutFile (Join-Path $root 'EyeBreakReminder.exe')
+          $manifest = Get-Content release-inputs/v1.4.2/EyeBreakReminder-UpdateManifest.json -Raw | ConvertFrom-Json
+          $expected = @($manifest.assets | Where-Object { $_.name -ceq 'EyeBreakReminder.exe' })
+          $actual = Get-Item (Join-Path $root 'EyeBreakReminder.exe')
+          if ($manifest.version -cne '1.4.2' -or $expected.Count -ne 1 -or
+              $actual.Length -ne $expected[0].size -or (Get-FileHash $actual.FullName).Hash.ToLowerInvariant() -cne $expected[0].sha256) {
+            throw 'The published predecessor differs from the reviewed production v1.4.2 payload.'
+          }
+      - name: Exercise the production binary on the disposable desktop
+        shell: pwsh
+        env:
+          CASE: ${{ matrix.case }}
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'ebr-intelligent-bin/EyeBreakReminder.exe'
+          $report = Join-Path $env:RUNNER_TEMP 'ebr-intelligent-evidence'
+          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory $report -Baseline:($env:CASE -ceq 'predecessor')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: intelligent-reminders-evidence-${{ github.run_id }}-${{ matrix.case }}
+          path: ${{ runner.temp }}/ebr-intelligent-evidence/
+          retention-days: 90
+          if-no-files-found: warn
+
+  compare:
+    name: Compare resources with published v1.4.2
+    needs: windows
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v4.3.0
+        with:
+          pattern: intelligent-reminders-evidence-${{ github.run_id }}-*
+          path: evidence
+      - name: Check disabled-path overhead and report enabled modes
+        shell: pwsh
+        run: |
+          $reports = @(Get-ChildItem evidence -Recurse -Filter acceptance.json | ForEach-Object { Get-Content -LiteralPath $_.FullName -Raw | ConvertFrom-Json })
+          if ($reports.Count -ne 2 -or @($reports | Where-Object Status -cne PASS).Count) { throw 'The required native reports did not pass.' }
+          $before = @($reports | Where-Object Version -ceq '1.4.2')
+          $after = @($reports | Where-Object Version -ceq '1.5.0')
+          if ($before.Count -ne 1 -or $after.Count -ne 1 -or $before[0].OsVersion -cne $after[0].OsVersion) { throw 'The comparison requires reports from equivalent Windows images.' }
+          $disabledBefore = @($before[0].ResourceSummary | Where-Object { $_.Mode -ceq 'Disabled' -and $_.Stage -ceq 'SteadyWork' })
+          $disabledAfter = @($after[0].ResourceSummary | Where-Object { $_.Mode -ceq 'Disabled' -and $_.Stage -ceq 'SteadyWork' })
+          if ($disabledBefore.Count -ne 1 -or $disabledAfter.Count -ne 1) { throw 'Disabled-mode resource measurements are missing.' }
+          $delta = [ordered]@{}
+          $violations = [Collections.Generic.List[string]]::new()
+          # The eagerly created settings controls add eight USER objects on the observed runners.
+          # Allow two more for cross-run variation. The acceptance script still gates per-process growth.
+          $limits = [ordered]@{CpuPercentOfOneCore=2.0; UserStart=10; GdiStart=4; HandlesStart=10; ThreadsStart=2; PrivateBytesStart=12MB; WorkingSetBytesStart=20MB}
+          foreach ($name in $limits.Keys) {
+            $delta[$name] = [math]::Round($disabledAfter[0].$name - $disabledBefore[0].$name, 3)
+            if ($delta[$name] -gt $limits[$name]) { $violations.Add("$name delta $($delta[$name]) exceeds $($limits[$name])") }
+          }
+          $report = [ordered]@{Status=if ($violations.Count) {'FAIL'} else {'PASS'};
+            BaselineSHA256=$before[0].SHA256; DevelopmentSHA256=$after[0].SHA256
+            DisabledPathDelta=$delta; DisabledPathLimits=$limits; Violations=$violations.ToArray()
+            UserStartupAllowance='The new settings controls are created at startup and accounted for in USER objects. The measured increase was eight, with two additional allowed for cross-run variation. Per-process growth is evaluated separately.'
+            BaselineDisabled=$disabledBefore[0]; Measurements=$after[0].ResourceSummary}
+          $report | ConvertTo-Json -Depth 8 | Tee-Object -FilePath resource-comparison.json
+          if ($violations.Count) { throw "Disabled-path resource budget exceeded. $($violations -join ', ')." }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: intelligent-reminders-resource-comparison-${{ github.run_id }}
+          path: resource-comparison.json
+          retention-days: 90
+          if-no-files-found: error

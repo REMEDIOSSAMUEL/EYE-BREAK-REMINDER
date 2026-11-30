@@ -9,10 +9,22 @@ param(
   [string]$ProductionSignature,
   [ValidateSet('installed','portable')][string]$PackageKind = 'installed',
   [string]$EvidenceDirectory = 'build/v1.4.0-updater-evidence',
-  [ValidateSet('All','CoordinatorBackupFailure','SignedPreserve')][string]$Scenario = 'All'
+  [ValidateSet('All','CoordinatorBackupFailure','SignedPreserve','SignedClean')][string]$Scenario = 'All',
+  [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+\z')][string]$ExpectedBaselineVersion = '1.4.0',
+  [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+\z')][string]$ExpectedSuccessorVersion = '1.4.1',
+  [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedBaselineExecutableSHA256
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update transaction runs only on a disposable GitHub Actions Windows runner.' }
+
+$signedUpdate = $Scenario -in @('SignedPreserve','SignedClean')
+$signedClean = $Scenario -eq 'SignedClean'
+$successorTag = "v$ExpectedSuccessorVersion"
+if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
+  throw 'Custom version and exact predecessor identity require a signed update scenario.'
+}
+if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -cne '1.5.0')) { throw 'SignedClean expects the v1.5.0 installed route.' }
 
 $candidateInstallerPath = [IO.Path]::GetFullPath($CandidateInstaller)
 $candidateExecutablePath = [IO.Path]::GetFullPath($CandidateExecutable)
@@ -25,20 +37,29 @@ if ($Scenario -eq 'CoordinatorBackupFailure') {
   if ((Get-Item -LiteralPath $coordinatorFailureInstallerPath).VersionInfo.ProductVersion -notmatch '^1\.4\.1(\.0)?$') { throw 'Coordinator failure fixture must identify as controlled version 1.4.1.' }
   $feedSetupPath = $coordinatorFailureInstallerPath
 } elseif ($coordinatorFailureInstallerPath) { throw 'The test-only failure installer is accepted only by the CoordinatorBackupFailure scenario.' }
-$signedPreserve = $Scenario -eq 'SignedPreserve'
 $portableRoute = $PackageKind -eq 'portable'
 $requiredPaths = @($candidateInstallerPath, $candidateExecutablePath, $controlledInstallerPath, $controlledExecutablePath)
-if ($signedPreserve) {
+if ($signedUpdate) {
   $ProductionManifest = [IO.Path]::GetFullPath($ProductionManifest)
   $ProductionSignature = [IO.Path]::GetFullPath($ProductionSignature)
   $requiredPaths += @($ProductionManifest, $ProductionSignature)
 } else {
-  if ($ProductionManifest -or $ProductionSignature -or $portableRoute) { throw 'Signed metadata and the portable route require SignedPreserve.' }
+  if ($ProductionManifest -or $ProductionSignature -or $portableRoute) { throw 'Signed metadata and the portable route require a signed update scenario.' }
   $launchSentinelPath = [IO.Path]::GetFullPath($LaunchSentinelExecutable)
   $requiredPaths += $launchSentinelPath
 }
 foreach ($path in $requiredPaths) {
   if (-not (Test-Path -LiteralPath $path -PathType Leaf)) { throw "Required production-update transaction input is missing: $path" }
+}
+if ($signedUpdate) {
+  if ($ExpectedBaselineVersion -ceq '1.4.0') {
+    $publishedBaselineHash = '90880BE4B515AF59967FF221E379AB5958D84C2E98F2EF50AC4CC5AECC9DC6A9'
+    if ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash) { throw 'The supplied predecessor hash disagrees with the published v1.4.0 executable.' }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if (-not $ExpectedBaselineExecutableSHA256 -or (Get-FileHash -LiteralPath $candidateExecutablePath).Hash -ine $ExpectedBaselineExecutableSHA256) {
+    throw "Exact published v$ExpectedBaselineVersion executable SHA-256 is required."
+  }
 }
 $runnerTemp = [IO.Path]::GetFullPath($env:RUNNER_TEMP)
 $testRoot = [IO.Path]::GetFullPath((Join-Path $runnerTemp 'EyeBreakReminder-Production-Update-Acceptance'))
@@ -52,16 +73,18 @@ $startupValueAdded = $false
 $runKeyCreated = $false
 $startupCommand = $null
 $EvidenceDirectory = [IO.Path]::GetFullPath($EvidenceDirectory)
-$evidenceRoot = if ($signedPreserve) { 'build/v1.4.1-updater-evidence' } else { 'build/v1.4.0-updater-evidence' }
+$evidenceRoot = if ($signedUpdate) { "build/$successorTag-updater-evidence" } else { 'build/v1.4.0-updater-evidence' }
 $allowedEvidence = [IO.Path]::GetFullPath((Join-Path (Get-Location) $evidenceRoot))
 if ($EvidenceDirectory -ine $allowedEvidence) { throw "Evidence path must be the isolated build folder: $allowedEvidence" }
 if ($dataDir -ine $expectedDataDir -or (Test-Path -LiteralPath $dataDir)) { throw "Refusing to use an existing or unexpected app-data profile: $dataDir" }
 if (Test-Path -LiteralPath $installDir) { throw "Refusing to reuse an install folder: $installDir" }
+$baselinePattern = '\A' + [regex]::Escape($ExpectedBaselineVersion) + '(\.0)?\z'
+$successorPattern = '\A' + [regex]::Escape($ExpectedSuccessorVersion) + '(\.0)?\z'
 foreach ($path in @($candidateExecutablePath,$candidateInstallerPath)) {
-  if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -notmatch '^1\.4\.0(\.0)?$') { throw "Candidate file is not version 1.4.0: $path" }
+  if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -notmatch $baselinePattern) { throw "Predecessor file is not version ${ExpectedBaselineVersion}: $path" }
 }
 foreach ($path in @($controlledExecutablePath,$controlledInstallerPath)) {
-  if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -notmatch '^1\.4\.1(\.0)?$') { throw "Controlled successor file is not version 1.4.1: $path" }
+  if ((Get-Item -LiteralPath $path).VersionInfo.ProductVersion -notmatch $successorPattern) { throw "Controlled successor file is not version ${ExpectedSuccessorVersion}: $path" }
 }
 
 $principal = [Security.Principal.WindowsPrincipal]::new([Security.Principal.WindowsIdentity]::GetCurrent())
@@ -133,7 +156,7 @@ function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120)
   # workflow checks must bind to the native modal's own top-level caption so
   # that a matching child in the owner window cannot masquerade as the dialog.
   $expectedWindowTitle=$null
-  if($Marker-in@('Eye Break Reminder Update Available','Downloading Eye Break Reminder','Ready to install.','Update complete.')){$expectedWindowTitle='Eye Break Reminder Update'}
+  if($Marker-in@('Eye Break Reminder Update Available','Clean Installation','Downloading Eye Break Reminder','Ready to install.','Update complete.')){$expectedWindowTitle='Eye Break Reminder Update'}
   $watch=[Diagnostics.Stopwatch]::StartNew()
   while($watch.Elapsed.TotalSeconds-lt$TimeoutSeconds){
     $handles=if($ProcessId){[EBR_PROD_UI]::Windows($ProcessId)}else{[EBR_PROD_UI]::WindowsAll()}
@@ -159,6 +182,24 @@ function Invoke-Button($Dialog,[string]$Name) {
   }
   if(-not$button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){throw "The production update button '$Name' has no accessible Invoke action."}
   $pattern.Invoke()
+}
+function Find-CheckboxToggle($Dialog,[string]$Name) {
+  $nameCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$Name)
+  $typeCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::CheckBox)
+  $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($nameCondition,$typeCondition))
+  $element = $Dialog.Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+  $toggle = $null
+  if (-not $element -or -not $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) { throw "The application did not expose the '$Name' checkbox and its accessible toggle action." }
+  return $toggle
+}
+function Wait-SavedSetting([string]$Path,[string]$Key,[string]$Value) {
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $saved = Read-SettingsMap $Path
+    if ($saved[$Key] -ceq $Value) { return $saved }
+    Start-Sleep -Milliseconds 100
+  } while ($watch.Elapsed.TotalSeconds -lt 5)
+  throw "The successor did not save $Key=$Value after the settings action."
 }
 function Save-Screenshot($Dialog,[string]$Name) {
   [void][EBR_PROD_UI]::SetForegroundWindow($Dialog.Handle);Start-Sleep -Milliseconds 150
@@ -321,13 +362,13 @@ try {
 
   $scriptPath=[IO.Path]::GetFullPath((Join-Path $PSScriptRoot 'production_update_test_feed.py'))
   $serverArgs=@($scriptPath,'--certificate',$leafCertificatePath,'--private-key',$leafPrivateKeyPath,'--setup',$feedSetupPath,'--app',$controlledExecutablePath,'--request-log',$requestLogPath,'--ready-file',$readyPath,'--redirect-marker',$redirectMarkerPath)
-  if($signedPreserve){$serverArgs += @('--manifest',$ProductionManifest,'--signature',$ProductionSignature)}
+  if($signedUpdate){$serverArgs += @('--manifest',$ProductionManifest,'--signature',$ProductionSignature,'--version',$successorTag)}
   $serverStopped=$false
   $serverProcess=Start-Process -FilePath $python -ArgumentList $serverArgs -PassThru -WindowStyle Hidden -RedirectStandardOutput $serverStdout -RedirectStandardError $serverStderr
   $listenWatch=[Diagnostics.Stopwatch]::StartNew()
   while($listenWatch.Elapsed.TotalSeconds-lt15-and-not(Test-Path -LiteralPath $readyPath)){if($serverProcess.HasExited){throw "Loopback TLS feed exited before it became ready. $([IO.File]::ReadAllText($serverStderr))"};Start-Sleep -Milliseconds 100}
   if(-not(Test-Path -LiteralPath $readyPath)){throw 'Loopback TLS feed did not become ready on IPv4 and IPv6 loopback port 443.'}
-  if ($signedPreserve) {
+  if ($signedUpdate) {
     [void][IO.Directory]::CreateDirectory($installDir)
     $installedExe = Join-Path $installDir 'EyeBreakReminder.exe'
     $uninstallKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder'
@@ -335,14 +376,17 @@ try {
       Copy-Item -LiteralPath $candidateExecutablePath -Destination $installedExe
     } else {
       $setup = Start-Process -FilePath $candidateInstallerPath -ArgumentList @('/S',"/D=$installDir") -PassThru
-      Assert ($setup.WaitForExit(90000) -and $setup.ExitCode -eq 0) 'Public v1.4.0 setup installed the predecessor in the disposable profile'
-      Assert ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -ceq '1.4.0') 'Predecessor Installed Apps version'
+      Assert ($setup.WaitForExit(90000) -and $setup.ExitCode -eq 0) "Public v$ExpectedBaselineVersion setup installed the predecessor in the disposable profile"
+      Assert ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -ceq $ExpectedBaselineVersion) 'Predecessor Installed Apps version'
     }
-    Assert ((Get-FileHash $installedExe).Hash -ceq '90880BE4B515AF59967FF221E379AB5958D84C2E98F2EF50AC4CC5AECC9DC6A9') 'Exact public v1.4.0 executable SHA-256'
+    Assert ((Get-FileHash $installedExe).Hash -ieq $ExpectedBaselineExecutableSHA256) "Exact public v$ExpectedBaselineVersion executable SHA-256"
     [void][IO.Directory]::CreateDirectory($dataDir)
     $settingsPath = Join-Path $dataDir 'settings.ini'
     $historyPath = Join-Path $dataDir 'history.dat'
-    Set-Content -LiteralPath $settingsPath -Encoding ascii -Value @('workMinutes=37','breakSeconds=33','volume=32','theme=2','alarm=0','autoStart=1','history=1','schedule=0','autoCheckUpdates=0','autoDownloadUpdates=0')
+    $theme = if ($signedClean) { 1 } else { 2 }
+    $profileSettings = @('workMinutes=37','breakSeconds=33','volume=32',"theme=$theme",'alarm=0','autoStart=1','history=1','schedule=0','autoCheckUpdates=0','autoDownloadUpdates=0')
+    if ($signedClean) { $profileSettings += @('idleDetection=1','idleThresholdMinutes=10','fullscreenDetection=1') }
+    Set-Content -LiteralPath $settingsPath -Encoding ascii -Value $profileSettings
     $settingsBefore = Read-SettingsMap $settingsPath
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
     [IO.File]::WriteAllText($historyPath, "$($now-120) 1 20" + [char]10)
@@ -355,12 +399,31 @@ try {
     if ($check.Current.IsEnabled) { Invoke-Button $about 'Check for Updates' }
     $choice = Find-Dialog 'Eye Break Reminder Update Available' $appProcess.Id 60
     $choiceText = $choice.Names -join ' | '
-    Assert ($choiceText.Contains('Current version: 1.4.0') -and $choiceText.Contains('Available version: v1.4.1')) 'Production v1.4.0 discovered the newer signed offer' $choiceText
+    Assert ($choiceText.Contains("Current version: $ExpectedBaselineVersion") -and $choiceText.Contains("Available version: $successorTag")) "Production v$ExpectedBaselineVersion discovered the newer signed offer" $choiceText
     $preserve = Find-Button $choice 'Preserve my settings (Recommended)'
     $selection = $null
     Assert ($preserve.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection) -and $selection.Current.IsSelected) 'Preserve Settings is selected'
+    $toggleOff = [System.Windows.Automation.ToggleState]::Off
+    if ($signedClean) {
+      $cleanName = 'Clean install — reset previous settings'
+      Invoke-Button $choice $cleanName
+      $cleanOption = Find-Button $choice $cleanName
+      $cleanSelection = $null
+      $canSelectClean = $cleanOption.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$cleanSelection)
+      $watchSelection = [Diagnostics.Stopwatch]::StartNew()
+      while ($canSelectClean -and -not $cleanSelection.Current.IsSelected -and $watchSelection.Elapsed.TotalSeconds -lt 5) { Start-Sleep -Milliseconds 100 }
+      Assert ($canSelectClean -and $cleanSelection.Current.IsSelected) 'The user selected Clean Install'
+    }
     Save-Screenshot $choice 'signed-update-offer.png'
     Invoke-Button $choice 'Download & Install'
+    if ($signedClean) {
+      $confirmation = Find-Dialog 'Clean Installation' $appProcess.Id 15
+      Assert (($confirmation.Names -join ' ').Contains('history and statistics will be preserved')) 'Clean Install confirmation explains default history retention'
+      $historyToggle = Find-CheckboxToggle $confirmation 'Also delete existing history and statistics'
+      Assert ($historyToggle.Current.ToggleState -eq $toggleOff) 'History deletion is unchecked and remains unchecked'
+      Save-Screenshot $confirmation 'signed-clean-install-confirmation.png'
+      Invoke-Button $confirmation 'Confirm Clean Install'
+    }
     Save-Screenshot (Find-Dialog 'Downloading Eye Break Reminder' $appProcess.Id 30) 'signed-update-progress.png'
     $ready = Find-Dialog 'Ready to install.' $appProcess.Id 45
     $readyText = $ready.Names -join ' | '
@@ -370,6 +433,11 @@ try {
     $payload = if ($portableRoute) { $controlledExecutablePath } else { $controlledInstallerPath }
     $staged = @(Get-ChildItem -LiteralPath (Join-Path $dataDir 'updates') -File -Recurse -Filter $assetName)
     Assert ($staged.Count -eq 1 -and (Get-FileHash $staged[0].FullName).Hash -ceq (Get-FileHash $payload).Hash) 'Staged payload matches the production-signed candidate bytes'
+    if ($signedClean) {
+      $settingsAtHandoff = Read-SettingsMap $settingsPath
+      $seedLost = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAtHandoff[$_] })
+      Assert ($seedLost.Count -eq 0) 'All nondefault preferences, including the new keys, are present before Clean Install' $seedLost
+    }
     Invoke-Button $ready 'Install Update'
     $success = Find-Dialog 'Update complete.' 0 150
     Save-Screenshot $success 'signed-update-complete.png'
@@ -383,20 +451,25 @@ try {
       Start-Sleep -Milliseconds 200
     } while ($watch.Elapsed.TotalSeconds -lt 30)
     Assert ($running.Count -eq 1 -and $running[0].ProcessId -ne $appProcess.Id) 'Coordinator automatically relaunched the successor'
-    Assert ((Get-Item $installedExe).VersionInfo.ProductVersion -ceq '1.4.1' -and (Get-FileHash $installedExe).Hash -ceq (Get-FileHash $controlledExecutablePath).Hash) 'Relaunched version and executable digest match the exact v1.4.1 candidate'
+    Assert ((Get-Item $installedExe).VersionInfo.ProductVersion -ceq $ExpectedSuccessorVersion -and (Get-FileHash $installedExe).Hash -ceq (Get-FileHash $controlledExecutablePath).Hash) "Relaunched version and executable digest match the exact $successorTag candidate"
     if ($portableRoute) {
       Assert (-not (Test-Path -LiteralPath $uninstallKey)) 'Portable replacement created no Installed Apps entry'
     } else {
-      Assert ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -ceq '1.4.1' -and (Test-Path (Join-Path $installDir 'Uninstall.exe'))) 'NSIS handoff set Installed Apps version and retained the uninstaller'
+      Assert ((Get-ItemProperty -LiteralPath $uninstallKey).DisplayVersion -ceq $ExpectedSuccessorVersion -and (Test-Path (Join-Path $installDir 'Uninstall.exe'))) 'NSIS handoff set Installed Apps version and retained the uninstaller'
     }
-    $settingsAfter = Read-SettingsMap $settingsPath
-    $changed = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAfter[$_] })
-    Assert ($changed.Count -eq 0) 'Preserve Settings kept every seeded setting value' $changed
+    if (-not $signedClean) {
+      $settingsAfter = Read-SettingsMap $settingsPath
+      $changed = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAfter[$_] })
+      Assert ($changed.Count -eq 0) 'Preserve Settings kept every seeded setting value' $changed
+    }
     Assert ((Get-FileHash $historyPath).Hash -ceq $historyHash) 'History remained byte-for-byte identical'
     $updated = Get-Process -Id $running[0].ProcessId
     $mainAfter = Find-Dialog 'Eye Break Reminder' $updated.Id 25
     $initial = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($initial -match '^\d+:\d{2}$') 'The relaunched timer displayed a countdown' $initial
+    if ($signedClean) {
+      Assert ([TimeSpan]::Parse("00:$initial") -le [TimeSpan]::FromMinutes(20)) 'Clean Install starts a fresh default work interval' $initial
+    }
     $samples = @(for ($i = 0; $i -lt 6; $i++) {
       $updated.Refresh()
       [pscustomobject]@{
@@ -411,6 +484,23 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
+    if ($ExpectedSuccessorVersion -ceq '1.5.0') {
+      Invoke-Button $mainAfter 'Settings'
+      Invoke-Button (Find-Dialog 'Reminders' $updated.Id 15) 'Reminders'
+      $reminders = Find-Dialog 'Intelligent reminders' $updated.Id 15
+      $idleToggle = Find-CheckboxToggle $reminders 'Intelligent idle detection'
+      $fullToggle = Find-CheckboxToggle $reminders 'Full-screen application detection'
+      Assert ($idleToggle.Current.ToggleState -eq $toggleOff -and $fullToggle.Current.ToggleState -eq $toggleOff) 'Both intelligent features are off after update'
+      if (-not $signedClean) {
+        $idleToggle.Toggle()
+        $idleEnabled = Wait-SavedSetting $settingsPath 'idleDetection' '1'
+        Assert ($idleEnabled['fullscreenDetection'] -ceq '0' -and $idleEnabled['idleThresholdMinutes'] -ceq '2') 'Idle detection saved independently with the two-minute threshold'
+        $fullToggle.Toggle()
+        $bothEnabled = Wait-SavedSetting $settingsPath 'fullscreenDetection' '1'
+        Assert ($bothEnabled['idleDetection'] -ceq '1') 'Full-screen detection saved independently of the idle preference'
+      }
+    }
+
     $recoveryKey = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\RunOnce'
     $updatesRoot = Join-Path $dataDir 'updates'
     $watch.Restart()
@@ -423,8 +513,16 @@ try {
     Assert (-not ($stageRemains -or $recoveryRemains)) 'Update stage and recovery registration were cleared'
     $requests = @(Get-Content -LiteralPath $requestLogPath | ForEach-Object { $_ | ConvertFrom-Json })
     foreach ($name in @('EyeBreakReminder-UpdateManifest.json','EyeBreakReminder-UpdateManifest.sig',$assetName)) {
-      $path = "/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.1/$name"
+      $path = "/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/$successorTag/$name"
       Assert (@($requests | Where-Object { $_.host -ceq 'github.com' -and $_.path -ceq $path -and $_.response_status -eq 200 }).Count -gt 0) "Unmodified production updater requested $name from isolated HTTPS"
+    }
+    if ($signedClean) {
+      # A fresh profile may first write settings at shutdown. Save the unmodified defaults through the normal exit path.
+      Stop-ProductionApplication
+      $settingsAfter = Read-SettingsMap $settingsPath
+      $defaults = @{workMinutes='20';breakSeconds='20';volume='55';theme='2';alarm='1';idleDetection='0';idleThresholdMinutes='2';fullscreenDetection='0'}
+      $nondefault = @($defaults.Keys | Where-Object { $settingsAfter[$_] -cne $defaults[$_] })
+      Assert ($nondefault.Count -eq 0) 'Clean Install saves default timer, appearance, alarm and intelligent reminder preferences' $nondefault
     }
     $script:resultStatus = 'PASS'
     return
@@ -774,8 +872,8 @@ finally {
   try{$resolvedTestRoot=[IO.Path]::GetFullPath($testRoot);if($resolvedTestRoot-ine$testRoot-or-not$resolvedTestRoot.StartsWith($runnerPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Refusing to remove files outside the isolated production-update runner folder.'};if(Test-Path -LiteralPath $resolvedTestRoot){if((Get-Item -LiteralPath $resolvedTestRoot).Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'Refusing to remove a reparse-point test folder.'};Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force};if(Test-Path -LiteralPath $resolvedTestRoot){throw 'Disposable TLS keys and transaction files remain in RUNNER_TEMP.'};Record 'Remove disposable TLS private keys and test folder' 'PASS' $resolvedTestRoot}catch{Record 'Remove disposable TLS private keys and test folder' 'FAIL' $_.Exception.Message}
   if($hostsRestoreStatus-eq'FAIL'-or$trustRootCleanupStatus-eq'FAIL'-or@($script:events|Where-Object Status -EQ 'FAIL').Count){ $script:resultStatus='FAIL' }
   $script:events.Add([pscustomobject]@{Name='Isolated feed cleanup';Status=$(if($hostsRestoreStatus-ne'FAIL'-and$trustRootCleanupStatus-ne'FAIL'-and$serverStopped){'PASS'}else{'FAIL'});Details=[pscustomobject]@{HostsFile=$hostsRestoreStatus;TemporaryTrustRoot=$trustRootCleanupStatus;ServerProcessStopped=$serverStopped;TestCAOrKeysUploaded=$false};Utc=[DateTime]::UtcNow.ToString('o')})
-  $report=[pscustomobject]@{Status=$script:resultStatus;Scenario=$Scenario;Assertions=$script:assertions;RunId=$env:GITHUB_RUN_ID;SourceCommit=$env:GITHUB_SHA;StartedUtc=$startedUtc.ToString('o');CompletedUtc=[DateTime]::UtcNow.ToString('o');CandidateBaselineVersion='1.4.0';ControlledSuccessorVersion='1.4.1';TestTrustAnchor=$rootThumbprint;TemporaryTestRootRemoved=($trustRootCleanupStatus-eq'PASS');HostsRestoredByteIdentically=($hostsRestoreStatus-eq'PASS');ProductionTestEndpointOverrideCompiled=$false;Events=@($script:events)}
+  $report=[pscustomobject]@{Status=$script:resultStatus;Scenario=$Scenario;PackageKind=$PackageKind;Assertions=$script:assertions;RunId=$env:GITHUB_RUN_ID;SourceCommit=$env:GITHUB_SHA;StartedUtc=$startedUtc.ToString('o');CompletedUtc=[DateTime]::UtcNow.ToString('o');CandidateBaselineVersion=$ExpectedBaselineVersion;ControlledSuccessorVersion=$ExpectedSuccessorVersion;TestTrustAnchor=$rootThumbprint;TemporaryTestRootRemoved=($trustRootCleanupStatus-eq'PASS');HostsRestoredByteIdentically=($hostsRestoreStatus-eq'PASS');ProductionTestEndpointOverrideCompiled=$false;Events=@($script:events)}
   $report|ConvertTo-Json -Depth 10|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'production-update-acceptance-results.json') -Encoding UTF8
   try{Stop-Transcript|Out-Null}catch{}
-  if ($signedPreserve -and $script:resultStatus -ne 'PASS') { throw 'Exact signed transaction or isolated host cleanup did not pass. See the evidence report.' }
+  if ($signedUpdate -and $script:resultStatus -ne 'PASS') { throw 'Exact signed transaction or isolated host cleanup did not pass. See the evidence report.' }
 }

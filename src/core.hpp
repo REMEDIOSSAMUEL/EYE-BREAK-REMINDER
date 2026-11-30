@@ -107,11 +107,15 @@ inline bool parseClock(const std::string&text,bool end,int&minutes){
     if(m>59||h>24||(h==24&&(m!=0||!end)))return false;
     minutes=h*60+m;return true;
 }
+inline constexpr std::array<int,6> idleThresholdChoices{1,2,3,5,10,15};
+inline constexpr int defaultIdleThresholdMinutes=2;
 struct Settings {
     int workMinutes=20, breakSeconds=20, sound=0, volume=55, mode=0, monitor=0, theme=2;
     bool alarm=true, repeat=false, notifications=true, snooze=true, autoStart=true;
     bool startup=false, tray=true, restore=true, pauseLocked=true, history=true, trayExplained=false, breakModeColors=true;
     bool autoCheckUpdates=false, autoDownloadUpdates=false;
+    bool idleDetection=false, fullscreenDetection=false;
+    int idleThresholdMinutes=defaultIdleThresholdMinutes;
     std::int64_t updateLastCheck=0;
     bool customWorkAccent=false, customBreakAccent=false;
     theme::Color workAccentColor=theme::rgb(96,165,250), breakAccentColor=theme::rgb(45,212,191);
@@ -129,6 +133,8 @@ struct Settings {
         workMinutes=std::clamp(workMinutes,1,180); breakSeconds=std::clamp(breakSeconds,5,300);
         sound=std::clamp(sound,0,4); volume=std::clamp(volume,0,100); mode=std::clamp(mode,0,2);
         monitor=std::clamp(monitor,0,2); theme=std::clamp(theme,0,4);
+        if(std::find(idleThresholdChoices.begin(),idleThresholdChoices.end(),idleThresholdMinutes)==idleThresholdChoices.end())
+            idleThresholdMinutes=defaultIdleThresholdMinutes;
         workAccentColor&=0x00ffffffu; breakAccentColor&=0x00ffffffu;
         for(auto& color:pickerCustomColors)color&=0x00ffffffu;
         width=std::clamp(width,520,2560); height=std::clamp(height,480,2160);
@@ -137,9 +143,12 @@ struct Settings {
     }
 };
 struct Record { std::int64_t at=0; bool completed=false; double seconds=0; };
-struct Saved { int phase=0; bool paused=false; double remaining=1200, duration=1200; std::uint64_t cycle=1; std::int64_t at=0; };
+struct Saved { int phase=0; bool paused=false; double remaining=1200, duration=1200; std::uint64_t cycle=1; std::int64_t at=0;
+    bool idle=false; std::int64_t pendingSince=0; };
 // `paused` is the user's Pause (or lock pause); `held` means the operating schedule is closed. They are independent.
 struct Snapshot { Phase phase; bool paused; double remaining, duration; std::uint64_t cycle; bool held;
+    bool idle=false, fullscreen=false, pending=false;
+    bool counting() const {return !paused&&(phase==Phase::Break||(!held&&!idle&&!pending));}
     double progress() const {return std::clamp(1-remaining/duration,0.0,1.0);} };
 class Engine {
     Settings settings;
@@ -149,16 +158,23 @@ class Engine {
     Phase phase=Phase::Work;
     // `held`: outside operating hours, so automatic operation is stopped. `manual`: the current break was requested by the user.
     bool paused=false, suspended=false, lockPause=false, held=false, manual=false;
+    bool idle=false, fullscreen=false;
     double remaining=1200, duration=1200, anchor=0;
-    std::int64_t suspendedAt=0, suspendedSince=0;
+    double suspendedAtMono=0;
+    std::int64_t suspendedAt=0, suspendedSince=0, pendingSince=0;
     std::uint64_t cycle=1;
     // A held work countdown stands still; a break the user started keeps running outside operating hours.
-    bool running() const {return !paused&&!suspended&&!(held&&phase!=Phase::Break);}
+    bool environmentStopsCountdown() const {return phase!=Phase::Break&&(idle||pendingSince);}
+    bool running() const {return !paused&&!suspended&&!environmentStopsCountdown()&&!(held&&phase!=Phase::Break);}
     double nowRemaining() const {return running()?std::max(0.0,remaining-(monotonic()-anchor)):remaining;}
     // Whether time away (sleep, or a lock without lock pause) counts as elapsed countdown time.
-    bool countsAway() const {return !paused&&!lockPause&&!(held&&phase!=Phase::Break);}
+    bool countsAway() const {return !paused&&!lockPause&&!environmentStopsCountdown()&&!(held&&phase!=Phase::Break);}
+    double awayElapsed() const {
+        if(settings.idleDetection||settings.fullscreenDetection)return std::max(0.0,monotonic()-suspendedAtMono);
+        return double(std::max<std::int64_t>(0,utc()-suspendedAt));
+    }
     void begin(Phase next,double seconds,bool stop=false) {
-        phase=next; remaining=duration=seconds; paused=stop; manual=false; anchor=monotonic(); ++cycle;
+        phase=next; remaining=duration=seconds; paused=stop; manual=false; pendingSince=0; anchor=monotonic(); ++cycle;
         if(changed)changed();
     }
     void record(bool completed) {if(ended)ended({utc(),completed,std::clamp(duration-nowRemaining(),0.0,duration)});}
@@ -179,26 +195,51 @@ class Engine {
     // A manual pause keeps its remaining time, and a break the user started runs to its end.
     void hold() {
         remaining=nowRemaining();anchor=monotonic();held=true;
-        if(phase==Phase::Snooze||(phase==Phase::Break&&!manual)||(phase==Phase::Work&&!paused))begin(Phase::Work,settings.workMinutes*60,paused);
+        if(!pendingSince&&(phase==Phase::Snooze||(phase==Phase::Break&&!manual)||(phase==Phase::Work&&!paused)))begin(Phase::Work,settings.workMinutes*60,paused);
         else if(changed)changed();
     }
     // An operating period began. Time outside it never counts as work, so a running countdown starts a fresh full interval.
     void release() {
         remaining=nowRemaining();anchor=monotonic();held=false;
-        if(phase==Phase::Work&&!paused)begin(Phase::Work,settings.workMinutes*60);
+        if(!pendingSince&&phase==Phase::Work&&!paused)begin(Phase::Work,settings.workMinutes*60);
         else if(changed)changed();
     }
     void syncSchedule() {if(suspended)return;bool open=allowsAt(utc());if(held&&open)release();else if(!held&&!open)hold();}
 public:
     std::function<void()> changed;
+    std::function<void()> environmentChanged;
     std::function<void(std::uint64_t,bool)> due;
     std::function<void(std::uint64_t,bool)> breakCompleted;
     std::function<void(Record)> ended;
     Engine(Settings s,std::function<double()> mono,std::function<std::int64_t()> wall,LocalClock calendar=utcCalendar):settings(s),monotonic(std::move(mono)),utc(std::move(wall)),local(std::move(calendar)) {
         settings.validate(); remaining=duration=settings.workMinutes*60; paused=!settings.autoStart;anchor=monotonic();held=!allowsAt(utc());
     }
-    void configure(Settings s) {s.validate();settings=s;syncSchedule();}
-    Snapshot snapshot()const{return{phase,paused||lockPause,nowRemaining(),duration,cycle,held};}
+    bool configure(Settings s) {
+        s.validate();
+        const bool observationChanged=s.idleDetection!=settings.idleDetection||s.fullscreenDetection!=settings.fullscreenDetection||
+            (s.idleDetection&&s.idleThresholdMinutes!=settings.idleThresholdMinutes);
+        settings=std::move(s);syncSchedule();
+        return observationChanged;
+    }
+    Snapshot snapshot()const{return{phase,paused||lockPause,nowRemaining(),duration,cycle,held,phase!=Phase::Break&&idle,fullscreen,pendingSince!=0};}
+    void observeEnvironment(std::uint64_t idleAgeMs,bool full,double idleBoundaryScale=1) {
+        const auto threshold=std::uint64_t(settings.idleThresholdMinutes)*60000;
+        full=full&&settings.fullscreenDetection;
+        const bool nextIdle=settings.idleDetection&&!full&&idleAgeMs>=threshold;
+        const bool idleChanged=idle!=nextIdle;
+        const bool pendingStatusChanged=pendingSince&&fullscreen!=full;
+        if(idleChanged&&phase!=Phase::Break){
+            const double now=monotonic();
+            if(running()){
+                // Charge through the threshold in ordinary use. On leaving full screen, charge through the observation.
+                const double overshoot=nextIdle&&!fullscreen?double(idleAgeMs-threshold)/1000*idleBoundaryScale:0;
+                remaining=std::max(0.0,remaining-std::max(0.0,now-anchor-overshoot));
+            }
+            anchor=now;
+        }
+        idle=nextIdle;fullscreen=full;
+        if((pendingStatusChanged||(idleChanged&&phase!=Phase::Break))&&environmentChanged)environmentChanged();
+    }
     bool isSuspended()const{return suspended;}
     bool scheduled()const{return settings.schedule.enabled;}
     bool scheduleOpen()const{return allowsAt(utc());}
@@ -206,10 +247,24 @@ public:
     std::int64_t scheduleBoundary()const{return nextScheduleChange(settings.schedule,utc(),local);}
     // The schedule is evaluated before a due countdown can start a break, so a deadline that coincides with a closing never
     // produces a reminder.
-    void tick() {syncSchedule();if(!running()||nowRemaining()>0)return;if(phase==Phase::Break)completeBreak();else startBreak(false);}
+    void tick() {
+        syncSchedule();
+        if(paused||suspended||nowRemaining()>0)return;
+        if(phase==Phase::Break){completeBreak();return;}
+        if(held)return;
+        if(idle||fullscreen){
+            if(!pendingSince){
+                remaining=0;
+                pendingSince=std::max<std::int64_t>(1,utc());
+                if(environmentChanged)environmentChanged();
+            }
+            return;
+        }
+        startBreak(false);
+    }
     void pause() {if(paused)return;remaining=nowRemaining();anchor=monotonic();paused=true;if(changed)changed();}
     // Resume never overrides the schedule: outside operating hours the countdown stays held and starts at the next opening.
-    void resume() {if(!paused)return;if(held&&phase==Phase::Work){begin(Phase::Work,settings.workMinutes*60);return;}anchor=monotonic();paused=false;if(changed)changed();tick();}
+    void resume() {if(!paused)return;if(held&&phase==Phase::Work&&!pendingSince){begin(Phase::Work,settings.workMinutes*60);return;}anchor=monotonic();paused=false;if(changed)changed();tick();}
     void reset() {if(phase==Phase::Break)record(false);begin(Phase::Work,settings.workMinutes*60,paused);}
     void takeBreak() {if(phase!=Phase::Break&&!suspended)startBreak(true);}
     void finish(bool completed) {if(phase!=Phase::Break)return;record(completed);begin(Phase::Work,settings.workMinutes*60);}
@@ -217,29 +272,48 @@ public:
     void snooze(int minutes) {if(phase==Phase::Break&&!held&&settings.snooze&&(minutes==1||minutes==3||minutes==5))begin(Phase::Snooze,minutes*60);}
     void suspend(bool locked) {
         if(suspended){
-            if(locked&&settings.pauseLocked&&!lockPause){if(countsAway())remaining=std::max(0.0,remaining-double(std::max<std::int64_t>(0,utc()-suspendedAt)));lockPause=true;suspendedAt=utc();if(changed)changed();}
+            if(locked&&settings.pauseLocked&&!lockPause){if(countsAway())remaining=std::max(0.0,remaining-awayElapsed());lockPause=true;suspendedAt=utc();suspendedAtMono=monotonic();if(changed)changed();}
             return;
         }
-        remaining=nowRemaining();anchor=monotonic();lockPause=locked&&settings.pauseLocked;suspendedAt=suspendedSince=utc();suspended=true;if(changed)changed();
+        remaining=nowRemaining();anchor=suspendedAtMono=monotonic();lockPause=locked&&settings.pauseLocked;suspendedAt=suspendedSince=utc();suspended=true;if(changed)changed();
     }
-    void wake() {
+    void wake(bool evaluate=true) {
         if(!suspended)return;
-        const std::int64_t now=utc();double absent=double(std::max<std::int64_t>(0,now-suspendedAt));bool counts=countsAway();suspended=false;anchor=monotonic();
+        const std::int64_t now=utc();const double absent=awayElapsed();const bool counts=countsAway();suspended=false;anchor=monotonic();
         if(scheduleChangedBetween(suspendedSince,now)){
             // An operating boundary passed while away. Nothing outside operating hours is owed: an automatic break or snooze ends
             // without a history record, running work restarts fresh if a period is open now, and a manual pause is kept.
             if(phase==Phase::Break&&manual&&counts){remaining=std::max(0.0,remaining-absent);if(remaining<=0){record(false);begin(Phase::Work,settings.workMinutes*60);}}
             lockPause=false;
             if(phase==Phase::Break&&manual){if(changed)changed();}else hold();
-            tick();return;
+            if(evaluate)tick();else syncSchedule();
+            return;
         }
         if(counts){remaining=std::max(0.0,remaining-absent);if(remaining<=0&&phase==Phase::Break){record(false);begin(Phase::Work,settings.workMinutes*60);}}
-        lockPause=false;if(changed)changed();tick();
+        lockPause=false;if(changed)changed();if(evaluate)tick();
     }
-    Saved save()const{return{int(phase),paused,nowRemaining(),duration,cycle,utc()};}
+    Saved save()const{
+        const double left=nowRemaining();
+        const auto savedAt=utc();
+        auto savedPending=pendingSince;
+        // Checkpoint a due reminder even if shutdown or a periodic save ran before the queued deadline callback.
+        if(!savedPending&&phase!=Phase::Break&&!paused&&!held&&left<=0&&(idle||fullscreen))savedPending=savedAt;
+        return{int(phase),paused,left,duration,cycle,savedAt,phase!=Phase::Break&&idle,savedPending};
+    }
     bool restore(const Saved& s) {
         if(!settings.restore||s.phase<0||s.phase>2||!std::isfinite(s.remaining)||!std::isfinite(s.duration)||s.duration<=0||s.duration>10800||s.remaining<0||s.remaining>s.duration||!s.cycle||s.at<1577836800)return false;
-        const std::int64_t now=utc();double elapsed=double(std::max<std::int64_t>(0,now-s.at));
+        if(s.phase==int(Phase::Break)&&(s.idle||s.pendingSince))return false;
+        if(s.pendingSince&&(s.pendingSince<1577836800||s.remaining!=0))return false;
+        const std::int64_t now=utc();const double elapsed=double(std::max<std::int64_t>(0,now-s.at));
+        // Keep a deferred reminder across a short restart, including across a schedule boundary. Stale or future-dated
+        // pending checkpoints start fresh. Raw input and foreground state are always observed again.
+        if(s.pendingSince){
+            held=!allowsAt(now);
+            if(now<s.pendingSince||now-s.pendingSince>=86400){begin(Phase::Work,settings.workMinutes*60,s.paused||!settings.autoStart);return true;}
+            phase=Phase(s.phase);paused=s.paused;remaining=0;duration=s.duration;cycle=s.cycle;anchor=monotonic();pendingSince=s.pendingSince;
+            if(changed)changed();
+            return true;
+        }
         if(settings.schedule.enabled&&(!allowsAt(now)||scheduleChangedBetween(s.at,now))){
             // Reopened outside operating hours, or after an inactive gap: downtime is not work and no reminder is replayed.
             held=!allowsAt(now);
@@ -247,8 +321,8 @@ public:
             begin(Phase::Work,settings.workMinutes*60,s.paused||!settings.autoStart);return true;
         }
         held=false;
-        if(s.phase==int(Phase::Break)||(!s.paused&&elapsed>=s.remaining)){begin(Phase::Work,settings.workMinutes*60,s.paused||!settings.autoStart);return true;}
-        phase=Phase(s.phase);paused=s.paused;remaining=std::max(0.0,s.remaining-(paused?0:elapsed));duration=s.duration;cycle=s.cycle;anchor=monotonic();if(changed)changed();return true;
+        if(s.phase==int(Phase::Break)||(!s.paused&&!s.idle&&elapsed>=s.remaining)){begin(Phase::Work,settings.workMinutes*60,s.paused||!settings.autoStart);return true;}
+        phase=Phase(s.phase);paused=s.paused;remaining=std::max(0.0,s.remaining-(paused||s.idle?0:elapsed));duration=s.duration;cycle=s.cycle;anchor=monotonic();pendingSince=0;if(changed)changed();return true;
     }
 };
 // Schedule lines in settings.ini, after the other preferences, all with integer values so that earlier versions (which skip
@@ -271,6 +345,7 @@ inline std::string encodeSettings(const Settings&s) {
     for(std::size_t i=0;i<s.pickerCustomColors.size();++i)o<<"pickerCustomColor"<<i<<'='<<(s.pickerCustomColors[i]&0x00ffffffu)<<'\n';
     EYE_WRITE(alarm);EYE_WRITE(repeat);EYE_WRITE(notifications);EYE_WRITE(snooze);EYE_WRITE(autoStart);EYE_WRITE(startup);EYE_WRITE(tray);
     EYE_WRITE(restore);EYE_WRITE(pauseLocked);EYE_WRITE(history);EYE_WRITE(trayExplained);EYE_WRITE(autoCheckUpdates);EYE_WRITE(autoDownloadUpdates);EYE_WRITE(width);EYE_WRITE(height);EYE_WRITE(x);EYE_WRITE(y);EYE_WRITE(selectedMonitor);
+    EYE_WRITE(idleDetection);EYE_WRITE(idleThresholdMinutes);EYE_WRITE(fullscreenDetection);
 #undef EYE_WRITE
     o<<"updateLastCheck="<<s.updateLastCheck<<'\n';
     o<<"schedule="<<s.schedule.enabled<<'\n';
@@ -311,6 +386,14 @@ inline bool decodeSettings(const std::string& text, Settings& out) {
             int flag=0;try{std::size_t used=0;flag=std::stoi(value,&used);if(used!=value.size()||(flag!=0&&flag!=1))return false;}catch(...){return false;}
             if(key=="autoCheckUpdates")s.autoCheckUpdates=flag!=0;else s.autoDownloadUpdates=flag!=0;continue;
         }
+        if(key=="idleDetection"||key=="idleThresholdMinutes"||key=="fullscreenDetection"){
+            int valueInt=0;bool valid=false;
+            try{std::size_t used=0;valueInt=std::stoi(value,&used);valid=used==value.size();}catch(...){}
+            if(key=="idleDetection")s.idleDetection=valid&&valueInt==1;
+            else if(key=="fullscreenDetection")s.fullscreenDetection=valid&&valueInt==1;
+            else s.idleThresholdMinutes=valid?valueInt:defaultIdleThresholdMinutes;
+            continue;
+        }
         bool known=key=="workMinutes"||key=="breakSeconds"||key=="sound"||key=="volume"||key=="mode"||key=="monitor"||key=="theme"||key=="width"||key=="height"||key=="x"||key=="y"||
             key=="alarm"||key=="repeat"||key=="notifications"||key=="snooze"||key=="autoStart"||key=="startup"||key=="tray"||key=="restore"||key=="pauseLocked"||key=="history"||key=="trayExplained"||key=="breakModeColors"||key=="schedule";
         for(int d=0;d<7;++d){const std::string base=std::string("schedule")+scheduleDayNames[d];if(key==base)known=true;else if(key.compare(0,base.size(),base)==0){const auto suffix=key.substr(base.size());if(suffix.size()==1&&suffix[0]>='1'&&suffix[0]<='0'+Schedule::maxPeriods)known=true;}}
@@ -341,10 +424,21 @@ inline bool decodeSettings(const std::string& text, Settings& out) {
     for(int d=0;d<7;++d){int k=0;for(int value:stored[d])if(value>=0)decodePeriod(value,s.schedule.periods[d][k++]);if(k)s.schedule.counts[d]=k;}
     s.validate();out=s;return true;
 }
-inline std::string encodeTimer(const Saved&s) {std::ostringstream o;o<<std::setprecision(17)<<s.phase<<' '<<s.paused<<' '<<s.remaining<<' '<<s.duration<<' '<<s.cycle<<' '<<s.at;return o.str();}
+inline std::string encodeTimer(const Saved&s) {
+    std::ostringstream o;o<<std::setprecision(17)<<s.phase<<' '<<s.paused<<' '<<s.remaining<<' '<<s.duration<<' '<<s.cycle<<' '<<s.at;
+    if(s.idle||s.pendingSince)o<<" env1 "<<s.idle<<' '<<s.pendingSince;
+    return o.str();
+}
 inline bool decodeTimer(const std::string&text,Saved&out) {if(text.size()>1024)return false;std::istringstream i(text);Saved s;int pause;
     if(!(i>>s.phase>>pause>>s.remaining>>s.duration>>s.cycle>>s.at)||pause<0||pause>1)return false;
-    i>>std::ws;if(!i.eof())return false;s.paused=pause!=0;out=s;return true;}
+    i>>std::ws;
+    if(!i.eof()){
+        std::string extension;int idle;
+        if(!(i>>extension>>idle>>s.pendingSince)||extension!="env1"||idle<0||idle>1||s.pendingSince<0)return false;
+        i>>std::ws;if(!i.eof())return false;
+        s.idle=idle!=0;
+    }
+    s.paused=pause!=0;out=s;return true;}
 inline std::string encodeHistory(const std::vector<Record>& records) {std::ostringstream o;o<<std::setprecision(17);for(auto&r:records)o<<r.at<<' '<<r.completed<<' '<<r.seconds<<'\n';return o.str();}
 inline bool decodeHistory(const std::string&text,std::vector<Record>&out,std::int64_t now) {
     if(text.size()>2*1024*1024)return false;

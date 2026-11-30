@@ -1,10 +1,8 @@
 # Settings
 
-Open **Settings → General** and choose the **Appearance** section.
-
 ## Themes
 
-The five existing themes remain available: **Follow Windows Theme**, **Light**, **Dark**, **High Contrast Dark**, and **High Contrast Light**. Theme changes apply immediately and persist in the existing `settings.ini` file.
+Open **Settings → General** and choose **Follow Windows Theme**, **Light**, **Dark**, **High Contrast Dark**, or **High Contrast Light** under **Appearance**. Theme changes apply immediately and are saved.
 
 ## Work and break accents
 
@@ -15,6 +13,18 @@ Work and break colours are independent. In normal themes, the Work Mode colour i
 The normal Dark theme defaults are Work `#60A5FA` and Break `#2DD4BF`. The Light theme uses its existing blue and teal accents (`#1D4ED8` and `#0F766E`). High-contrast themes use their accessible palette. With **Follow Windows Theme**, the defaults follow the selected Windows light/dark appearance.
 
 Pressing **OK** applies and saves the choice immediately. Pressing **Cancel** discards the dialog's pending selection. Neither action resets or pauses the timer. Saved colours and the picker's custom-colour palette remain when the theme changes or the application restarts. High contrast and Windows Forced Colors temporarily take priority while keeping custom preferences saved.
+
+## Intelligent reminders
+
+Open **Settings → Reminders**. Both detection options start off and can be enabled independently. **Pause after inactivity** defaults to two minutes and offers 1, 2, 3, 5, 10 and 15 minutes.
+
+**Intelligent idle detection** uses the Windows last-input time for the running session. The initial inactivity grace period counts as work. As soon as an observation reaches the threshold, the timer preserves the remaining time calculated at that boundary. On return, the same countdown resumes from the next activity observation once other holds clear. Changing the threshold or enabling idle detection applies the new rule from the change. A brief input query failure retains the last reliable age for up to 1.5 seconds. A longer failure lets ordinary reminders resume. Input inactivity alone can also describe someone reading or watching in an ordinary window.
+
+**Full-screen application detection** considers the foreground window and its monitor. A recognized full-screen window counts towards work time even past the input-idle threshold. After a reminder becomes due its window, notification and alarm wait. Full-screen exit is checked again after a short pause to allow for foreground transitions. If Windows still reports inactivity on exit, the timer pauses or keeps the single reminder pending. Manual pause, the operating schedule, and lock or sleep continue to govern delivery. **Take a break now** is an explicit action. An already-started break follows the usual break rules.
+
+When countdown restoration is enabled, a checkpoint saved during idle preserves the countdown without charging closed time. A deferred reminder can survive an ordinary relaunch for up to 24 hours from the original due time. The app checks the environment again before delivery. Other checkpoints follow the ordinary restart rules. A manual downgrade to an older build may start a fresh countdown if the last checkpoint was written during idle or deferral. Settings and history have independent storage.
+
+Some full-screen modes have no matching foreground Win32 window or retain a decorated frame. Windows reports the last input for the current session and individual device behavior can vary. See [Windows input-idle behavior](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getlastinputinfo) and [visible window bounds](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getwindowrect).
 
 ## Updates
 

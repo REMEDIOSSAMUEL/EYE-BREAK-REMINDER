@@ -1,4 +1,6 @@
 #include "windows_services.hpp"
+#include "fullscreen.hpp"
+#include "input_idle.hpp"
 #include "theme.hpp"
 #include "update_checker.hpp"
 #include "update_client.hpp"
@@ -26,6 +28,7 @@ constexpr int NAV_TIMER=10,NAV_HISTORY=11,NAV_SETTINGS=12,PAUSE=20,RESET=21,TAKE
 constexpr int COUNTDOWN=40,TIMER_STATE=41,COUNT_CAPTION=42,BREAK_TITLE=43,BREAK_INSTRUCTION=44,BREAK_GUIDANCE=45,HISTORY_TOGGLE=30,CLEAR_HISTORY=31,ALARM_TOGGLE=32,WORK=100,BREAK_SECONDS=101,SOUND=102,VOLUME=103,MODE=104,MONITOR=105,THEME=106,REPEAT=107,NOTIFY=108,SNOOZE=109,AUTO_START=110,STARTUP=111,TRAY=112,RESTORE=113,PAUSE_LOCK=114,SELECT_MONITOR=115,PREVIEW=116,STOP_AUDIO=117,RESET_SETTINGS=118,VOLUME_VALUE=119;
 constexpr int SCHEDULE_TOGGLE=120,PRESET_WEEKDAYS=121,PRESET_EVERYDAY=122,SCHEDULE_STATUS=123,BREAK_COLORS=124;
 constexpr int WORK_ACCENT_SWATCH=125,BREAK_ACCENT_SWATCH=126,CHOOSE_WORK_ACCENT=127,CHOOSE_BREAK_ACCENT=128,RESET_ACCENT_COLORS=129;
+constexpr int IDLE_DETECTION=140,IDLE_THRESHOLD=141,FULLSCREEN_DETECTION=142;
 constexpr int UPDATE_CHECK=160,UPDATE_OPEN=161,UPDATE_STATUS=162,UPDATE_LATEST=163,UPDATE_INSTALLED=164,UPDATE_AUTO_CHECK=165,UPDATE_AUTO_DOWNLOAD=166,UPDATE_LAST_CHECK=167;
 constexpr int UPDATE_MODAL_TEMPLATE=200;
 constexpr int UPDATE_MODAL_HEADING=12320,UPDATE_MODAL_BODY=12321,UPDATE_MODAL_OPTIONS=12322,UPDATE_MODAL_NOTES_LABEL=12323,UPDATE_MODAL_NOTES_TEXT=12324,UPDATE_MODAL_HISTORY=12325,UPDATE_CONFIRM_BUTTON=12326,UPDATE_CONFIRM_CANCEL=12327,UPDATE_MODAL_PROGRESS=12328;
@@ -77,6 +80,9 @@ public:
  ScrollModel settingsScroller,breakScroller,historyScroller{0.05};std::vector<Placement> breakItems;bool scrollTimer=false,previewRefreshPosted=false;double scrollClock=0;
  HANDLE dueEvent{},stopEvent{};HANDLE worker{};volatile LONG interactiveResize=0,resizeRefreshPosted=0,resizeVisualInterval=250;UINT activateMessage=RegisterWindowMessageW(L"EyeBreakReminder.Activate.Native.1");UINT quitMessage=RegisterWindowMessageW(L"EyeBreakReminder.Exit.Native.1");UINT explorerMessage=RegisterWindowMessageW(L"TaskbarCreated");
  double deadline=0;CRITICAL_SECTION deadlineLock{};RECT normalBounds{};bool haveNormalBounds=false,breakSnooze=false;
+ InputIdleClock inputIdleClock;
+ double nextEnvironmentPoll=0,nextScheduleCheck=0;
+ std::optional<std::uint64_t> fullscreenExitSince;
  // Dynamic Annotation gives schedule fields full accessible names ("Monday, period 1, start time") beyond their short visible labels.
  IAccPropServices* accessibility{};std::vector<HWND> annotated;
  std::atomic_bool updateCheckActive{false};std::thread updateCheckWorker;std::shared_ptr<UpdateDispatch> updateDispatch;std::wstring updateReleaseUrl;std::string dismissedUpdateVersion;std::optional<UpdateMessage> deferredAutomaticUpdate;bool updateExitPending=false;
@@ -163,6 +169,7 @@ public:
   auto path=directory+L"\\settings.ini";if(exists(path)&&(!read(path,text,65536)||!decodeSettings(text,settings))){quarantine(path);settings={};damaged=true;}settings.validate();for(std::size_t i=0;i<pickerCustomColors.size();++i){auto color=settings.pickerCustomColors[i];pickerCustomColors[i]=RGB((color>>16)&0xff,(color>>8)&0xff,color&0xff);}settings.startup=startupEnabled();
   engine=std::make_unique<Engine>(settings,monotonic,utc,localTime);Saved saved;path=directory+L"\\timer.dat";
   if(settings.restore&&exists(path)){if(!read(path,text,1024)||!decodeTimer(text,saved)||!engine->restore(saved)){quarantine(path);damaged=true;}}
+  observeEnvironment(true,false);
   path=directory+L"\\history.dat";if(exists(path)&&(!read(path,text)||!decodeHistory(text,history,utc()))){quarantine(path);history.clear();damaged=true;}
   if(damaged)PostMessageW(main,WM_APP+3,0,0);
  }
@@ -696,6 +703,19 @@ public:
   checkbox(L"Repeat until the break ends or is acknowledged",REPEAT,2,settings.repeat,settingsPane);
   control(L"BUTTON",L"Preview alarm",BS_PUSHBUTTON,PREVIEW,2,Kind::Button,settingsPane);control(L"BUTTON",L"Stop preview",BS_PUSHBUTTON,STOP_AUDIO,2,Kind::Button,settingsPane);controls.back().sameRow=true;
   buildSection=3;label(L"Break reminders",Kind::Heading);checkbox(L"Windows notifications",NOTIFY,2,settings.notifications,settingsPane);checkbox(L"Allow snooze (1, 3 or 5 minutes)",SNOOZE,2,settings.snooze,settingsPane);
+  label(L"Intelligent reminders",Kind::Heading);
+  checkbox(L"Intelligent idle detection",IDLE_DETECTION,2,settings.idleDetection,settingsPane);
+  hint(L"Pauses the work timer after the selected period of input inactivity.",true);
+  std::vector<std::wstring> idleThresholdLabels;
+  for(int minutes:idleThresholdChoices)idleThresholdLabels.push_back(std::to_wstring(minutes)+(minutes==1?L" minute":L" minutes"));
+  auto idleThreshold=std::find(idleThresholdChoices.begin(),idleThresholdChoices.end(),settings.idleThresholdMinutes);
+  constexpr wchar_t idleThresholdLabel[]=L"Pause after inactivity";
+  combo(idleThresholdLabel,IDLE_THRESHOLD,idleThresholdLabels,int(idleThreshold-idleThresholdChoices.begin()));
+  HWND idleThresholdControl=find(IDLE_THRESHOLD);
+  accessibleName(idleThresholdControl,idleThresholdLabel);
+  update_accessibility::attach(idleThresholdControl,update_accessibility::Kind::NamedComboBox,false,idleThresholdLabel);
+  checkbox(L"Full-screen application detection",FULLSCREEN_DETECTION,2,settings.fullscreenDetection,settingsPane);
+  hint(L"The work timer continues during full-screen use. A due reminder waits until you leave full-screen mode and can receive it.",true);
   label(L"Break window",Kind::Heading);
   combo(L"Break presentation",MODE,{L"Normal window",L"Compact reminder",L"Fullscreen reminder (opt in)"},settings.mode);combo(L"Preferred monitor",MONITOR,{L"Active display",L"Primary display",L"Selected display"},settings.monitor);
   displays=monitors();std::vector<std::wstring> names;int chosen=0;for(std::size_t i=0;i<displays.size();++i){names.push_back(L"Display "+std::to_wstring(i+1)+(displays[i].primary?L" (primary)":L""));if(utf8(displays[i].device)==settings.selectedMonitor)chosen=int(i);}combo(L"Selected display",SELECT_MONITOR,names,chosen);
@@ -759,7 +779,8 @@ public:
     int timerTop=navBottom()+px(22);TimerGeometry ring=timerGeometry(w,y);
     int headingHeight=geometry::timerHeaderHeight(int(dpi),textScale),headingTop=timerTop+px(geometry::timerHeaderTopInset);
     auto status=geometry::timerStatusBounds(ring.left,ring.diameter);
-    move(find(TIMER_STATE),status.left,headingTop,status.width,headingHeight);
+    if(settings.idleDetection||settings.fullscreenDetection)move(find(TIMER_STATE),col.x,headingTop,col.width,headingHeight);
+    else move(find(TIMER_STATE),status.left,headingTop,status.width,headingHeight);
     move(find(COUNT_CAPTION),col.x,timerTop+geometry::timerHeaderCaptionOffset(int(dpi),textScale),col.width,headingHeight);
     int countTop=ring.top+ring.diameter/3,countHeight=ring.diameter/3,countWidth=timerLabelWidth(ring,countTop,ring.diameter/3);
     move(find(COUNTDOWN),ring.left+(ring.diameter-countWidth)/2,countTop,countWidth,countHeight);
@@ -931,11 +952,17 @@ public:
   if(engine->scheduleOpen())return change?L"Active now. Operating hours end "+scheduleTime(change)+L".":std::wstring(L"Active now, around the clock.");
   return change?L"Outside operating hours. Next operating period: "+scheduleTime(change)+L".":std::wstring(L"Outside operating hours.");
  }
- // Manual pause and scheduled inactivity are reported separately; a held countdown is never shown as running.
+ const wchar_t* environmentalStatus(const Snapshot&s,bool tray=false)const{
+  if(s.pending&&s.fullscreen)return tray?L"Reminder deferred — full-screen application":L"Deferred — full screen";
+  if(s.pending&&s.idle)return tray?L"Reminder pending — computer inactive":L"Pending — computer inactive";
+  if(s.pending)return L"Break reminder pending";
+  return s.idle?L"Paused — computer inactive":nullptr;
+ }
  std::wstring stateText(const Snapshot&s){
   if(s.paused)return s.held?L"Paused — outside scheduled hours":L"Paused";
   if(s.phase==Phase::Break)return L"Taking an eye break";
   if(s.held){std::int64_t next=engine->scheduleBoundary();return next?L"Outside scheduled hours — next period "+scheduleTime(next):std::wstring(L"Outside scheduled hours");}
+  if(auto status=environmentalStatus(s))return status;
   if(s.phase==Phase::Snooze)return L"Snoozed — next reminder below";
   return engine->scheduled()?L"Running — within scheduled hours":L"Running";
  }
@@ -946,17 +973,17 @@ public:
    set(COUNTDOWN,timerPresentation.countdown);set(COUNT_CAPTION,timerPresentation.caption);set(TIMER_STATE,timerPresentation.status);return changed;}
   void refreshTimerDisplay(bool tickEngine=true){
    if(!engine||quitting)return;
-   if(tickEngine)engine->tick();
+   if(tickEngine)tickTimer();
    bool changed=updateAccessibleTimer();
    if(changed&&!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);
    if(breakWindow){HWND count=GetDlgItem(breakWindow,COUNTDOWN);if(count){wchar_t previous[32]{};GetWindowTextW(count,previous,32);if(timerPresentation.countdown!=previous){SetWindowTextW(count,timerPresentation.countdown.c_str());InvalidateRect(breakWindow,nullptr,FALSE);}}}
   }
  void updateScheduleStatus(){HWND h=find(SCHEDULE_STATUS);if(!h)return;auto text=scheduleStatus();if(text==windowText(h))return;SetWindowTextW(h,text.c_str());if(page==2&&settingsSection==SCHEDULE_SECTION)layoutSettings();}
  // Wall-clock or time-zone change (announced by Windows, or found by the once-a-minute check): re-evaluate the schedule.
- void timeChanged(){if(!engine||quitting)return;engine->tick();schedule();updateAccessibleTimer();updateScheduleStatus();updateTray();if(!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);}
+ void timeChanged(){if(!engine||quitting)return;tickTimer();schedule();updateAccessibleTimer();updateScheduleStatus();updateTray();if(!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);}
  void updateHistory(){if(!historyList)return;ListView_DeleteAllItems(historyList);historyScroller.jump(0);historyApplied=0;int row=0;for(auto it=history.rbegin();it!=history.rend()&&row<100;++it,++row){auto date=formatDate(it->at);LVITEMW item{};item.mask=LVIF_TEXT;item.iItem=row;item.pszText=date.data();ListView_InsertItem(historyList,&item);ListView_SetItemText(historyList,row,1,const_cast<LPWSTR>(it->completed?L"Completed":L"Skipped"));auto seconds=std::to_wstring(int(std::round(it->seconds)));ListView_SetItemText(historyList,row,2,seconds.data());}InvalidateRect(main,nullptr,TRUE);}
  void addTray(){trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
- void updateTray(){auto s=engine->snapshot();auto status=s.paused?(s.held?L"Paused, outside scheduled hours":L"Paused"):s.phase==Phase::Break?L"Taking an eye break":s.held?L"Outside scheduled hours":s.phase==Phase::Snooze?L"Snoozed":L"Running";auto tip=L"Eye Break Reminder — "+std::wstring(status);wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayData.uFlags=NIF_TIP|NIF_SHOWTIP;if(trayAdded)Shell_NotifyIconW(NIM_MODIFY,&trayData);}
+ void updateTray(){auto s=engine->snapshot();auto environment=environmentalStatus(s,true);auto status=s.paused?(s.held?L"Paused, outside scheduled hours":L"Paused"):s.phase==Phase::Break?L"Taking an eye break":s.held?L"Outside scheduled hours":environment?environment:s.phase==Phase::Snooze?L"Snoozed":L"Running";auto tip=L"Eye Break Reminder — "+std::wstring(status);wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayData.uFlags=NIF_TIP|NIF_SHOWTIP;if(trayAdded)Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void clearNotification(){if(!trayAdded)return;trayData.uFlags=NIF_INFO;trayData.szInfo[0]=0;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void notify(std::uint64_t cycle){if(!settings.notifications||!trayAdded||notifiedCycle==cycle)return;notifiedCycle=cycle;trayData.uFlags=NIF_INFO|NIF_REALTIME;wcscpy_s(trayData.szInfoTitle,L"Time to rest your eyes");auto message=L"Look 20 feet / 6 metres away for "+std::to_wstring(settings.breakSeconds)+L" seconds. Click to open the reminder.";wcsncpy_s(trayData.szInfo,message.c_str(),_TRUNCATE);trayData.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void trayMenu(POINT anchor){
@@ -982,8 +1009,8 @@ public:
   if(chosen!=1&&chosen!=3&&chosen!=5&&chosen!=6)Shell_NotifyIconW(NIM_SETFOCUS,&trayData);
   switch(chosen){case 1:showMain();break;case 2:togglePause();break;case 3:engine->takeBreak();break;case 4:settings.alarm=!settings.alarm;if(!settings.alarm)audio->stop();settingsChanged();if(page==2)buildSettings();break;case 5:switchPage(2);buildSettings();showMain(false);SetFocus(nav[2]);break;case 6:exit();break;}
  }
- void togglePause(){if(engine->snapshot().paused)engine->resume();else {engine->pause();audio->stop();}}
- void settingsChanged(){settings.validate();engine->configure(settings);dirtySettings=true;applyTheme();updateTray();updateScheduleStatus();InvalidateRect(main,nullptr,TRUE);}
+ void togglePause(){if(engine->snapshot().paused){observeEnvironment(true);engine->resume();}else {engine->pause();audio->stop();}}
+ void settingsChanged(){settings.validate();if(engine->configure(settings)){observeEnvironment(true,false);tickTimer();schedule();}dirtySettings=true;applyTheme();updateTray();updateScheduleStatus();InvalidateRect(main,nullptr,TRUE);}
  void persistAccentPreferences(){applyTheme();saveSettings();InvalidateRect(main,nullptr,TRUE);if(breakWindow)InvalidateRect(breakWindow,nullptr,TRUE);}
  void chooseAccentColor(bool work){
   auto pendingColors=pickerCustomColors;CHOOSECOLORW picker{};picker.lStructSize=sizeof(picker);picker.hwndOwner=main;picker.lpCustColors=pendingColors.data();picker.rgbResult=accentSwatch(work);picker.Flags=CC_FULLOPEN|CC_RGBINIT|CC_ANYCOLOR;
@@ -1048,6 +1075,8 @@ public:
    case UPDATE_CHECK:startUpdateCheck();return;case UPDATE_OPEN:openOfficialRelease();return;
    case CHOOSE_WORK_ACCENT:chooseAccentColor(true);return;case CHOOSE_BREAK_ACCENT:chooseAccentColor(false);return;case RESET_ACCENT_COLORS:resetAccentColors();return;
    case PRESET_WEEKDAYS:applyPreset(false);return;case PRESET_EVERYDAY:applyPreset(true);return;
+   case IDLE_DETECTION:settings.idleDetection=checked(id);break;
+   case FULLSCREEN_DETECTION:settings.fullscreenDetection=checked(id);break;
     case SCHEDULE_TOGGLE:settings.schedule.enabled=checked(id);break;case UPDATE_AUTO_CHECK:settings.autoCheckUpdates=checked(id);EnableWindow(find(UPDATE_AUTO_DOWNLOAD),settings.autoCheckUpdates?TRUE:FALSE);break;case UPDATE_AUTO_DOWNLOAD:settings.autoDownloadUpdates=checked(id);break;case PAUSE:togglePause();return;case RESET:engine->reset();return;case TAKE_BREAK:engine->takeBreak();return;case COMPLETE:engine->finish(true);return;case SKIP:engine->finish(false);return;case SNOOZE1:engine->snooze(1);return;case SNOOZE3:engine->snooze(3);return;case SNOOZE5:engine->snooze(5);return;
    case CLEAR_HISTORY:if(confirm(main,L"Clear all history?",L"This removes every eye break recorded on this device.",colors.dark,colors.systemContrast)){history.clear();saveHistory();updateHistory();}return;
    case PREVIEW:if(!audio->play(settings,true))error(L"The alarm couldn't play. Check your Windows audio output.");return;
@@ -1055,7 +1084,9 @@ public:
    case RESET_SETTINGS:if(confirm(main,L"Reset all settings?",L"Restores defaults, turns the operating schedule off and disables Start with Windows. Your history is preserved.",colors.dark,colors.systemContrast)){if(!setStartup(false)){error(L"Startup registration couldn't be removed.");return;}settings={};settingsChanged();engine->reset();saveSettings();buildSettings();}return;
    case HISTORY_TOGGLE:settings.history=checked(id);break;case ALARM_TOGGLE:settings.alarm=checked(id);if(!settings.alarm)audio->stop();break;case REPEAT:settings.repeat=checked(id);break;case NOTIFY:settings.notifications=checked(id);if(!settings.notifications)clearNotification();break;case SNOOZE:settings.snooze=checked(id);break;case BREAK_COLORS:settings.breakModeColors=checked(id);break;case AUTO_START:settings.autoStart=checked(id);break;case TRAY:settings.tray=checked(id);break;case RESTORE:settings.restore=checked(id);break;case PAUSE_LOCK:settings.pauseLocked=checked(id);break;
    case STARTUP:{bool requested=checked(id);if(!setStartup(requested)){SendMessageW(find(id),BM_SETCHECK,settings.startup?BST_CHECKED:BST_UNCHECKED,0);error(L"Startup couldn't be changed. Your organisation may manage startup apps.");return;}settings.startup=requested;break;}default:return;}}
-  else if(code==CBN_SELCHANGE){switch(id){case SOUND:settings.sound=selected(id);break;case MODE:settings.mode=selected(id);break;case MONITOR:settings.monitor=selected(id);break;case THEME:settings.theme=selected(id);break;case SELECT_MONITOR:{int index=selected(id);if(index>=0&&index<int(displays.size()))settings.selectedMonitor=utf8(displays[index].device);break;}default:return;}}
+  else if(code==CBN_SELCHANGE){switch(id){
+   case IDLE_THRESHOLD:{int index=selected(id);if(index<0||index>=int(idleThresholdChoices.size()))return;settings.idleThresholdMinutes=idleThresholdChoices[index];break;}
+   case SOUND:settings.sound=selected(id);break;case MODE:settings.mode=selected(id);break;case MONITOR:settings.monitor=selected(id);break;case THEME:settings.theme=selected(id);break;case SELECT_MONITOR:{int index=selected(id);if(index>=0&&index<int(displays.size()))settings.selectedMonitor=utf8(displays[index].device);break;}default:return;}}
   else if(code==EN_KILLFOCUS&&(id==WORK||id==BREAK_SECONDS)){if(id==WORK)settings.workMinutes=integer(id,settings.workMinutes);else settings.breakSeconds=integer(id,settings.breakSeconds);settings.validate();SetWindowTextW(find(id),std::to_wstring(id==WORK?settings.workMinutes:settings.breakSeconds).c_str());}
   else return;
   settingsChanged();saveSettings();
@@ -1067,20 +1098,76 @@ public:
   void updateRenderTimer(){
    if(!main)return;
    UINT interval=0;
-   if(engine){auto s=engine->snapshot();if(!s.paused&&!(s.held&&s.phase!=Phase::Break)&&((!hidden&&!IsIconic(main)&&page==0)||breakWindow)){BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);interval=animations?250:1000;}}
+   if(engine){auto s=engine->snapshot();if(!engine->isSuspended()&&s.counting()&&((!hidden&&!IsIconic(main)&&page==0)||breakWindow)){BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);interval=animations?250:1000;}}
    InterlockedExchange(&resizeVisualInterval,LONG(interval));
    if(interval==renderTimerInterval)return;
    if(renderTimerInterval){KillTimer(main,RENDER);renderTimerInterval=0;}
    if(interval&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
   }
- // The worker wakes for whichever comes first: the countdown reaching zero or the next operating-schedule boundary. Boundaries are
+ void observeEnvironment(bool force=false,bool accountIdleBoundary=true){
+  if(engine->isSuspended()||quitting||updateExitPending)return;
+  if(!settings.idleDetection&&!settings.fullscreenDetection){
+   if(nextEnvironmentPoll>0){
+    nextEnvironmentPoll=0;fullscreenExitSince.reset();inputIdleClock.reset();
+    engine->observeEnvironment(0,false);
+   }
+   return;
+  }
+  const double now=monotonic();
+  if(!force&&now<nextEnvironmentPoll)return;
+  double seconds=1;
+#ifdef EYEBREAK_TEST_BUILD
+  seconds=monotonicScale;
+#endif
+  nextEnvironmentPoll=now+seconds;
+  LASTINPUTINFO input{sizeof(input),0};
+  std::optional<std::uint32_t> inputTick;
+  if(settings.idleDetection&&GetLastInputInfo(&input))inputTick=input.dwTime;
+  const auto uptime=GetTickCount64();
+  std::optional<std::uint64_t> inputAge;
+  if(settings.idleDetection)inputAge=inputIdleClock.observe(uptime,inputTick);
+  else inputIdleClock.reset();
+  bool fullscreen=settings.fullscreenDetection&&foregroundFullscreen();
+  // Recheck a possible exit after 400 ms. A quick return from an overlay or focus transition clears the exit candidate.
+  if(settings.fullscreenDetection&&!fullscreen&&engine->snapshot().fullscreen){
+   if(!fullscreenExitSince)fullscreenExitSince=uptime;
+   const auto exitAge=uptime-*fullscreenExitSince;
+   if(exitAge<400){
+    fullscreen=true;
+    nextEnvironmentPoll=now+double(400-exitAge)/1000*seconds;
+   }else fullscreenExitSince.reset();
+  }else fullscreenExitSince.reset();
+  // Without a reliable age, let the ordinary countdown and delivery rules apply.
+  engine->observeEnvironment(inputAge.value_or(0),fullscreen,accountIdleBoundary?seconds:0);
+ }
+ void tickTimer(){
+  if(quitting||updateExitPending)return;
+  const auto s=engine->snapshot();
+  const bool due=s.phase!=Phase::Break&&!s.paused&&s.remaining<=0&&
+   (!s.held||(s.pending&&engine->scheduleOpen()))&&(!s.pending||(!s.idle&&!s.fullscreen));
+  observeEnvironment(due);
+  engine->tick();
+ }
+ void environmentChanged(){
+  updateAccessibleTimer();schedule(false);saveTimer();updateTray();updateRenderTimer();
+  if(!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);
+ }
+ // The worker wakes for the next countdown, environmental sample or operating-schedule boundary. Boundaries are
  // wall-clock instants, so with the schedule on the deadline is also re-derived at least once a minute; a clock or time-zone change
  // that Windows does not announce cannot leave a hidden window in the wrong state for long. The engine checks the schedule before
  // a due countdown can start a break.
- void schedule(){
+ void schedule(bool refreshSchedule=true){
   auto s=engine->snapshot();double now=monotonic(),next=0;bool away=engine->isSuspended();
-  if(!away&&!s.paused&&!(s.held&&s.phase!=Phase::Break))next=now+s.remaining;
-  if(!away&&engine->scheduled()){double boundary=now+60;if(std::int64_t change=engine->scheduleBoundary())boundary=std::min(boundary,now+std::max(0.0,double(change)-preciseUtc())+0.02);next=next>0?std::min(next,boundary):boundary;}
+  if(!away&&s.counting())next=now+s.remaining;
+  if(!away&&engine->scheduled()){
+   if(refreshSchedule||nextScheduleCheck<=now){
+    nextScheduleCheck=now+60;
+    if(std::int64_t change=engine->scheduleBoundary())
+     nextScheduleCheck=std::min(nextScheduleCheck,now+std::max(0.0,double(change)-preciseUtc())+0.02);
+   }
+   next=next>0?std::min(next,nextScheduleCheck):nextScheduleCheck;
+  }else nextScheduleCheck=0;
+  if(!away&&!updateExitPending&&nextEnvironmentPoll>0)next=next>0?std::min(next,nextEnvironmentPoll):nextEnvironmentPoll;
   EnterCriticalSection(&deadlineLock);deadline=next;LeaveCriticalSection(&deadlineLock);SetEvent(dueEvent);
  }
   static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0,clockScale=1.0;
@@ -1173,7 +1260,7 @@ public:
   RECT r{};GetClientRect(breakWindow,&r);SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,breakHeight-1),UINT(std::max(1L,r.bottom)),offset,0};SetScrollInfo(breakWindow,SB_VERT,&info,TRUE);
  }
  void suspend(bool isLock){engine->suspend(isLock);dismissBreak();schedule();saveTimer();}
- void wake(){if(locked||sleeping)return;engine->wake();schedule();if(engine->snapshot().phase==Phase::Break)showBreak();}
+ void wake(){if(locked||sleeping||!engine->isSuspended())return;fullscreenExitSince.reset();engine->wake(false);observeEnvironment(true,false);tickTimer();schedule();if(engine->snapshot().phase==Phase::Break)showBreak();}
  void exit(){if(quitting)return;quitting=true;saveSettings();saveTimer();dismissBreak();DestroyWindow(main);}
  LRESULT color(HDC dc,HWND child=nullptr,bool input=false,bool seamless=false){
   // A disabled edit (the hours of an unselected day) asks for static colours; it keeps its field surface with secondary text.
@@ -1200,7 +1287,7 @@ public:
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();}else if(w==SCROLL)a.stepScroll();return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
     case DEFERRED_UPDATE:a.dispatchDeferredAutomaticUpdate();return 0;
-    case ENGINE_MESSAGE:if(!a.quitting){a.engine->tick();a.schedule();a.dispatchDeferredAutomaticUpdate();if(a.engine->scheduled()){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
+    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
    case WM_APP+3:a.error(L"Eye Break Reminder couldn't load some saved data. Defaults or a fresh timer have been restored.");return 0;
    case WM_APP+4:a.hideMain();return 0;
     case PREVIEW_REFRESH:a.previewRefreshPosted=false;a.refreshPreview();return 0;
@@ -1222,10 +1309,14 @@ public:
   trayMenuOwner=CreateWindowExW(WS_EX_TOOLWINDOW,TRAY_MENU_CLASS,L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);if(!trayMenuOwner)throw std::runtime_error("Tray menu window unavailable");
   main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);
   auto list=monitors();Monitor selected=preferred(settings,main);for(auto&m:list)if(settings.x>=m.work.left&&settings.x<m.work.right&&settings.y>=m.work.top&&settings.y<m.work.bottom)selected=m;RECT work=selected.work;
-  int width=std::min(px(settings.width),int(work.right-work.left)),height=std::min(px(settings.height),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER);
+  int width=std::min(px(settings.width),int(work.right-work.left)),height=std::min(px(settings.height),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
   createControls();applyTheme();addTray();WTSRegisterSessionNotification(main,NOTIFY_FOR_THIS_SESSION);
-   engine->changed=[this]{changed();};engine->due=[this](auto cycle,bool alarm){breakDue(cycle,alarm);};engine->breakCompleted=[this](auto cycle,bool alarm){breakCompleted(cycle,alarm);};engine->ended=[this](Record record){if(settings.history){history.push_back(record);if(history.size()>10000)history.erase(history.begin());saveHistory();updateHistory();}};
-   worker=CreateThread(nullptr,0,Application::work,this,0,nullptr);if(!worker)throw std::runtime_error("Timer worker unavailable");changed();SetTimer(main,CHECKPOINT,30000,nullptr);ShowWindow(main,show);UpdateWindow(main);updateRenderTimer();SetFocus(nav[0]);confirmUpdateStartup();
+   engine->changed=[this]{changed();};engine->environmentChanged=[this]{environmentChanged();};engine->due=[this](auto cycle,bool alarm){breakDue(cycle,alarm);};engine->breakCompleted=[this](auto cycle,bool alarm){breakCompleted(cycle,alarm);};engine->ended=[this](Record record){if(settings.history){history.push_back(record);if(history.size()>10000)history.erase(history.begin());saveHistory();updateHistory();}};
+   worker=CreateThread(nullptr,0,Application::work,this,0,nullptr);if(!worker)throw std::runtime_error("Timer worker unavailable");changed();SetTimer(main,CHECKPOINT,30000,nullptr);
+   const bool startupFullscreen=engine->snapshot().fullscreen;
+   if(startupFullscreen&&trayAdded)hidden=true;
+   else ShowWindow(main,startupFullscreen?SW_SHOWMINNOACTIVE:show);
+   UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
   HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();switchPage(2);continue;}}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN){HWND focus=GetFocus();wchar_t clsName[32]{};GetClassNameW(focus,clsName,32);if(wcscmp(clsName,L"Button")==0){SendMessageW(focus,BM_CLICK,0,0);continue;}

@@ -18,12 +18,10 @@ function Invoke-Checked([string]$Executable, [string[]]$Arguments, [string]$Labe
 }
 
 [void][IO.Directory]::CreateDirectory($fixtureRoot)
-foreach ($directory in @('src', 'assets', 'installer', 'docs', 'release')) {
+foreach ($directory in @('assets', 'installer', 'docs', 'release')) {
   [void][IO.Directory]::CreateDirectory((Join-Path $fixtureRoot $directory))
 }
-foreach ($name in @('app.cpp', 'core.hpp', 'theme.hpp', 'update_checker.hpp', 'update_client.hpp', 'update_coordinator.hpp', 'update_accessibility.hpp', 'update_manifest.hpp', 'update_signature_win.hpp', 'update_trust.hpp', 'windows_services.hpp', 'app.manifest', 'resources.rc')) {
-  Copy-Item -LiteralPath (Join-Path $sourceRoot "src\$name") -Destination (Join-Path $fixtureRoot "src\$name")
-}
+Copy-Item -LiteralPath (Join-Path $sourceRoot 'src') -Destination $fixtureRoot -Recurse
 foreach ($name in @('App.ico', 'Gentle.wav', 'Bell.wav', 'Chime.wav', 'Clear.wav', 'Soft.wav')) {
   Copy-Item -LiteralPath (Join-Path $sourceRoot "assets\$name") -Destination (Join-Path $fixtureRoot "assets\$name")
 }
@@ -34,13 +32,19 @@ Copy-Item -LiteralPath (Join-Path $sourceRoot 'README.md') -Destination (Join-Pa
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'installer\setup.nsi') -Destination (Join-Path $fixtureRoot 'installer\setup.nsi')
 
 $resourcePath = Join-Path $fixtureRoot 'src\resources.rc'
-$resourceText = [IO.File]::ReadAllText($resourcePath)
-$resourceText = $resourceText.Replace('1,4,0,0', '1,4,1,0').Replace('1.4.0.0', '1.4.1.0').Replace('1.4.0', '1.4.1')
+$sourceVersion = (Get-Content -LiteralPath (Join-Path $sourceRoot 'VERSION') -Raw).Trim()
+if ($sourceVersion -cnotmatch '^\d+\.\d+\.\d+$') { throw 'The checkout VERSION is not a three-part release version.' }
+$sourceResourceVersion = $sourceVersion.Replace('.', ',') + ',0'
+$resourceText = [IO.File]::ReadAllText($resourcePath).Replace($sourceResourceVersion, '1,4,1,0').Replace($sourceVersion, '1.4.1')
 if (-not $resourceText.Contains('PRODUCTVERSION 1,4,1,0') -or -not $resourceText.Contains('"ProductVersion", "1.4.1')) { throw 'The controlled successor resource version was not fully rewritten.' }
 [IO.File]::WriteAllText($resourcePath, $resourceText, [Text.UTF8Encoding]::new($false))
+$manifestPath = Join-Path $fixtureRoot 'src\app.manifest'
+$manifestText = [IO.File]::ReadAllText($manifestPath).Replace("version=""$sourceVersion.0""", 'version="1.4.1.0"')
+if (-not $manifestText.Contains('version="1.4.1.0"')) { throw 'The controlled successor application manifest version was not rewritten.' }
+[IO.File]::WriteAllText($manifestPath, $manifestText, [Text.UTF8Encoding]::new($false))
 
 $installerPath = Join-Path $fixtureRoot 'installer\setup.nsi'
-$installerText = [IO.File]::ReadAllText($installerPath).Replace('1.4.0', '1.4.1')
+$installerText = [IO.File]::ReadAllText($installerPath).Replace($sourceVersion, '1.4.1')
 if (-not $installerText.Contains('VIProductVersion "1.4.1.0"')) { throw 'The controlled successor installer version was not rewritten.' }
 [IO.File]::WriteAllText($installerPath, $installerText, [Text.UTF8Encoding]::new($false))
 
@@ -118,7 +122,7 @@ $identity = [pscustomobject]@{
   TestOnlyIntegrationApplication = [pscustomobject]@{ Name=$testApp.Name; ProductVersion=$testApp.VersionInfo.ProductVersion; Bytes=$testApp.Length; SHA256=(Get-FileHash -LiteralPath $testApp.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); Define='EYEBREAK_TEST_BUILD'; ProductionTrustRoot='Not compiled into this integration test build' }
   TestOnlyIntegrationInstaller = [pscustomobject]@{ Name=$testSetup.Name; ProductVersion=$testSetup.VersionInfo.ProductVersion; Bytes=$testSetup.Length; SHA256=(Get-FileHash -LiteralPath $testSetup.FullName -Algorithm SHA256).Hash.ToLowerInvariant(); EmbedsTestOnlyIntegrationApplication=$true }
   TestEndpointOverrideCompiledIntoFixture = $false
-  ProductionSourceVersionOnlyChanged = @('src/resources.rc version resource', 'installer/setup.nsi version resource')
+  ProductionSourceVersionOnlyChanged = @('src/resources.rc version resource', 'src/app.manifest version', 'installer/setup.nsi version resource')
 }
 $identityPath = Join-Path (Join-Path $sourceRoot 'build\v1.4.0-updater-evidence') 'production-update-fixture-identities.json'
 New-Item -ItemType Directory -Path (Split-Path -Parent $identityPath) -Force | Out-Null

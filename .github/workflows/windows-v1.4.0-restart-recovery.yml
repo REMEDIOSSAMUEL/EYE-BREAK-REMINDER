@@ -12,6 +12,7 @@ on:
       - 'tests/updater_windows_tests.cpp'
       - 'tests/updater_portable_recovery_tests.cpp'
       - 'tests/windows_restart_recovery_acceptance.ps1'
+      - 'tests/build_production_trust_baseline.ps1'
       - 'tests/windows_update_failure_edges_acceptance.ps1'
       - 'tests/windows_v1_4_updater_acceptance.ps1'
       - 'tests/build_production_update_fixture.ps1'
@@ -106,15 +107,22 @@ jobs:
       - name: Build focused test binaries
         shell: msys2 {0}
         run: |
-          strip --version
-          make gui-test CROSS_CXX='x86_64-w64-mingw32-g++ -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00' WINDRES=windres STRIP=strip
           make build/updater-windows-tests.exe HOST_CXX=g++
+
+      - name: Build the disposable v1.4.0 predecessor for recovery
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tests\build_production_trust_baseline.ps1 -BaselineVersion '1.4.0'
+          $baseline = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-ProductionTrust-Baseline-1.4.0\release\EyeBreakReminder.exe'
+          New-Item -ItemType Directory -Path 'build/historical-updater-test' | Out-Null
+          Copy-Item -LiteralPath $baseline -Destination 'build/historical-updater-test/EyeBreakReminder.exe'
 
       - name: Run recovery and manifest regression assertions
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $env:EBR_TEST_PREVIOUS_APP = Join-Path $PWD 'build/gui-test/EyeBreakReminder.exe'
+          $env:EBR_TEST_PREVIOUS_APP = Join-Path $PWD 'build/historical-updater-test/EyeBreakReminder.exe'
           & .\build\updater-windows-tests.exe
           if ($LASTEXITCODE -ne 0) { throw "Windows updater regression suite failed with exit code $LASTEXITCODE." }
 
@@ -145,7 +153,7 @@ jobs:
             -lwinhttp -lversion -lbcrypt
           fixture="$(cygpath -u "$RUNNER_TEMP")/EyeBreakReminder-Production-Update-Fixture/release"
           ./build/updater-portable-recovery-tests.exe \
-            "$(cygpath -aw build/gui-test/EyeBreakReminder.exe)" \
+            "$(cygpath -aw build/historical-updater-test/EyeBreakReminder.exe)" \
             "$(cygpath -aw "$fixture/EyeBreakReminder-Test.exe")" \
             "$(cygpath -aw "$fixture/EyeBreakReminder-Setup-x64-Test.exe")" \
             "$(cygpath -aw build/updater-windows-tests.exe)" \
@@ -160,7 +168,7 @@ jobs:
           & .\tests\windows_restart_recovery_acceptance.ps1 `
             -Phase Interrupt `
             -CandidateDirectory '.\production-candidate-artifact\final-candidate' `
-            -CandidateExecutable '.\build\gui-test\EyeBreakReminder.exe' `
+            -CandidateExecutable '.\build\historical-updater-test\EyeBreakReminder.exe' `
             -SuccessorInstaller (Join-Path $fixture 'EyeBreakReminder-Setup-x64-Test.exe') `
             -SuccessorExecutable (Join-Path $fixture 'EyeBreakReminder-Test.exe') `
             -SignatureTool '.\build\updater-windows-tests.exe' `
@@ -178,7 +186,7 @@ jobs:
           & .\tests\windows_restart_recovery_acceptance.ps1 `
             -Phase Recover `
             -CandidateDirectory '.\production-candidate-artifact\final-candidate' `
-            -CandidateExecutable '.\build\gui-test\EyeBreakReminder.exe' `
+            -CandidateExecutable '.\build\historical-updater-test\EyeBreakReminder.exe' `
             -SuccessorInstaller (Join-Path $fixture 'EyeBreakReminder-Setup-x64-Test.exe') `
             -SuccessorExecutable (Join-Path $fixture 'EyeBreakReminder-Test.exe') `
             -SignatureTool '.\build\updater-windows-tests.exe' `
