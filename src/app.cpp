@@ -290,7 +290,10 @@ public:
   tabFont=CreateFontW(fontHeight(11),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   smallFont=CreateFontW(fontHeight(10),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   titleFont=CreateFontW(fontHeight(24),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  for(auto&c:controls)SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(c.kind==Kind::Heading?headingFont:normalFont),TRUE);
+  for(auto& c:controls){
+   const HFONT font=c.id==COUNTDOWN&&countFont?countFont:c.kind==Kind::Heading?headingFont:normalFont;
+   SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+  }
   for(auto h:nav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);
   for(auto h:sectionNav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);
   dashboardTheme();

@@ -116,3 +116,30 @@ jobs:
     uses: ./.github/workflows/windows-updater-visual-tests.yml
     with:
       package-artifact: fluent-development-package
+
+  verify-forced-colors:
+    name: Native Windows Forced Colors
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: fluent-development-package
+          path: candidate
+      - name: Verify actual Windows contrast and countdown typography transitions
+        shell: pwsh
+        run: |
+          $exe = 'candidate/EyeBreakReminder.exe'
+          $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          ./tests/windows_exact_ebr_forced_colors.ps1 -ExecutablePath $exe -ExpectedHash $hash -EvidenceDirectory "$env:RUNNER_TEMP/ebr-forced-colors"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: fluent-forced-colors
+          path: ${{ runner.temp }}/ebr-forced-colors/
+          if-no-files-found: error
+          retention-days: 90

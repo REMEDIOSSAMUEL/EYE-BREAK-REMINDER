@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [fluent, statistics, intelligent-reminders, established-resource-soak]
+        scope: [fluent, statistics, intelligent-reminders, forced-colors, established-resource-soak]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -133,6 +133,13 @@ jobs:
           $report = Get-Content (Join-Path $evidence 'acceptance.json') -Raw | ConvertFrom-Json
           $hash = (Get-FileHash candidate/release/EyeBreakReminder.exe).Hash.ToLowerInvariant()
           if ($report.Status -cne 'PASS' -or $report.SHA256 -cne $hash) { throw 'Exact candidate native acceptance did not pass.' }
+      - name: Verify genuine Windows Forced Colors and countdown readability
+        if: matrix.scope == 'forced-colors'
+        shell: pwsh
+        run: |
+          $exe = 'candidate/release/EyeBreakReminder.exe'
+          $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          ./tests/windows_exact_ebr_forced_colors.ps1 -ExecutablePath $exe -ExpectedHash $hash -EvidenceDirectory "$env:RUNNER_TEMP/ebr-v200-candidate-evidence"
       - name: Run the established 110-cycle native USER and GDI resource soak
         if: matrix.scope == 'established-resource-soak'
         shell: pwsh
