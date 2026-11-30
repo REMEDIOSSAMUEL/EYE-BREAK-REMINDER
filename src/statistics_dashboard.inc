@@ -204,7 +204,8 @@
   dashboardSet(StatisticsRateValue,rate?std::to_wstring(*rate)+L"%":L"N/A");
   dashboardSet(StatisticsTimeValue,counts.completed?dashboardDuration(counts.completedSeconds):L"N/A");
   dashboardSet(StatisticsStatus,historyUnavailable?L"Saved history is unavailable.":
-   dashboardHasActivity()?L"Counts cover saved outcomes. An empty day may have no records because the app was closed or history saving was off.":
+   historyWriteFailed?L"Recent activity could not be saved to disk. It is still available in this session.":
+   dashboardHasActivity()?L"Counts cover recorded outcomes. An empty day may have no records because the app was closed or history saving was off.":
    L"No break activity was recorded for this period.");
   HWND buckets=dashboardControl(StatisticsBucket);
   SendMessageW(buckets,CB_RESETCONTENT,0,0);

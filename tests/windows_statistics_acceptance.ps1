@@ -32,6 +32,7 @@ public static class EbrStatisticsFixture {
 "@
 $events = [Collections.Generic.List[object]]::new()
 $samples = [Collections.Generic.List[object]]::new()
+$timings = [ordered]@{}
 $historyPath = Join-Path $profilePath 'history.dat'
 $settingsPath = Join-Path $profilePath 'settings.ini'
 $exitMessage = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Exit.Native.1')
@@ -56,7 +57,7 @@ function Wait-For([scriptblock]$Condition, [string]$Name) {
 }
 
 function Window([string]$Class) {
-  $handles = @([EbrReminderFixture]::Windows($script:app.Id, $Class))
+  $handles = @([EbrReminderFixture]::Windows($script:app.Id, $Class) | Where-Object { [EbrReminderFixture]::IsWindowVisible($_) })
   if ($handles.Count) { return $handles[0] }
   return [IntPtr]::Zero
 }
@@ -259,7 +260,7 @@ try {
     $dialog = Export-Dialog
     Capture 'native-csv-dialog' $dialog
     Close-Dialog $dialog
-    Check (-not (Test-Path -LiteralPath (Join-Path $evidence 'synthetic-export.csv'))) 'Cancelling the native dialog creates no export'
+    Check (-not (Get-ChildItem -LiteralPath $evidence -Filter '*.csv' -File)) 'Cancelling the native dialog creates no export'
     $destination = Join-Path $evidence 'synthetic-export-é.csv'
     $dialog = Export-Dialog
     Save-CsvTo $dialog $destination
@@ -284,6 +285,19 @@ try {
     $allRows = @(Import-Csv -LiteralPath $allDestination)
     Check ($allRows.Count -eq 4 -and @($allRows | Where-Object Outcome -ceq 'Completed').Count -eq 3 -and
       @($allRows | Where-Object Outcome -ceq 'Skipped / interrupted').Count -eq 1) 'All-time export contains all four recorded outcomes'
+    $lockedExport = [IO.File]::Open($allDestination,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+    try {
+      $allHash = (Get-FileHash -LiteralPath $allDestination).Hash
+      Select-DateRange $older $older
+      Save-CsvTo (Export-Dialog) $allDestination
+      Wait-For { (Confirm-Button 'Yes') -ne [IntPtr]::Zero } 'existing CSV requires confirmation'
+      $null = [EbrReminderFixture]::PostMessageW((Confirm-Button 'Yes'),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+      Wait-For { (Confirm-Button 'OK') -ne [IntPtr]::Zero } 'a destination locked against replacement reports a write error'
+      Check ((Get-FileHash -LiteralPath $allDestination).Hash -ceq $allHash) 'Failed replacement preserves the existing export'
+      $null = [EbrReminderFixture]::Send((Confirm-Button 'OK'),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+      $stillOpen = Dialog 'Export recorded eye breaks'
+      if ($stillOpen -ne [IntPtr]::Zero) { Close-Dialog $stillOpen }
+    } finally { $lockedExport.Dispose() }
     Check ([IO.File]::ReadAllText($historyPath) -ceq $seed) 'Browsing and exporting never changes the source history'
   } catch {
     $exportFailure = $_
@@ -316,6 +330,11 @@ try {
   Click 11
   Check ((Counts) -ceq '0|0|N/A|N/A') 'Empty history gives recorded zero counts and unavailable rate and duration'
   Capture 'light-empty'
+  $emptyDestination = Join-Path $evidence 'empty-synthetic-history.csv'
+  Save-CsvTo (Export-Dialog) $emptyDestination
+  Wait-For { Test-Path -LiteralPath $emptyDestination } 'empty CSV written'
+  $blankCsv = [IO.File]::ReadAllLines($emptyDestination)
+  Check ($blankCsv.Count -eq 1 -and $blankCsv[0] -ceq 'Timestamp (UTC),Timestamp (local),Outcome,Elapsed break countdown (seconds)') 'Empty export contains exactly the CSV headers'
   Stop-App
   Start-App 1 ($seed + 'malformed record')
   Click 11
@@ -349,25 +368,68 @@ try {
     $scaleKey.Dispose()
   }
 
+  Start-App 2 $seed
+  Click 11
+  Select-Combo 1002 0
+  $lockedHistory = [IO.File]::Open($historyPath,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::ReadWrite)
+  try {
+    $null = [EbrReminderFixture]::PostMessageW($script:main,0x0111,[IntPtr]22,[IntPtr]::Zero)
+    Wait-For { (Window 'EyeBreakReminder.Break') -ne [IntPtr]::Zero } 'manual break opens while viewing statistics'
+    Click 23 (Window 'EyeBreakReminder.Break')
+    Wait-For { (Confirm-Button 'OK') -ne [IntPtr]::Zero } 'history write failure produces deferred warning'
+    $null = [EbrReminderFixture]::Send((Confirm-Button 'OK'),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+    Check ((Text 1010) -ceq '3' -and (Text 1026) -match 'could not be saved to disk') 'A newly recorded outcome appears once and unsaved history is identified'
+    Check ([IO.File]::ReadAllText($historyPath) -ceq $seed) 'Failed history persistence leaves the existing file byte-identical'
+  } finally { $lockedHistory.Dispose() }
+  $null = [EbrReminderFixture]::PostMessageW($script:main,0x0111,[IntPtr]22,[IntPtr]::Zero)
+  Wait-For { (Window 'EyeBreakReminder.Break') -ne [IntPtr]::Zero } 'retry opens a new manual break'
+  Click 23 (Window 'EyeBreakReminder.Break')
+  Check ((Text 1010) -ceq '4' -and (Text 1026) -notmatch 'could not be saved to disk' -and
+    [IO.File]::ReadAllLines($historyPath).Count -eq 6) 'A later successful write keeps both outcomes and clears the warning'
+  Stop-App
+
   $stressSeed = (($seed * 2500) -join '')
   Start-App 1 $stressSeed
   $null = Sample 'closed-before-stress' 0
   $loopClock = [Diagnostics.Stopwatch]::StartNew()
+  $actionClock = [Diagnostics.Stopwatch]::new()
   for ($i=1; $i -le $Cycles; ++$i) {
+    $actionClock.Restart()
     Click 11
+    if ($i -eq 1) { $timings.StressOpenMs = $actionClock.Elapsed.TotalMilliseconds }
+    $actionClock.Restart()
     Select-Combo 1002 3
+    if ($i -eq 1) { $timings.StressPeriodMs = $actionClock.Elapsed.TotalMilliseconds }
     Check ((Counts) -ceq '7500|2500|75%|20 h 50 min 0 sec') "Cycle $i retained 10,000-event summary"
     Select-Combo 1002 1
     Click 1024
     $cal = Calendar
+    $actionClock.Restart()
     Click 5100 $cal
     Click 5101 $cal
     Click 5102 $cal
-    if ($i -eq 1) { $null = Sample 'calendar-open' $i }
+    if ($i -eq 1) {
+      $timings.StressCalendarThreeActionsMs = $actionClock.Elapsed.TotalMilliseconds
+      $null = Sample 'calendar-open' $i
+    }
     Click 5103 $cal
     Click 10
     $null = Sample 'cycle-closed' $i
   }
+  $actionClock.Stop()
+  $timings.StressCyclesSeconds = $loopClock.Elapsed.TotalSeconds
+  Click 11
+  $actionClock.Restart()
+  Select-DateRange $older $today
+  $timings.StressCustomRangeMs = $actionClock.Elapsed.TotalMilliseconds
+  $largeDestination = Join-Path $evidence 'large-synthetic-history.csv'
+  $largeDialog = Export-Dialog
+  $actionClock.Restart()
+  Save-CsvTo $largeDialog $largeDestination
+  Wait-For { Test-Path -LiteralPath $largeDestination } '10,000-event CSV written'
+  $timings.StressExportInteractionMs = $actionClock.Elapsed.TotalMilliseconds
+  Check (@(Import-Csv -LiteralPath $largeDestination).Count -eq 10000) 'Large CSV contains exactly 10,000 recorded events'
+  Click 10
   $first = $samples | Where-Object Stage -eq 'cycle-closed' | Select-Object -First 1
   $last = $samples | Select-Object -Last 1
   Check ($last.User -le $first.User+2 -and $last.Gdi -le $first.Gdi+2 -and $last.Handles -le $first.Handles+8 -and
@@ -390,7 +452,7 @@ try {
     ErrorLocation=if($failure){$failure.ScriptStackTrace}else{$null}
     SHA256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
     Version=$version; Cycles=$Cycles; InitialDashboardMs=$openMs
-    StressSeconds=if($loopClock){$loopClock.Elapsed.TotalSeconds}else{$null}
+    Timings=$timings
     Assertions=$events.ToArray()
   } | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $evidence 'acceptance.json') -Encoding utf8
 }

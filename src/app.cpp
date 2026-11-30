@@ -73,7 +73,7 @@ void testUpdateDiagnostic(const char*event){
 class Application {
 public:
  HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
- Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false;
+ Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
  std::vector<Control> controls;std::array<HWND,3> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,buildSection=0;HWND settingsPane{};std::vector<Monitor> displays;
  Colors colors;std::wstring directory;UINT dpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
@@ -165,12 +165,14 @@ public:
  void saveSettings(){captureBounds();saveFile(L"settings.ini",encodeSettings(settings));dirtySettings=false;}
  void saveTimer(){saveFile(L"timer.dat",encodeTimer(engine->save()));}
  void saveHistory(){
-  if(writeAtomic(directory+L"\\history.dat",encodeHistory(history)))return;
-  // The engine is still finishing the event. Present the warning after that transition returns.
-  if(!saveWarned&&!locked&&!sleeping&&!quitting){
-   saveWarned=true;
-   PostMessageW(main,HISTORY_SAVE_FAILED,0,0);
+  if(writeAtomic(directory+L"\\history.dat",encodeHistory(history))){
+   historyWriteFailed=false;
+   return;
   }
+  // The engine is still finishing the event. Present the warning after that transition returns.
+  const bool notify=!historyWriteFailed&&!locked&&!sleeping&&!quitting;
+  historyWriteFailed=true;
+  if(notify)PostMessageW(main,HISTORY_SAVE_FAILED,0,0);
  }
  void clearHistory(){
   if(!confirm(main,L"Clear all history?",L"This removes every eye break recorded on this device.",colors.dark,colors.systemContrast))return;
@@ -180,6 +182,7 @@ public:
   }
   history.clear();
   historyUnavailable=false;
+  historyWriteFailed=false;
   updateHistory();
  }
  std::vector<insights::Event> projectStatisticsHistory() const {
