@@ -822,11 +822,20 @@ public struct EBR_NARRATOR_SYSTEM_INFO {
   if ($mainWindow -eq [IntPtr]::Zero) { throw 'NOT TESTED: exact candidate did not expose its visible main window within 20 seconds.' }
   Add-Assertion 'Exact production candidate created its main-window handle in the interactive test session' $true ([pscustomobject]@{Pid=$candidatePid;WindowHandle=('0x{0:X}' -f $mainWindow.ToInt64());WindowTitle=[EBR_NARRATOR_NATIVE]::WindowText($mainWindow);SessionId=$candidateProcess.SessionId;WindowVisible=[EBR_NARRATOR_NATIVE]::IsWindowVisible($mainWindow);Path=$candidateProcess.Path;SHA256=$actualSha256})
   Resolve-PrivacyOobeIfPresent
-  try { ([System.Windows.Automation.AutomationElement]::FromHandle($mainWindow)).SetFocus() } catch {}
-  [void][EBR_NARRATOR_NATIVE]::FocusWindow($mainWindow)
-  Start-Sleep -Milliseconds 400
-  $foreground = [EBR_NARRATOR_NATIVE]::ForegroundWindow()
-  $foregroundProcessId = [EBR_NARRATOR_NATIVE]::OwnerProcessId($foreground)
+  $activationWatch = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    try { ([System.Windows.Automation.AutomationElement]::FromHandle($mainWindow)).SetFocus() } catch {}
+    [void][EBR_NARRATOR_NATIVE]::FocusWindow($mainWindow)
+    Start-Sleep -Milliseconds 300
+    $foreground = [EBR_NARRATOR_NATIVE]::ForegroundWindow()
+    $foregroundProcessId = [EBR_NARRATOR_NATIVE]::OwnerProcessId($foreground)
+  } while ($foreground -ne $mainWindow -and $activationWatch.Elapsed.TotalSeconds -lt 12)
+  if ($foreground -ne $mainWindow -and $foregroundProcessId -gt 0) {
+    $foregroundName = (Get-Process -Id $foregroundProcessId -ErrorAction SilentlyContinue).ProcessName
+    Add-Event 'Record the obscuring runner foreground process name' 'INFO' ([pscustomobject]@{
+      Name=$foregroundName; ProcessId=$foregroundProcessId
+    })
+  }
   $candidateWindowUnobscured = ($foreground -eq $mainWindow -and $foregroundProcessId -eq $candidatePid -and [EBR_NARRATOR_NATIVE]::IsWindowVisible($mainWindow))
   Add-Assertion 'Candidate main window is foreground and unobscured before accessibility interaction' $candidateWindowUnobscured ([pscustomobject]@{ForegroundWindow=('0x{0:X}' -f $foreground.ToInt64());ForegroundProcessId=$foregroundProcessId;CandidateWindow=('0x{0:X}' -f $mainWindow.ToInt64());CandidatePid=$candidatePid;OOBEActions=@($oobeActions)})
   if (-not $candidateWindowUnobscured) { throw 'NOT TESTED: the candidate window is obscured by another foreground window; accessibility interaction stopped.' }
