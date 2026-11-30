@@ -25,9 +25,18 @@ Add-Type -AssemblyName System.Drawing
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
+using System.Text;
 public static class EbrStatisticsFixture {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr param, string text);
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
+    public static string Title(IntPtr window)
+    {
+        var text = new StringBuilder(512);
+        GetWindowText(window, text, text.Capacity);
+        return text.ToString();
+    }
 }
 "@
 $events = [Collections.Generic.List[object]]::new()
@@ -158,7 +167,7 @@ function Select-DateRange([string]$Start, [string]$End) {
 }
 function Dialog([string]$Title) {
   foreach ($candidate in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
-    if ([EbrReminderFixture]::IsWindowVisible($candidate) -and [EbrReminderFixture]::Text($candidate) -ceq $Title) {
+    if ([EbrReminderFixture]::IsWindowVisible($candidate) -and [EbrStatisticsFixture]::Title($candidate) -ceq $Title) {
       return $candidate
     }
   }
@@ -304,7 +313,7 @@ try {
     Write-Warning ($exportFailure | Out-String)
     foreach ($openDialog in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
       if ([EbrReminderFixture]::IsWindowVisible($openDialog)) {
-        Write-Warning "Open dialog on export failure: $([EbrReminderFixture]::Text($openDialog))"
+        Write-Warning "Open dialog on export failure: $([EbrStatisticsFixture]::Title($openDialog))"
         foreach ($child in [EbrReminderFixture]::Children($openDialog)) {
           if ([EbrReminderFixture]::IsWindowVisible($child) -and [EbrReminderFixture]::Class($child) -in @('Static','Edit','Button')) {
             Write-Warning "$([EbrReminderFixture]::Class($child)): $([EbrReminderFixture]::Text($child))"
