@@ -180,9 +180,11 @@ function Save-CsvTo([IntPtr]$Dialog, [string]$Destination) {
   Wait-For { (& $filenameControl) -ne [IntPtr]::Zero } 'native File name edit shows the suggested export filename'
   $edit = & $filenameControl
   Check ([EbrReminderFixture]::Focus($edit)) 'Native CSV filename field can take focus'
-  Set-Text $edit $Destination
-  Check ([EbrReminderFixture]::Text($edit) -ceq $Destination) 'Native CSV filename field contains the chosen local path'
-  [EbrReminderFixture]::PressKey(0x0D)
+  [EbrReminderFixture]::ReplaceSelectedText($Destination)
+  Wait-For { [EbrReminderFixture]::Text($edit) -ceq $Destination } 'native edit accepted typed local path'
+  $save = Confirm-Button 'Save'
+  if ($save -eq [IntPtr]::Zero) { throw 'Native export dialog Save button was unavailable.' }
+  $null = [EbrReminderFixture]::PostMessageW($save, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
 }
 function Confirm-Button([string]$Label) {
   foreach ($candidate in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
@@ -211,12 +213,17 @@ try {
   $seed = (@("$stamp 1 20", "$stamp 1 2.5", "$stamp 0 5", "$olderStamp 1 7.5") -join [char]10) + [char]10
   Start-App 2 $seed
   $null = Sample 'closed-baseline' 0
+  Start-Sleep -Seconds 1
+  $null = Sample 'closed-idle' 0
   $opening = [Diagnostics.Stopwatch]::StartNew()
   Click 11
   $openMs = $opening.Elapsed.TotalMilliseconds
   Select-Combo 1002 0
   Check ((Counts) -ceq '2|1|67%|23 sec') 'Today cards reconcile exact outcomes, rounded rate and recorded duration'
   Capture 'dark-today'
+  $null = Sample 'dashboard-before-idle' 0
+  Start-Sleep -Seconds 1
+  $null = Sample 'dashboard-idle' 0
   Select-Combo 1002 1
   Check ((Counts) -ceq '2|1|67%|23 sec') 'Week includes same-day outcomes'
   Capture 'dark-week'
@@ -253,7 +260,7 @@ try {
     Capture 'native-csv-dialog' $dialog
     Close-Dialog $dialog
     Check (-not (Test-Path -LiteralPath (Join-Path $evidence 'synthetic-export.csv'))) 'Cancelling the native dialog creates no export'
-    $destination = Join-Path $evidence 'synthetic-export.csv'
+    $destination = Join-Path $evidence 'synthetic-export-é.csv'
     $dialog = Export-Dialog
     Save-CsvTo $dialog $destination
     Wait-For { Test-Path -LiteralPath $destination } 'CSV file written'
@@ -263,12 +270,32 @@ try {
     Check ($export[0] -eq 239 -and $export[1] -eq 187 -and $export[2] -eq 191 -and $rows.Count -eq 1 -and
       $rows[0].'Timestamp (UTC)' -ceq $expectedUtc -and $rows[0].Outcome -ceq 'Completed' -and
       $rows[0].'Elapsed break countdown (seconds)' -ceq '7.5') 'Selected CSV contains the exact recorded outcome and UTF-8 BOM'
+    $selectedHash = (Get-FileHash -LiteralPath $destination).Hash
+    Select-Combo 1002 3
+    $dialog = Export-Dialog
+    Save-CsvTo $dialog $destination
+    Wait-For { (Confirm-Button 'No') -ne [IntPtr]::Zero } 'Windows prompts before replacing the selected file'
+    $null = [EbrReminderFixture]::Send((Confirm-Button 'No'), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+    Check ((Get-FileHash -LiteralPath $destination).Hash -ceq $selectedHash) 'Declining overwrite preserves the existing export'
+    Close-Dialog $dialog
+    $allDestination = Join-Path $evidence 'all-synthetic-history.csv'
+    Save-CsvTo (Export-Dialog) $allDestination
+    Wait-For { Test-Path -LiteralPath $allDestination } 'all-time CSV written'
+    $allRows = @(Import-Csv -LiteralPath $allDestination)
+    Check ($allRows.Count -eq 4 -and @($allRows | Where-Object Outcome -ceq 'Completed').Count -eq 3 -and
+      @($allRows | Where-Object Outcome -ceq 'Skipped / interrupted').Count -eq 1) 'All-time export contains all four recorded outcomes'
     Check ([IO.File]::ReadAllText($historyPath) -ceq $seed) 'Browsing and exporting never changes the source history'
   } catch {
     $exportFailure = $_
     Write-Warning ($exportFailure | Out-String)
     foreach ($openDialog in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
       if ([EbrReminderFixture]::IsWindowVisible($openDialog)) {
+        Write-Warning "Open dialog on export failure: $([EbrReminderFixture]::Text($openDialog))"
+        foreach ($child in [EbrReminderFixture]::Children($openDialog)) {
+          if ([EbrReminderFixture]::IsWindowVisible($child) -and [EbrReminderFixture]::Class($child) -in @('Static','Edit','Button')) {
+            Write-Warning "$([EbrReminderFixture]::Class($child)): $([EbrReminderFixture]::Text($child))"
+          }
+        }
         $null = [EbrReminderFixture]::PostMessageW($openDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
       }
     }
@@ -297,6 +324,11 @@ try {
   Capture 'light-unavailable'
   Stop-App
 
+  Start-App 1 $seed
+  Click 11
+  Capture 'light-dashboard'
+  Stop-App
+
   $scaleKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
   $prior = $scaleKey.GetValue('TextScaleFactor')
   $kind = if ($null -ne $prior) { $scaleKey.GetValueKind('TextScaleFactor') }
@@ -305,9 +337,11 @@ try {
     Start-App 1 $seed
     Click 11
     Capture 'light-125-percent-text'
+    if ([EbrReminderFixture]::Focus((Control 1021))) { Capture 'light-chart-125-percent-text' }
     Click 1024
     $cal = Calendar
     Capture 'light-calendar-125-percent-text' $cal
+    if ([EbrReminderFixture]::Focus((Control 5104 $cal))) { Capture 'light-day-details-125-percent-text' $cal }
     Stop-App
   } finally {
     if ($null -eq $prior) { $scaleKey.DeleteValue('TextScaleFactor',$false) }

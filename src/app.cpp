@@ -844,7 +844,7 @@ public:
   }
   if(page==1){
    const int footerTop=h-px(12)-bh;
-   const int clearWidth=std::max(px(116),measureWidth(find(CLEAR_HISTORY),L"Clear history")+px(20));
+   const int clearWidth=std::max(px(116),measureWidth(find(CLEAR_HISTORY),L"Clear history")+px(32));
    const int saveWidth=measureWidth(find(HISTORY_TOGGLE),L"Save history on this device")+px(36);
    const bool stack=clearWidth+saveWidth+gap>col.width;
    const int controlsTop=stack?footerTop-bh-px(4):footerTop;
