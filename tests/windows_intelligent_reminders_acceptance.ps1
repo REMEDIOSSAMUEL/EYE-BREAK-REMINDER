@@ -3,6 +3,7 @@ param(
   [Parameter(Mandatory)][string]$EvidenceDirectory,
   [ValidateRange(5,110)][int]$ReminderCycles = 6,
   [ValidateRange(2,12)][int]$IdleCycles = 2,
+  [ValidateSet('1.5.0','1.6.0')][string]$ExpectedVersion = '1.5.0',
   [switch]$Baseline
 )
 $ErrorActionPreference = 'Stop'
@@ -16,7 +17,7 @@ if (-not $evidence.StartsWith($runnerTemp, [StringComparison]::OrdinalIgnoreCase
   throw 'Evidence must be written under RUNNER_TEMP.'
 }
 $exe = (Resolve-Path -LiteralPath $ExecutablePath).Path
-$expectedVersion = if ($Baseline) { '1.4.2' } else { '1.5.0' }
+$expectedVersion = if ($Baseline) { '1.4.2' } else { $ExpectedVersion }
 if ((Get-Item -LiteralPath $exe).VersionInfo.ProductVersion -cne $expectedVersion) {
   throw "Expected Eye Break Reminder $expectedVersion at $exe."
 }

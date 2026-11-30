@@ -1,3 +1,9 @@
+#ifdef _WIN32
+#ifndef _WIN32_WINNT
+#define _WIN32_WINNT 0x0A00
+#endif
+#include "../src/windows_services.hpp"
+#endif
 #include "../src/statistics.hpp"
 #include <chrono>
 #include <cstdlib>
@@ -241,6 +247,34 @@ void terminalOutcomes() {
     expect(records.size() == 2 && !records.back().completed, "true skip is counted once");
 }
 
+#ifdef _WIN32
+void windowsDaylightSaving() {
+    DYNAMIC_TIME_ZONE_INFORMATION zone{};
+    bool found = false;
+    for (DWORD index = 0; EnumDynamicTimeZoneInformation(index, &zone) == ERROR_SUCCESS; ++index) {
+        if (std::wcscmp(zone.TimeZoneKeyName, L"GMT Standard Time") == 0) {
+            found = true;
+            break;
+        }
+    }
+    expect(found && !zone.DynamicDaylightTimeDisabled, "Windows provides its UK daylight-saving zone");
+    const auto check = [&](std::int64_t utc, eye::LocalTime expected) {
+        const auto local = eye::win::localTimeInZone(utc, &zone);
+        expect(local.day == expected.day && local.minute == expected.minute && local.second == expected.second,
+               "Windows zone conversion matches independent UK local timestamp");
+    };
+    const auto spring = daysFromCivil(2026, 3, 29);
+    check(stamp(2026, 3, 29, 0, 59, 59), {spring, 59, 59});
+    check(stamp(2026, 3, 29, 1), {spring, 120, 0});
+    const auto autumn = daysFromCivil(2026, 10, 25);
+    check(stamp(2026, 10, 25, 0, 30), {autumn, 90, 0});
+    check(stamp(2026, 10, 25, 1, 30), {autumn, 90, 0});
+    const auto summer = daysFromCivil(2026, 7, 1);
+    check(stamp(2026, 7, 1, 22, 59, 59), {summer, 1439, 59});
+    check(stamp(2026, 7, 1, 23), {summer + 1, 0, 0});
+}
+#endif
+
 void stress() {
     using clock = std::chrono::steady_clock;
     const auto first = daysFromCivil(2020, 1, 1);
@@ -299,5 +333,8 @@ int main() {
     historyCompatibility();
     terminalOutcomes();
     stress();
+#ifdef _WIN32
+    windowsDaylightSaving();
+#endif
     std::cout << checks << " statistics, calendar, history and CSV checks passed\n";
 }

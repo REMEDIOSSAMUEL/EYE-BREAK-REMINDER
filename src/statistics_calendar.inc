@@ -121,6 +121,7 @@
   ListView_SetBkColor(calendar.list,colors.background);
   ListView_SetTextBkColor(calendar.list,colors.background);
   ListView_SetTextColor(calendar.list,colors.foreground);
+  if(HWND header=ListView_GetHeader(calendar.list))InvalidateRect(header,nullptr,TRUE);
   for(HWND child:{calendar.previous,calendar.todayButton,calendar.next,calendar.close})themeControl(child);
   makeCalendarFonts();
   layoutStatisticsCalendar();
@@ -244,9 +245,42 @@
   RestoreDC(draw.hDC,saved);
   return TRUE;
  }
+ LRESULT paintCalendarHeader(NMCUSTOMDRAW& draw){
+  if(draw.dwDrawStage==CDDS_PREPAINT){
+   RECT bounds{};GetClientRect(draw.hdr.hwndFrom,&bounds);
+   FillRect(draw.hdc,&bounds,surfaceBrush);
+   return CDRF_NOTIFYITEMDRAW;
+  }
+  if(draw.dwDrawStage!=CDDS_ITEMPREPAINT)return CDRF_DODEFAULT;
+  wchar_t label[64]{};
+  HDITEMW column{};column.mask=HDI_TEXT;column.pszText=label;column.cchTextMax=int(std::size(label));
+  if(!Header_GetItem(draw.hdr.hwndFrom,int(draw.dwItemSpec),&column))return CDRF_DODEFAULT;
+  const int saved=SaveDC(draw.hdc);
+  if(!saved)return CDRF_DODEFAULT;
+  const RECT bounds=draw.rc;
+  FillRect(draw.hdc,&bounds,surfaceBrush);
+  const auto edge=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
+  SetDCBrushColor(draw.hdc,colors.line);
+  const RECT right{bounds.right-1,bounds.top,bounds.right,bounds.bottom};
+  const RECT bottom{bounds.left,bounds.bottom-1,bounds.right,bounds.bottom};
+  FillRect(draw.hdc,&right,edge);
+  FillRect(draw.hdc,&bottom,edge);
+  SelectObject(draw.hdc,calendar.font?calendar.font:GetStockObject(DEFAULT_GUI_FONT));
+  SetTextColor(draw.hdc,colors.foreground);
+  SetBkMode(draw.hdc,TRANSPARENT);
+  RECT caption=bounds;InflateRect(&caption,-calendarPx(6),0);
+  DrawTextW(draw.hdc,label,-1,&caption,DT_SINGLELINE|DT_VCENTER|DT_END_ELLIPSIS|DT_NOPREFIX);
+  RestoreDC(draw.hdc,saved);
+  return CDRF_SKIPDEFAULT;
+ }
  static LRESULT CALLBACK calendarControlProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
   auto& owner=*reinterpret_cast<Application*>(data);
   const bool cell=id>=CAL_CELL&&id<CAL_CELL+42;
+  if(message==WM_NOTIFY&&id==CAL_LIST&&owner.colors.dark&&!owner.colors.systemContrast){
+   auto* note=reinterpret_cast<NMHDR*>(l);
+   if(note&&note->code==NM_CUSTOMDRAW&&note->hwndFrom==ListView_GetHeader(hwnd))
+    return owner.paintCalendarHeader(*reinterpret_cast<NMCUSTOMDRAW*>(note));
+  }
   if(message==WM_GETDLGCODE&&cell)return DefSubclassProc(hwnd,message,w,l)|DLGC_WANTARROWS;
   if(message==WM_SETFOCUS)owner.ensureCalendarVisible(hwnd);
   if(message==WM_KEYDOWN&&cell){

@@ -81,7 +81,7 @@
   add(StatisticsSkippedValue,L"");
   add(StatisticsRateLabel,L"Completion rate");
   add(StatisticsRateValue,L"");
-  add(StatisticsTimeLabel,L"Completed break time");
+  add(StatisticsTimeLabel,L"Completed countdown time");
   add(StatisticsTimeValue,L"");
   button(StatisticsCalendar,L"Calendar history");
   button(StatisticsExport,L"Export CSV");
@@ -96,6 +96,8 @@
  }
  void dashboardTheme(){
   if(!dashboardWindow)return;
+  const bool dark=colors.dark&&!colors.systemContrast;
+  SetWindowTheme(dashboardWindow,dark?L"DarkMode_Explorer":nullptr,nullptr);
   for(const auto& item:dashboardItems){
    const int id=GetDlgCtrlID(item.handle);
    const bool value=id>=StatisticsCompletedValue&&id<=StatisticsTimeValue&&
@@ -170,7 +172,7 @@
   std::wstring detail=L"No break activity was recorded in this interval.";
   if(counts.completed||counts.skipped){
    detail=std::to_wstring(counts.completed)+L" completed · "+std::to_wstring(counts.skipped)+L" skipped / interrupted";
-   if(counts.completed)detail+=L" · "+dashboardDuration(counts.completedSeconds)+L" completed break time";
+   if(counts.completed)detail+=L" · "+dashboardDuration(counts.completedSeconds)+L" completed countdown time";
   }
   dashboardSet(StatisticsBucketValue,detail);
   EnableWindow(dashboardControl(StatisticsDay),bucket.dates.first==bucket.dates.last);
@@ -278,7 +280,10 @@
   if(!dashboardWindow||dashboardItems.empty())return;
   RECT client{};
   GetClientRect(dashboardWindow,&client);
-  const int width=std::max(px(100),int(client.right));
+  RECT outer{};
+  GetWindowRect(dashboardWindow,&outer);
+  // Reserve the same content width whether the system scrollbar is visible or hidden.
+  const int width=std::max(px(100),int(outer.right-outer.left)-GetSystemMetricsForDpi(SM_CXVSCROLL,dpi));
   const int pad=px(8),gap=px(10),rowGap=px(14),field=fieldHeight();
   const int inner=width-2*pad;
   int y=pad;
@@ -384,8 +389,7 @@
   dashboardHeight=y;
   int view=std::max(1,int(client.bottom));
   dashboardOffset=std::clamp(dashboardOffset,0,std::max(0,y-view));
-  // Keep scrollbar width stable so layout does not change as content crosses the viewport boundary.
-  SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS|SIF_DISABLENOSCROLL,0,y-1,UINT(view),dashboardOffset,0};
+  SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,y-1,UINT(view),dashboardOffset,0};
   SetScrollInfo(dashboardWindow,SB_VERT,&scroll,TRUE);
   for(const auto& item:dashboardItems){
    const bool shouldShow=item.h!=0;
@@ -487,7 +491,8 @@
   for(int i=0;i<count;++i){
    const int first=plot.left+plotWidth*i/count,last=plot.left+plotWidth*(i+1)/count;
    const int barGap=std::min(px(4),std::max(0,(last-first-2)/3));
-   const int left=first+barGap,right=std::max(left+1,last-barGap);
+   const int barWidth=std::clamp(last-first-2*barGap,1,px(72));
+   const int left=first+(last-first-barWidth)/2,right=left+barWidth;
    const auto& counts=buckets[std::size_t(i)].counts;
    auto pixels=[&](std::uint64_t amount){
     return amount?std::max(1,int((plotHeight-1)*amount/maximum)):0;

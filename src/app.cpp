@@ -808,7 +808,6 @@ public:
   for(int i=0;i<3;++i){nav[i]=CreateWindowExW(0,L"BUTTON",i==0?L"&Timer":i==1?L"&History":L"&Settings",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
   control(L"STATIC",L"Running",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,TIMER_STATE,0);control(L"STATIC",L"Next eye break",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNT_CAPTION,0);control(L"STATIC",L"20:00",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNTDOWN,0);
   control(L"BUTTON",L"Take a break now",BS_DEFPUSHBUTTON,TAKE_BREAK,0);control(L"BUTTON",L"Pause",BS_PUSHBUTTON,PAUSE,0);control(L"BUTTON",L"Reset",BS_PUSHBUTTON,RESET,0);
-  dashboardCreate();
   checkbox(L"Save history on this device",HISTORY_TOGGLE,1,settings.history,main);control(L"BUTTON",L"Clear history",BS_PUSHBUTTON,CLEAR_HISTORY,1);
   {const wchar_t*names[SECTION_COUNT]={L"Intervals",L"Schedule",L"Alarm",L"Reminders",L"General",L"About"};
    for(int i=0;i<SECTION_COUNT;++i){sectionNav[i]=CreateWindowExW(0,L"BUTTON",names[i],WS_CHILD|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(SECTION_BASE+i)),instance,nullptr);update_accessibility::attachButton(sectionNav[i]);SendMessageW(sectionNav[i],WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);}}
@@ -820,10 +819,10 @@ public:
   for(int i=0;i<SECTION_COUNT;++i){SendMessageW(sectionNav[i],BM_SETCHECK,i==settingsSection?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(sectionNav[i],nullptr,TRUE);}
   settingsScroller.jump(0);layoutSettings();
  }
- void switchPage(int next){page=next;settleScroll();for(auto h:sectionNav)ShowWindow(h,page==2?SW_SHOW:SW_HIDE);for(int i=0;i<3;++i){SendMessageW(nav[i],BM_SETCHECK,i==page?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(nav[i],nullptr,TRUE);}
+ void switchPage(int next){page=next;if(page==1&&!dashboardWindow){dashboardCreate();SetWindowPos(dashboardWindow,nav[2],0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}settleScroll();for(auto h:sectionNav)ShowWindow(h,page==2?SW_SHOW:SW_HIDE);for(int i=0;i<3;++i){SendMessageW(nav[i],BM_SETCHECK,i==page?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(nav[i],nullptr,TRUE);}
   for(auto&c:controls)if(c.page!=2)ShowWindow(c.handle,c.page==page?SW_SHOW:SW_HIDE);
   if(page==0)updateAccessibleTimer();
-  ShowWindow(settingsPane,page==2?SW_SHOW:SW_HIDE);ShowWindow(dashboardWindow,page==1?SW_SHOW:SW_HIDE);if(page==1)dashboardRefresh();layout();updateRenderTimer();InvalidateRect(main,nullptr,TRUE);}
+  ShowWindow(settingsPane,page==2?SW_SHOW:SW_HIDE);if(dashboardWindow)ShowWindow(dashboardWindow,page==1?SW_SHOW:SW_HIDE);if(page==1)dashboardRefresh();layout();updateRenderTimer();InvalidateRect(main,nullptr,TRUE);}
  void layout(){
   if(!main||!settingsPane)return;
   std::vector<Placement> moves;auto move=[&](HWND window,int x,int y,int w,int h){if(window)moves.push_back({window,x,y,w,h});};
@@ -1028,15 +1027,26 @@ public:
  void updateScheduleStatus(){HWND h=find(SCHEDULE_STATUS);if(!h)return;auto text=scheduleStatus();if(text==windowText(h))return;SetWindowTextW(h,text.c_str());if(page==2&&settingsSection==SCHEDULE_SECTION)layoutSettings();}
  // Wall-clock or time-zone change (announced by Windows, or found by the once-a-minute check): re-evaluate the schedule.
  void timeChanged(){if(!engine||quitting)return;tickTimer();schedule();updateAccessibleTimer();updateScheduleStatus();updateTray();updateHistory();if(!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);}
- void updateHistory(){dashboardRefresh();refreshStatisticsCalendar();}
+ void updateHistory(){
+  dashboardRefresh();
+  refreshStatisticsCalendar();
+ }
  void refreshHistoryDate(){
-  if((page!=1||hidden)&&!statisticsCalendarWindow())return;
-  const auto today=localTime(utc()).day;
-  if(historyRefreshDay==today)return;
-  historyRefreshDay=today;
-  updateHistory();
+  const bool dashboardOpen=page==1&&!hidden;
+  if(!dashboardOpen&&!statisticsCalendarWindow())return;
+  const auto now=localTime(utc());
+  const int hour=now.minute/60;
+  if(historyRefreshDay!=now.day){
+   historyRefreshDay=now.day;
+   updateHistory();
+  }else if(dashboardOpen&&historyRefreshHour!=hour&&
+           dashboardSummary.interval==insights::Interval::Hour&&dashboardSummary.dates.last==now.day){
+   dashboardRefresh();
+  }
+  historyRefreshHour=hour;
  }
  std::int64_t historyRefreshDay=-1;
+ int historyRefreshHour=-1;
  void addTray(){trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
  void updateTray(){auto s=engine->snapshot();auto environment=environmentalStatus(s,true);auto status=s.paused?(s.held?L"Paused, outside scheduled hours":L"Paused"):s.phase==Phase::Break?L"Taking an eye break":s.held?L"Outside scheduled hours":environment?environment:s.phase==Phase::Snooze?L"Snoozed":L"Running";auto tip=L"Eye Break Reminder — "+std::wstring(status);wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayData.uFlags=NIF_TIP|NIF_SHOWTIP;if(trayAdded)Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void clearNotification(){if(!trayAdded)return;trayData.uFlags=NIF_INFO;trayData.szInfo[0]=0;Shell_NotifyIconW(NIM_MODIFY,&trayData);}

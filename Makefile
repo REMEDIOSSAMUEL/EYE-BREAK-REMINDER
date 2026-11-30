@@ -43,7 +43,7 @@ build/updater-failing-installer.exe: tests/updater_failing_installer.cpp build/u
 updater-test-artifacts: build/updater-failing-installer.exe
 tests/core-tests: tests/core_tests.cpp src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/update_presentation.hpp
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
-build/statistics-tests: tests/statistics_tests.cpp src/statistics.hpp src/core.hpp src/theme.hpp | build
+build/statistics-tests: tests/statistics_tests.cpp src/statistics.hpp src/core.hpp src/theme.hpp src/windows_services.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
 test: tests/core-tests build/statistics-tests build/updater-metadata-tests package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test
 	./tests/core-tests
