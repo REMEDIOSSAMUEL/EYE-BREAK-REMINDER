@@ -22,8 +22,6 @@ $null = New-Item -ItemType Directory -Path $evidence
 $null = New-Item -ItemType Directory -Path $profilePath
 Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
 Add-Type -AssemblyName System.Drawing
-Add-Type -AssemblyName UIAutomationClient
-Add-Type -AssemblyName UIAutomationTypes
 Add-Type @"
 using System;
 using System.Runtime.InteropServices;
@@ -171,35 +169,31 @@ function Export-Dialog {
   Dialog 'Export recorded eye breaks'
 }
 function Save-CsvTo([IntPtr]$Dialog, [string]$Destination) {
-  $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog)
-  $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-  $namePattern = $null
-  foreach ($item in $items) {
-    $pattern = $null
-    if ($item.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
-        $item.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and
-        ($pattern.Current.Value -like '*.csv' -or $item.Current.Name -match '^File name')) {
-      $namePattern = $pattern
-      break
-    }
-  }
-  if ($namePattern) {
-    $namePattern.SetValue($Destination)
-  } else {
-    $names = @()
+  $null = [EbrReminderFixture]::Activate($Dialog)
+  $filenameControl = {
     foreach ($child in [EbrReminderFixture]::Children($Dialog)) {
-      $class = [EbrReminderFixture]::Class($child)
-      if (-not [EbrReminderFixture]::IsWindowVisible($child)) { continue }
-      if ($class -ceq 'Edit' -and [EbrReminderFixture]::Text($child) -like '*.csv') {
-        Set-Text $child $Destination
-        $namePattern = $true
-        break
-      }
-      $names += "$class/$([EbrReminderFixture]::GetDlgCtrlID($child))"
+      if ([EbrReminderFixture]::IsWindowVisible($child) -and [EbrReminderFixture]::Class($child) -ceq 'Edit' -and
+          [EbrReminderFixture]::Text($child) -match '^EyeBreakReminder-History(?:[.]csv)?$') { return $child }
     }
-    if (-not $namePattern) { throw "Native dialog filename control not found. Win32 controls: $($names -join ', ')." }
+    return [IntPtr]::Zero
   }
-  $null = [EbrReminderFixture]::PostMessageW($Dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+  Wait-For { (& $filenameControl) -ne [IntPtr]::Zero } 'native File name edit shows the suggested export filename'
+  $edit = & $filenameControl
+  Check ([EbrReminderFixture]::Focus($edit)) 'Native CSV filename field can take focus'
+  Set-Text $edit $Destination
+  Check ([EbrReminderFixture]::Text($edit) -ceq $Destination) 'Native CSV filename field contains the chosen local path'
+  [EbrReminderFixture]::PressKey(0x0D)
+}
+function Confirm-Button([string]$Label) {
+  foreach ($candidate in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
+    if (-not [EbrReminderFixture]::IsWindowVisible($candidate)) { continue }
+    foreach ($child in [EbrReminderFixture]::Children($candidate)) {
+      if ([EbrReminderFixture]::IsWindowVisible($child) -and [EbrReminderFixture]::IsWindowEnabled($child) -and
+          [EbrReminderFixture]::Class($child) -ceq 'Button' -and
+          ([EbrReminderFixture]::Text($child) -replace '&','') -ceq $Label) { return $child }
+    }
+  }
+  return [IntPtr]::Zero
 }
 function Close-Dialog([IntPtr]$Dialog) {
   $null = [EbrReminderFixture]::PostMessageW($Dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
@@ -284,9 +278,8 @@ try {
   Check ((Calendar-Rows $cal) -eq 3) 'Calendar starts at today with current data'
   $null = [EbrReminderFixture]::Activate($script:main)
   $null = [EbrReminderFixture]::PostMessageW((Control 31), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
-  Wait-For { (Dialog 'Eye Break Reminder') -ne [IntPtr]::Zero } 'clear-history confirmation'
-  $clearDialog = Dialog 'Eye Break Reminder'
-  $null = [EbrReminderFixture]::PostMessageW((Control 6 $clearDialog), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+  Wait-For { (Confirm-Button 'Yes') -ne [IntPtr]::Zero } 'clear-history confirmation exposes Yes'
+  $null = [EbrReminderFixture]::Send((Confirm-Button 'Yes'),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
   Wait-For { [IO.File]::ReadAllText($historyPath).Length -eq 0 } 'clear history committed'
   Check ((Counts) -ceq '0|0|N/A|N/A' -and (Calendar-Rows $cal) -eq 0) 'Clearing history invalidates both open views'
   Click 5103 $cal
