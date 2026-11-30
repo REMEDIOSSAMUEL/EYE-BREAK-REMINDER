@@ -1,0 +1,107 @@
+name: Native updater dialog visuals
+
+on:
+  workflow_call:
+    inputs:
+      package-artifact:
+        description: Artifact containing the application executable and installer from this workflow run.
+        required: true
+        type: string
+      frozen-provenance:
+        description: Check the frozen-source provenance and payload hashes before running the fixture.
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+jobs:
+  capture:
+    name: Capture update offer, download and coordinator states
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v4.3.0
+        with:
+          name: ${{ inputs.package-artifact }}
+          path: package
+      - name: Verify artifact metadata and resolve the package directory
+        shell: pwsh
+        env:
+          FROZEN_PROVENANCE: ${{ inputs.frozen-provenance }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $names = @('EyeBreakReminder.exe', 'EyeBreakReminder-Setup-x64.exe')
+          $root = if ($env:FROZEN_PROVENANCE -ceq 'true') { 'package/release' } else { 'package' }
+          if ($env:FROZEN_PROVENANCE -ceq 'true') {
+            $provenance = Get-Content package/candidate-evidence/candidate-provenance.json -Raw | ConvertFrom-Json
+            if ($provenance.Status -cne 'PASS' -or $provenance.Version -cne '2.0.0' -or
+                $provenance.SourceCommit -cne $env:GITHUB_SHA -or $provenance.RunId -cne $env:GITHUB_RUN_ID -or
+                $provenance.Branch -cne $env:GITHUB_REF_NAME -or $provenance.Repository -cne $env:GITHUB_REPOSITORY) {
+              throw 'Wrong frozen candidate provenance.'
+            }
+            foreach ($name in $names) {
+              $entries = @($provenance.Files | Where-Object { $_.Name -ceq $name })
+              $path = Join-Path $root $name
+              if ($entries.Count -ne 1 -or (Get-Item -LiteralPath $path).Length -ne $entries[0].Bytes -or
+                  (Get-FileHash -LiteralPath $path).Hash.ToLowerInvariant() -cne $entries[0].SHA256) {
+                throw "Frozen candidate file identity mismatch for $name."
+              }
+            }
+          }
+          foreach ($name in $names) {
+            $version = (Get-Item -LiteralPath (Join-Path $root $name)).VersionInfo
+            if ($version.ProductVersion -cne '2.0.0' -or $version.FileVersion -cne '2.0.0.0') {
+              throw "Unexpected version metadata for $name."
+            }
+          }
+          "EBR_UPDATE_VISUAL_PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+      - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+      - name: Build the isolated GUI fixture and local CNG test signer
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          make build/gui-test/EyeBreakReminder.exe build/updater-windows-tests.exe \
+            CROSS_CXX=x86_64-w64-mingw32-g++ HOST_CXX=g++ WINDRES=windres STRIP=strip
+      - name: Capture real updater windows using the disposable visual fixture
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'ebr-v160-updater-visual-predecessor')
+          $base = 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0'
+          $baseline = [ordered]@{
+            'EyeBreakReminder.exe' = 'DC8C5F305366857225E727616F515D2EC133B9250B2C12A9BBF030DFDB1DBA66'
+            'EyeBreakReminder-Setup-x64.exe' = 'D26BB44DAC093DA6FD27CCCD8CC7EF215EDE4732D23F17A904C131D6A62A029D'
+          }
+          foreach ($name in $baseline.Keys) {
+            $path = Join-Path $root.FullName $name
+            Invoke-WebRequest "$base/$name" -OutFile $path
+            if ((Get-FileHash -LiteralPath $path).Hash -cne $baseline[$name]) { throw "Public predecessor hash mismatch for $name." }
+          }
+          $app = (Resolve-Path -LiteralPath (Join-Path $env:EBR_UPDATE_VISUAL_PACKAGE_ROOT 'EyeBreakReminder.exe')).Path
+          $setup = (Resolve-Path -LiteralPath (Join-Path $env:EBR_UPDATE_VISUAL_PACKAGE_ROOT 'EyeBreakReminder-Setup-x64.exe')).Path
+          & ./tests/windows_v1_4_updater_acceptance.ps1 `
+            -BaselineInstaller (Join-Path $root.FullName 'EyeBreakReminder-Setup-x64.exe') `
+            -BaselineExecutable (Join-Path $root.FullName 'EyeBreakReminder.exe') `
+            -UpdateInstaller $setup -UpdateExecutable $app -FailingInstaller $setup -Scenario VisualFluent
+          if ($LASTEXITCODE -ne 0) { throw 'Native updater visual fixture failed.' }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: always()
+        with:
+          name: eye-break-reminder-v2.0.0-updater-ui-${{ github.run_id }}
+          path: |
+            build/v1.4.0-updater-evidence/*.png
+            build/v1.4.0-updater-evidence/updater-acceptance-results.json
+            build/v1.4.0-updater-evidence/updater-acceptance.log
+          if-no-files-found: warn
+          retention-days: ${{ inputs.frozen-provenance && 90 || 21 }}

@@ -34,7 +34,7 @@ constexpr int SCHEDULE_TOGGLE=120,PRESET_WEEKDAYS=121,PRESET_EVERYDAY=122,SCHEDU
 constexpr int WORK_ACCENT_SWATCH=125,BREAK_ACCENT_SWATCH=126,CHOOSE_WORK_ACCENT=127,CHOOSE_BREAK_ACCENT=128,RESET_ACCENT_COLORS=129;
 constexpr int IDLE_DETECTION=140,IDLE_THRESHOLD=141,FULLSCREEN_DETECTION=142;
 constexpr int UPDATE_CHECK=160,UPDATE_OPEN=161,UPDATE_STATUS=162,UPDATE_LATEST=163,UPDATE_INSTALLED=164,UPDATE_AUTO_CHECK=165,UPDATE_AUTO_DOWNLOAD=166,UPDATE_LAST_CHECK=167;
-constexpr int ABOUT_ICON=168,ABOUT_REPOSITORY=169,ABOUT_RELEASE_NOTES=170;
+constexpr int ABOUT_ICON=168,ABOUT_REPOSITORY=169,ABOUT_RELEASE_NOTES=170,ABOUT_LICENSES=171;
 constexpr int UPDATE_MODAL_TEMPLATE=200;
 constexpr int UPDATE_MODAL_HEADING=12320,UPDATE_MODAL_BODY=12321,UPDATE_MODAL_OPTIONS=12322,UPDATE_MODAL_NOTES_LABEL=12323,UPDATE_MODAL_NOTES_TEXT=12324,UPDATE_MODAL_HISTORY=12325,UPDATE_CONFIRM_BUTTON=12326,UPDATE_CONFIRM_CANCEL=12327,UPDATE_MODAL_PROGRESS=12328;
 constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23;
@@ -76,11 +76,11 @@ void testUpdateDiagnostic(const char*event){
 }
 class Application {
 public:
- HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
+ HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{},pageHeading{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
  Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
  std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{};std::vector<Monitor> displays;
- Colors colors;std::wstring directory;UINT dpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
+ Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
  int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};
  ScrollModel settingsScroller,breakScroller;std::vector<Placement> breakItems;bool scrollTimer=false,previewRefreshPosted=false;double scrollClock=0;
  HANDLE dueEvent{},stopEvent{};HANDLE worker{};volatile LONG interactiveResize=0,resizeRefreshPosted=0,resizeVisualInterval=250;UINT activateMessage=RegisterWindowMessageW(L"EyeBreakReminder.Activate.Native.1");UINT quitMessage=RegisterWindowMessageW(L"EyeBreakReminder.Exit.Native.1");UINT explorerMessage=RegisterWindowMessageW(L"TaskbarCreated");
@@ -944,6 +944,8 @@ public:
   label(L"Privacy",Kind::Heading);
   hint(L"Settings and history stay on this device. Eye Break Reminder runs offline and connects to GitHub for updates. It does not require an account or collect telemetry.");
   label(L"Accessibility",Kind::Heading);hint(L"Uses Windows text scaling, high contrast and keyboard focus.");
+  label(L"Third-party licences",Kind::Heading);
+  control(L"BUTTON",L"View third-party notices",BS_PUSHBUTTON,ABOUT_LICENSES,2,Kind::Button,settingsPane);
   hint(L"Ctrl+R: Reset · Ctrl+Shift+B: Take break · Ctrl+comma: Settings");
   label(L"Restore defaults",Kind::Heading);
   control(L"BUTTON",L"Reset all settings",BS_PUSHBUTTON,RESET_SETTINGS,2,Kind::Button,settingsPane);loading=false;refreshPreview();layout();
@@ -964,7 +966,11 @@ public:
   }
   control(L"STATIC",L"",SS_CENTER|SS_NOPREFIX,TIMER_STATE,0);control(L"STATIC",L"Next eye break",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNT_CAPTION,0);control(L"STATIC",L"20:00",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNTDOWN,0);
   control(L"BUTTON",L"Take a break now",BS_DEFPUSHBUTTON,TAKE_BREAK,0);control(L"BUTTON",L"Pause",BS_PUSHBUTTON,PAUSE,0);control(L"BUTTON",L"Reset",BS_PUSHBUTTON,RESET,0);
-  createOverview();refreshOverviewToday();
+  createOverview();
+  pageHeading=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_LEFT|SS_NOPREFIX|SS_CENTERIMAGE,
+    0,0,1,1,main,nullptr,instance,nullptr);
+  if(!pageHeading)throw std::runtime_error("Page heading unavailable");
+  refreshOverviewToday();
   checkbox(L"Save history on this device",HISTORY_TOGGLE,1,settings.history,main);control(L"BUTTON",L"Clear history",BS_PUSHBUTTON,CLEAR_HISTORY,1);
   {const wchar_t*names[SECTION_COUNT]={L"Intervals",L"Schedule",L"Alarm",L"Reminders",L"General",L"About"};
    for(int i=0;i<SECTION_COUNT;++i){sectionNav[i]=CreateWindowExW(0,L"BUTTON",names[i],WS_CHILD|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(SECTION_BASE+i)),instance,nullptr);update_accessibility::attachButton(sectionNav[i]);SendMessageW(sectionNav[i],WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);}}
@@ -1020,6 +1026,13 @@ public:
    move(nav[i],px(8),i==3?std::max(navTop+3*(row+px(5)),h-row-px(12)):navTop+i*(row+px(5)),rail-px(16),row);
   if(navTooltip)SendMessageW(navTooltip,TTM_ACTIVATE,rail<=px(62),0);
   if(page==0)layoutOverview(col,h,bh,move);
+  else{
+   const wchar_t* heading=page==1?L"History and insights":settingsSection==SECTION_COUNT-1?L"About":L"Settings";
+   if(windowText(pageHeading)!=heading)SetWindowTextW(pageHeading,heading);
+   SendMessageW(pageHeading,WM_SETFONT,reinterpret_cast<WPARAM>(titleFont),FALSE);
+   move(pageHeading,col.x,px(12),col.width,pageContentTop()-px(18));
+  }
+  ShowWindow(pageHeading,page==0?SW_HIDE:SW_SHOW);
   if(page==1){
    const int footerTop=h-px(12)-bh;
    const int clearWidth=std::max(px(116),measureWidth(find(CLEAR_HISTORY),L"Clear history")+px(32));
@@ -1270,7 +1283,6 @@ public:
   if(isBreak){
    paintBreakPresentation(dc,client);
   }else{
-   const auto col=pageColumn(client.right);
    RECT rail{0,0,railWidth(client.right),client.bottom};
    HBRUSH railBrush=CreateSolidBrush(sidebarColor());
    FillRect(dc,&rail,railBrush);
@@ -1284,11 +1296,7 @@ public:
     RECT brand{px(51),px(13),rail.right-px(8),px(50)};
     text(dc,L"Eye Break\nReminder",brand,smallFont,colors.foreground);
    }
-   if(page!=0){
-    RECT heading{col.x,px(13),col.x+col.width,pageContentTop()-px(6)};
-    text(dc,page==1?L"History and insights":settingsSection==SECTION_COUNT-1?L"About":L"Settings",
-     heading,titleFont,colors.foreground,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS);
-   }else{
+   if(page==0){
     paintCard(dc,overview.timer);
     paintCard(dc,overview.today);
     paintCard(dc,overview.reminders);
@@ -1463,8 +1471,10 @@ public:
   if(scheduleCommand(id,code))return;
   if(code==BN_CLICKED){switch(id){
    case UPDATE_CHECK:startUpdateCheck();return;case UPDATE_OPEN:openOfficialRelease();return;
-   case ABOUT_REPOSITORY:case ABOUT_RELEASE_NOTES:{
-    const wchar_t* url=id==ABOUT_REPOSITORY?L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER":L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases";
+   case ABOUT_REPOSITORY:case ABOUT_RELEASE_NOTES:case ABOUT_LICENSES:{
+    const wchar_t* url=id==ABOUT_REPOSITORY?L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER":
+     id==ABOUT_RELEASE_NOTES?L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases":
+     L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/blob/main/docs/THIRD-PARTY-LICENSES.txt";
     const auto result=reinterpret_cast<INT_PTR>(ShellExecuteW(main,L"open",url,nullptr,nullptr,SW_SHOWNORMAL));
     if(result<=32)error(L"The GitHub page couldn't be opened. Check your default browser settings.");
     return;
@@ -1588,6 +1598,30 @@ public:
  // finished break, so repeated timer messages, repaints, window restores and recovery cannot play it twice.
  void breakCompleted(std::uint64_t cycle,bool alarm){if(!alarm||locked||sleeping||engine->isSuspended()||alarmedCycle==cycle)return;alarmedCycle=cycle;if(!audio->play(settings))error(L"The alarm couldn't play. Check your Windows audio output.");}
  void dismissBreak(){audio->stop();clearNotification();if(breakWindow){quietBreak=true;HWND old=breakWindow;breakWindow=nullptr;DestroyWindow(old);breakItems.clear();quietBreak=false;if(breakFont){DeleteObject(breakFont);breakFont=nullptr;}if(breakTitleFont){DeleteObject(breakTitleFont);breakTitleFont=nullptr;}if(breakCountFont){DeleteObject(breakCountFont);breakCountFont=nullptr;}}updateRenderTimer();}
+ void createBreakFonts(UINT displayDpi){
+  breakDpi=displayDpi?displayDpi:96;
+  const auto make=[&](double height,int weight,const wchar_t* family){
+   return CreateFontW(-int(std::lround(height*breakDpi/96)),0,0,0,weight,FALSE,FALSE,FALSE,
+    DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,family);
+  };
+  const auto normal=make(14*textScale,FW_NORMAL,L"Segoe UI Variable");
+  const auto title=make(25*textScale,FW_SEMIBOLD,L"Segoe UI Variable");
+  const auto countdown=make(56*std::sqrt(textScale),FW_BOLD,L"Consolas");
+  if(!normal||!title||!countdown){
+   for(const auto font:{normal,title,countdown})if(font)DeleteObject(font);
+   return;
+  }
+  const auto previous=std::array<HFONT,3>{breakFont,breakTitleFont,breakCountFont};
+  breakFont=normal;
+  breakTitleFont=title;
+  breakCountFont=countdown;
+  for(int id:{BREAK_TITLE,BREAK_INSTRUCTION,COUNTDOWN,BREAK_GUIDANCE,COMPLETE,SKIP,SNOOZE1,SNOOZE3,SNOOZE5}){
+   const HWND child=GetDlgItem(breakWindow,id);
+   const auto font=id==BREAK_TITLE?breakTitleFont:id==COUNTDOWN?breakCountFont:breakFont;
+   if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+  }
+  for(const auto font:previous)if(font)DeleteObject(font);
+ }
  void showBreak(){
   if(breakWindow||engine->snapshot().phase!=Phase::Break||locked||sleeping||engine->isSuspended())return;
   auto monitor=preferred(settings,GetForegroundWindow());RECT work=monitor.work;UINT monitorDpi=dpi;
@@ -1596,8 +1630,7 @@ public:
   breakWindow=CreateWindowExW(WS_EX_APPWINDOW,BREAK_CLASS,L"Taking an eye break — Eye Break Reminder",style|WS_VSCROLL,work.left,work.top,100,100,nullptr,nullptr,instance,nullptr);
   if(!breakWindow){error(L"The break reminder couldn't open. Please rest your eyes for 20 seconds.");return;}
   monitorDpi=GetDpiForWindow(breakWindow);breakScroller=ScrollModel();breakApplied=INT_MIN;breakItems.clear();
-  auto makeFont=[&](double height,int weight){return CreateFontW(-int(height*monitorDpi/96),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI Variable");};
-  breakFont=makeFont(14*textScale,FW_NORMAL);breakTitleFont=makeFont(25*textScale,FW_SEMIBOLD);breakCountFont=makeFont(56*std::sqrt(textScale),FW_SEMIBOLD);
+  createBreakFonts(monitorDpi);
   int w=int((settings.mode==1?440:580)*monitorDpi/96*textScale),h=int((settings.mode==1?500:480)*monitorDpi/96);
   if(settings.mode==2){work=monitor.bounds;w=work.right-work.left;h=work.bottom-work.top;}else {w=std::min(w,int(work.right-work.left));h=std::min(h,int(work.bottom-work.top));}
   SetWindowPos(breakWindow,nullptr,work.left+(work.right-work.left-w)/2,work.top+(work.bottom-work.top-h)/2,w,h,SWP_NOZORDER);
@@ -1748,7 +1781,7 @@ public:
  static LRESULT CALLBACK breakProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:a.paint(hwnd,true);return 0;case WM_ERASEBKGND:return 1;case WM_SIZE:a.layoutBreak();return 0;case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
   case WM_VSCROLL:if(a.barScroll(a.breakScroller,hwnd,LOWORD(w),MulDiv(40,int(GetDpiForWindow(hwnd)),96)))a.breakMoved();return 0;
   case WM_MOUSEWHEEL:a.wheelBreak(GET_WHEEL_DELTA_WPARAM(w));return 0;
-  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/GetDpiForWindow(hwnd));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
+  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/a.breakDpi);a.createBreakFonts(HIWORD(w));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
  static LRESULT CALLBACK mainProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;
   if(msg==a.activateMessage){a.showMain();return 0;}if(msg==a.quitMessage){a.exit();return 0;}if(msg==a.explorerMessage){a.addTray();a.updateTray();return 0;}
   switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
@@ -1757,7 +1790,7 @@ public:
     case WM_EXITSIZEMOVE:if(InterlockedExchange(&a.interactiveResize,0)!=0){SetEvent(a.dueEvent);a.refreshTimerDisplay();}a.updateRenderTimer();return 0;
    case WM_GETMINMAXINFO:{auto size=reinterpret_cast<MINMAXINFO*>(l);RECT frame{0,0,a.px(620),a.minimumTimerClientHeight()};AdjustWindowRectExForDpi(&frame,DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE)),GetMenu(hwnd)!=nullptr,DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)),a.dpi);size->ptMinTrackSize={frame.right-frame.left,frame.bottom-frame.top};return 0;}
    case WM_DPICHANGED:{a.settingsScroller.rescale(double(HIWORD(w))/a.dpi);a.dpi=HIWORD(w);auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.createFonts();a.layout();return 0;}
-   case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){a.createFonts();a.applyTheme();a.layout();a.layoutBreak();a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();}return 0;
+   case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){a.createFonts();if(a.breakWindow)a.createBreakFonts(a.breakDpi);a.applyTheme();a.layout();a.layoutBreak();a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();}return 0;
    case WM_TIMECHANGE:_tzset();a.timeChanged();return 0;
    case WM_DISPLAYCHANGE:if(a.page==2)a.buildSettings();return 0;
    case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
@@ -1799,6 +1832,8 @@ public:
    UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
   HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
+   if(message.message==WM_SYSKEYDOWN&&message.wParam=='T'&&GetKeyState(VK_MENU)<0&&
+      GetAncestor(message.hwnd,GA_ROOT)==main){switchPage(0);SetFocus(nav[0]);continue;}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN){HWND focus=GetFocus();wchar_t clsName[32]{};GetClassNameW(focus,clsName,32);if(wcscmp(clsName,L"Button")==0){SendMessageW(focus,BM_CLICK,0,0);continue;}
     // Enter in a schedule time field stores (or rejects) the typed time without leaving the field.
     int focusId=GetDlgCtrlID(focus);if(_wcsicmp(clsName,L"Edit")==0&&focusId>=PERIOD_BASE&&focusId<PERIOD_END){command(focusId,EN_KILLFOCUS);SendMessageW(focus,EM_SETSEL,0,-1);continue;}}

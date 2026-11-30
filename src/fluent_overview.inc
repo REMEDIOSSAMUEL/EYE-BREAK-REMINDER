@@ -53,7 +53,7 @@ void createOverview() {
    {OVERVIEW_REMINDERS,L"Intelligent reminders"},{OVERVIEW_REMINDER_STATUS,L""}}})
   control(L"STATIC",label.second,SS_LEFT|SS_NOPREFIX,label.first,0);
  control(L"BUTTON",L"View history",BS_PUSHBUTTON,OVERVIEW_HISTORY,0);
- control(L"BUTTON",L"Reminder settings",BS_PUSHBUTTON,OVERVIEW_SETTINGS,0);
+ control(L"BUTTON",L"Open settings",BS_PUSHBUTTON,OVERVIEW_SETTINGS,0);
 }
 void refreshOverviewToday() {
  if(!find(OVERVIEW_TOTAL))return;
@@ -87,8 +87,9 @@ void layoutOverview(geometry::Column col,int height,int buttonHeight,Move move) 
  const bool wide=col.width>=px(495);
  const int rightWidth=wide?std::max(px(210),col.width*36/100):(col.width-gap)/2;
  const int timerWidth=wide?col.width-gap-rightWidth:col.width;
- const int todayHeight=inset*2+line*3+buttonHeight+px(8);
  const int detailWidth=rightWidth-2*inset;
+ const int rateHeight=std::max(line,measureHeight(find(OVERVIEW_RATE),L"100% completion rate",detailWidth)+px(4));
+ const int todayHeight=inset*2+line*2+rateHeight+buttonHeight+px(8);
  SendMessageW(find(OVERVIEW_REMINDERS),WM_SETFONT,reinterpret_cast<WPARAM>(headingFont),FALSE);
  const int reminderHeading=std::max(line,measureHeight(find(OVERVIEW_REMINDERS),L"Intelligent reminders",detailWidth)+px(4));
  int detailHeight=0;
@@ -118,7 +119,7 @@ void layoutOverview(geometry::Column col,int height,int buttonHeight,Move move) 
  SendMessageW(find(OVERVIEW_TITLE),WM_SETFONT,reinterpret_cast<WPARAM>(titleFont),FALSE);
  staticRow(OVERVIEW_TODAY,detailX+inset,detailY+inset,rightWidth-2*inset,line);
  staticRow(OVERVIEW_TOTAL,detailX+inset,detailY+inset+line,rightWidth-2*inset,line);
- staticRow(OVERVIEW_RATE,detailX+inset,detailY+inset+2*line,rightWidth-2*inset,line);
+ staticRow(OVERVIEW_RATE,detailX+inset,detailY+inset+2*line,rightWidth-2*inset,rateHeight);
  move(find(OVERVIEW_HISTORY),detailX+inset,detailY+todayHeight-inset-buttonHeight,rightWidth-2*inset,buttonHeight);
  staticRow(OVERVIEW_REMINDERS,reminderX+inset,reminderY+inset,rightWidth-2*inset,reminderHeading);
  staticRow(OVERVIEW_REMINDER_STATUS,reminderX+inset,reminderY+inset+reminderHeading,rightWidth-2*inset,detailHeight);
@@ -143,7 +144,7 @@ void layoutOverview(geometry::Column col,int height,int buttonHeight,Move move) 
  if(size!=countSize){
   HFONT previous=countFont;
   countSize=size;
-  countFont=CreateFontW(-size,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas");
+  countFont=CreateFontW(-size,0,0,0,FW_BOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas");
   SendMessageW(find(COUNTDOWN),WM_SETFONT,reinterpret_cast<WPARAM>(countFont),TRUE);
   if(previous)DeleteObject(previous);
  }
