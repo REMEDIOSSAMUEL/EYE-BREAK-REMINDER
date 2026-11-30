@@ -369,6 +369,17 @@ public static class EbrReminderFixture
 
     public static void PressKey(ushort key) { Inject(Key(key, false), Key(key, true)); }
 
+    public static void ReplaceSelectedText(string text)
+    {
+        var inputs = new List<Input> { Key(0x11, false), Key(0x41, false), Key(0x41, true), Key(0x11, true) };
+        foreach (char character in text)
+        {
+            inputs.Add(new Input { Type = 1, Data = new InputData { Keyboard = new Keyboard { ScanCode = character, Flags = 4 } } });
+            inputs.Add(new Input { Type = 1, Data = new InputData { Keyboard = new Keyboard { ScanCode = character, Flags = 6 } } });
+        }
+        Inject(inputs.ToArray());
+    }
+
     private static Input Key(ushort key, bool released)
     {
         return new Input { Type = 1, Data = new InputData { Keyboard = new Keyboard { Key = key, Flags = released ? 2U : 0U } } };

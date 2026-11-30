@@ -449,15 +449,6 @@ inline bool decodeHistory(const std::string&text,std::vector<Record>&out,std::in
     if(list.size()>10000)list.erase(list.begin(),list.end()-10000);
     out=std::move(list);return true;
 }
-struct Stats {int todayCompleted=0,todaySkipped=0,weekCompleted=0,totalCompleted=0,streak=0;double completion=0;};
-// Calendar day and week boundaries are supplied by the OS adapter, never inferred from UTC days.
-inline Stats statistics(const std::vector<Record>&records,int today,int monday,const std::function<int(std::int64_t)>&day) {
-    Stats s;std::map<int,bool> completedDays;
-    for(auto&r:records){int d=day(r.at);if(r.completed){++s.totalCompleted;completedDays[d]=true;if(d>=monday&&d<=today)++s.weekCompleted;}
-        if(d==today){if(r.completed)++s.todayCompleted;else ++s.todaySkipped;}}
-    int count=s.todayCompleted+s.todaySkipped;s.completion=count?100.0*s.todayCompleted/count:0;
-    int cursor=completedDays.count(today)?today:today-1;while(completedDays.count(cursor--))++s.streak;return s;
-}
 // Pure layout arithmetic shared by the Windows UI and the tests. All inputs are device pixels except where noted "logical".
 namespace geometry {
 // Logical (96 DPI) length to device pixels at the given DPI.

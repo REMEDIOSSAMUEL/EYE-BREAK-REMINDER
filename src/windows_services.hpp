@@ -44,12 +44,16 @@ inline double monotonic(){LARGE_INTEGER t,f;QueryPerformanceCounter(&t);QueryPer
 inline double preciseUtc(){FILETIME f{};GetSystemTimePreciseAsFileTime(&f);ULARGE_INTEGER u{};u.LowPart=f.dwLowDateTime;u.HighPart=f.dwHighDateTime;return double(u.QuadPart)/1e7-11644473600.0;}
 // The Windows local calendar for one instant, read from the current time zone (including its daylight-saving rules for that
 // year) on every call, so a time-zone change applies at once. Falls back to the C runtime if the zone cannot be read.
-inline LocalTime localTime(std::int64_t stamp){
+inline LocalTime localTimeInZone(std::int64_t stamp,const DYNAMIC_TIME_ZONE_INFORMATION* zone){
  stamp=std::max<std::int64_t>(0,stamp);ULARGE_INTEGER ticks{};ticks.QuadPart=std::uint64_t(stamp+11644473600LL)*10000000ULL;FILETIME file{ticks.LowPart,ticks.HighPart};
- SYSTEMTIME universal{},local{};DYNAMIC_TIME_ZONE_INFORMATION zone{};
- if(FileTimeToSystemTime(&file,&universal)&&GetDynamicTimeZoneInformation(&zone)!=TIME_ZONE_ID_INVALID&&SystemTimeToTzSpecificLocalTimeEx(&zone,&universal,&local))
+ SYSTEMTIME universal{},local{};
+ if(zone&&FileTimeToSystemTime(&file,&universal)&&SystemTimeToTzSpecificLocalTimeEx(zone,&universal,&local))
   return{daysFromCivil(local.wYear,local.wMonth,local.wDay),local.wHour*60+local.wMinute,local.wSecond};
  std::time_t t=std::time_t(stamp);std::tm tm{};localtime_s(&tm,&t);return{daysFromCivil(tm.tm_year+1900,tm.tm_mon+1,tm.tm_mday),tm.tm_hour*60+tm.tm_min,tm.tm_sec};
+}
+inline LocalTime localTime(std::int64_t stamp){
+ DYNAMIC_TIME_ZONE_INFORMATION zone{};
+ return localTimeInZone(stamp,GetDynamicTimeZoneInformation(&zone)!=TIME_ZONE_ID_INVALID?&zone:nullptr);
 }
 inline bool read(const std::wstring&path,std::string&out,DWORD limit=2*1024*1024){
  HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(f==INVALID_HANDLE_VALUE)return false;
@@ -77,8 +81,6 @@ inline Monitor preferred(const Settings&s,HWND active){auto list=monitors();if(l
  if(s.monitor==1)return fallback;
  for(auto&m:list)if((s.monitor==2&&utf8(m.device)==s.selectedMonitor)||(s.monitor==0&&m.handle==MonitorFromWindow(active,MONITOR_DEFAULTTONEAREST)))return m;
  return fallback;}
-inline int calendarDay(std::int64_t stamp){std::time_t t=std::time_t(stamp);std::tm tm{};localtime_s(&tm,&t);
- int y=tm.tm_year+1900,m=tm.tm_mon+1,d=tm.tm_mday;y-=m<=2;int era=(y>=0?y:y-399)/400;unsigned yo=unsigned(y-era*400),doy=(153*(m+(m>2?-3:9))+2)/5+d-1;return era*146097+int(yo*365+yo/4-yo/100+doy);}
 inline std::wstring formatDate(std::int64_t stamp){std::time_t t=std::time_t(stamp);std::tm tm{};localtime_s(&tm,&t);wchar_t text[100]{};std::wcsftime(text,100,L"%x %H:%M",&tm);return text;}
 inline std::wstring timeText(double remaining){int n=int(std::ceil(remaining));wchar_t text[32]{};swprintf(text,32,L"%02d:%02d",n/60,n%60);return text;}
 inline HRESULT CALLBACK taskDialogAppearance(HWND dialog,UINT notification,WPARAM,LPARAM,LONG_PTR appearance){

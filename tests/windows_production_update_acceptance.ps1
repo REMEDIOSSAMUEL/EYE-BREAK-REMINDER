@@ -9,7 +9,7 @@ param(
   [string]$ProductionSignature,
   [ValidateSet('installed','portable')][string]$PackageKind = 'installed',
   [string]$EvidenceDirectory = 'build/v1.4.0-updater-evidence',
-  [ValidateSet('All','CoordinatorBackupFailure','SignedPreserve','SignedClean')][string]$Scenario = 'All',
+  [ValidateSet('All','CoordinatorBackupFailure','SignedPreserve','SignedClean','SignedCleanDelete')][string]$Scenario = 'All',
   [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+\z')][string]$ExpectedBaselineVersion = '1.4.0',
   [ValidatePattern('\A[0-9]+\.[0-9]+\.[0-9]+\z')][string]$ExpectedSuccessorVersion = '1.4.1',
   [ValidatePattern('\A[0-9a-fA-F]{64}\z')][string]$ExpectedBaselineExecutableSHA256
@@ -17,14 +17,16 @@ param(
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update transaction runs only on a disposable GitHub Actions Windows runner.' }
 
-$signedUpdate = $Scenario -in @('SignedPreserve','SignedClean')
-$signedClean = $Scenario -eq 'SignedClean'
+$signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelete')
+$signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
+$signedDelete = $Scenario -eq 'SignedCleanDelete'
 $successorTag = "v$ExpectedSuccessorVersion"
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -cne '1.5.0')) { throw 'SignedClean expects the v1.5.0 installed route.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -cne '1.6.0') { throw 'The explicit deletion scenario targets v1.6.0.' }
 
 $candidateInstallerPath = [IO.Path]::GetFullPath($CandidateInstaller)
 $candidateExecutablePath = [IO.Path]::GetFullPath($CandidateExecutable)
@@ -132,12 +134,15 @@ public static class EBR_PROD_UI {
  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, StringBuilder text);
  [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint flag);
- public static string Countdown(IntPtr hwnd) {
-   var child=GetDlgItem(hwnd,40);
+ [DllImport("user32.dll", CharSet=CharSet.Unicode)] public static extern IntPtr FindWindowExW(IntPtr parent,IntPtr after,string cls,string title);
+ public static IntPtr FindChild(IntPtr parent,string cls){return FindWindowExW(parent,IntPtr.Zero,cls,null);}
+ public static string ControlText(IntPtr hwnd,int id) {
+   var child=GetDlgItem(hwnd,id);
    var text=new StringBuilder(64);
    if(child!=IntPtr.Zero)SendMessageW(child,0x000D,(IntPtr)text.Capacity,text);
    return text.ToString();
  }
+ public static string Countdown(IntPtr hwnd){return ControlText(hwnd,40);}
  public static bool ExitWindow(IntPtr hwnd){uint message=RegisterWindowMessageW("EyeBreakReminder.Exit.Native.1");return PostMessageW(hwnd,message,IntPtr.Zero,IntPtr.Zero);}
 }
 '@
@@ -389,7 +394,7 @@ try {
     Set-Content -LiteralPath $settingsPath -Encoding ascii -Value $profileSettings
     $settingsBefore = Read-SettingsMap $settingsPath
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
-    [IO.File]::WriteAllText($historyPath, "$($now-120) 1 20" + [char]10)
+    [IO.File]::WriteAllText($historyPath, "$now 1 20" + [char]10)
     $historyHash = (Get-FileHash $historyPath).Hash
     $appProcess = Start-Process -FilePath $installedExe -PassThru
     Invoke-Button (Find-Dialog 'Eye Break Reminder' $appProcess.Id 30) 'Settings'
@@ -420,7 +425,11 @@ try {
       $confirmation = Find-Dialog 'Clean Installation' $appProcess.Id 15
       Assert (($confirmation.Names -join ' ').Contains('history and statistics will be preserved')) 'Clean Install confirmation explains default history retention'
       $historyToggle = Find-CheckboxToggle $confirmation 'Also delete existing history and statistics'
-      Assert ($historyToggle.Current.ToggleState -eq $toggleOff) 'History deletion is unchecked and remains unchecked'
+      Assert ($historyToggle.Current.ToggleState -eq $toggleOff) 'History deletion is initially unchecked'
+      if ($signedDelete) {
+        $historyToggle.Toggle()
+        Assert ($historyToggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) 'The user explicitly selected history deletion'
+      }
       Save-Screenshot $confirmation 'signed-clean-install-confirmation.png'
       Invoke-Button $confirmation 'Confirm Clean Install'
     }
@@ -462,7 +471,11 @@ try {
       $changed = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAfter[$_] })
       Assert ($changed.Count -eq 0) 'Preserve Settings kept every seeded setting value' $changed
     }
-    Assert ((Get-FileHash $historyPath).Hash -ceq $historyHash) 'History remained byte-for-byte identical'
+    if ($signedDelete) {
+      Assert (-not (Test-Path -LiteralPath $historyPath)) 'Clean Install with explicit deletion removed history'
+    } else {
+      Assert ((Get-FileHash $historyPath).Hash -ceq $historyHash) 'History remained byte-for-byte identical'
+    }
     $updated = Get-Process -Id $running[0].ProcessId
     $mainAfter = Find-Dialog 'Eye Break Reminder' $updated.Id 25
     $initial = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
@@ -483,6 +496,21 @@ try {
     Assert (@($samples | Where-Object { $_.USER -le 0 -or $_.GDI -le 0 -or $_.Handles -le 0 -or $_.PrivateBytes -le 0 }).Count -eq 0) 'Focused resource smoke collected live USER, GDI, handle and private memory samples' $samples
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
+
+    if ($ExpectedSuccessorVersion -ceq '1.6.0') {
+      Invoke-Button $mainAfter 'History'
+      $dashboard = Find-Dialog 'Statistics and insights' $updated.Id 15
+      Assert ($dashboard.Names -contains 'Completed breaks' -and $dashboard.Names -contains 'Completion rate') 'Signed successor exposes the Statistics dashboard'
+      $expected = if ($signedDelete) { '0' } else { '1' }
+      $expectedRate = if ($signedDelete) { 'N/A' } else { '100%' }
+      $panel = [EBR_PROD_UI]::FindChild($dashboard.Handle, 'EyeBreakReminder.Statistics')
+      Assert ([EBR_PROD_UI]::ControlText($panel,1010) -ceq $expected -and [EBR_PROD_UI]::ControlText($panel,1014) -ceq $expectedRate) 'Dashboard totals reflect the retained or deleted predecessor history'
+      Invoke-Button $dashboard 'Calendar history'
+      $calendar = Find-Dialog 'Calendar History' $updated.Id 15
+      Assert ($calendar.WindowTitle.StartsWith('Calendar History')) 'Signed successor opens native Calendar history'
+      Save-Screenshot $calendar 'signed-successor-calendar.png'
+      [void][EBR_PROD_UI]::PostMessageW($calendar.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+    }
 
     if ($ExpectedSuccessorVersion -ceq '1.5.0') {
       Invoke-Button $mainAfter 'Settings'
