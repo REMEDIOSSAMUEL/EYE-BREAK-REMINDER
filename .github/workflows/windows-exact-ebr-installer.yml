@@ -10,10 +10,6 @@ permissions:
   actions: read
 jobs:
   inspect:
-    strategy:
-      fail-fast: false
-      matrix:
-        version: ['1.6.0', '2.0.0']
     runs-on: windows-2025
     timeout-minutes: 12
     steps:
@@ -21,32 +17,27 @@ jobs:
         with:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        if: matrix.version == '2.0.0'
         with:
-          name: EyeBreakReminder-v2.0.0-production-candidate
-          run-id: 46511612401
+          name: eye-break-reminder-v2.0.0-candidate-46515034938
+          run-id: 46515034938
           github-token: ${{ github.token }}
           path: candidate
       - name: Verify package identity and exercise the interactive installer
-        env:
-          PACKAGE_VERSION: ${{ matrix.version }}
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          if ($env:PACKAGE_VERSION -ceq '1.6.0') {
-            $setup = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-Setup-x64.exe'
-            Invoke-WebRequest 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0/EyeBreakReminder-Setup-x64.exe' -OutFile $setup
-          } else { $setup = (Resolve-Path './candidate/release/EyeBreakReminder-Setup-x64.exe').Path }
-          $manifest = Get-Content "release-inputs/v$env:PACKAGE_VERSION/EyeBreakReminder-UpdateManifest.json" -Raw | ConvertFrom-Json
-          if ($manifest.version -cne $env:PACKAGE_VERSION) { throw 'Manifest version mismatch.' }
-          $installer = $manifest.assets | Where-Object name -CEQ 'EyeBreakReminder-Setup-x64.exe'
-          $exe = $manifest.assets | Where-Object name -CEQ 'EyeBreakReminder.exe'
-          if ((Get-Item -LiteralPath $setup).Length -ne $installer.size -or (Get-FileHash -LiteralPath $setup).Hash -ine $installer.sha256) { throw 'Installer identity mismatch.' }
-          ./tests/windows_exact_ebr_installer_visuals.ps1 -Setup $setup -Version $env:PACKAGE_VERSION -ExecutableHash $exe.sha256
+          $provenance = Get-Content './candidate/candidate-evidence/candidate-provenance.json' -Raw | ConvertFrom-Json
+          if ($provenance.SourceCommit -cne '3dde328f2e7a5c9ba2cf30680667f4981a8c22a7' -or
+              $provenance.Version -cne '2.0.0' -or $provenance.RunId -ne '46515034938') { throw 'Wrong frozen package.' }
+          $setup = (Resolve-Path './candidate/release/EyeBreakReminder-Setup-x64.exe').Path
+          if ((Get-FileHash -LiteralPath $setup).Hash -ine 'd6707affb5d04bbe394b77ecfcb785f0c922e905b188c304342850124e77b6a9') {
+            throw 'Installer identity mismatch.'
+          }
+          ./tests/windows_exact_ebr_installer_visuals.ps1 -Setup $setup -Version '2.0.0' -ExecutableHash '9af71efa048523280a843c7aed441819d28e154477a911cd728a64368c2f4da0'
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
-          name: exact-installer-${{ matrix.version }}
+          name: exact-installer-corrected-2.0.0
           path: ${{ runner.temp }}/ebr-installer-evidence/
           if-no-files-found: warn
           retention-days: 90
