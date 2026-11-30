@@ -260,6 +260,10 @@
      Gdiplus::Pen border(outline(today?colors.breakAccent:colors.workAccent),float(calendarPx(1)));
      graphics.DrawPath(&border,&shape);
     }
+    if(focused){
+     Gdiplus::Pen focus(outline(colors.foreground),float(calendarPx(2)));
+     graphics.DrawPath(&focus,&shape);
+    }
    }
   }
   const HFONT body=calendar.font?calendar.font:reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
@@ -270,7 +274,6 @@
   if(outside)number=L"("+number+L")";
   if(today)number+=L"*";
   RECT top=box;top.bottom=(box.top+box.bottom)/2;
-  if(!today&&day<=calendar.today&&!calendar.completed[index]&&!calendar.skipped[index])top.bottom=box.bottom;
   DrawTextW(draw.hDC,number.c_str(),-1,&top,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX);
   std::wstring counts;
   if(!outside&&day>calendar.today)counts=L"\x2013";
@@ -282,8 +285,8 @@
    SetTextColor(draw.hDC,countInk);
    DrawTextW(draw.hDC,counts.c_str(),-1,&lower,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
   }
-  if(focused){
-   RECT focus=box;InflateRect(&focus,-calendarPx(4),-calendarPx(4));
+  if(focused&&colors.systemContrast){
+   RECT focus=box;InflateRect(&focus,-calendarPx(2),-calendarPx(2));
    DrawFocusRect(draw.hDC,&focus);
   }
   RestoreDC(draw.hDC,saved);

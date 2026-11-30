@@ -309,6 +309,10 @@
    measureWidth(dashboardControl(StatisticsPeriod),L"Custom range",normalFont)+px(38)));
   const int periodLabelW=measureWidth(dashboardControl(StatisticsPeriodLabel),L"Period",normalFont)+px(12);
   const int periodLabelH=height(StatisticsPeriodLabel,periodLabelW);
+  const int rangeX=cardX+periodLabelW+periodWidth+px(20);
+  const int rangeW=cardX+cardInner-rangeX;
+  const bool inlineRange=dashboardPeriod!=insights::Period::Custom&&rangeW>=
+   measureWidth(dashboardControl(StatisticsRange),windowText(dashboardControl(StatisticsRange)),normalFont)+px(4);
   if(periodWidth+periodLabelW>cardInner){
    line(StatisticsPeriodLabel,cardX,cardInner,px(3));
    place(StatisticsPeriod,cardX,y,periodWidth,field);
@@ -316,7 +320,11 @@
    place(StatisticsPeriodLabel,cardX,y+(field-periodLabelH)/2,periodLabelW,periodLabelH);
    place(StatisticsPeriod,cardX+periodLabelW,y,periodWidth,field);
   }
-  y+=field+gap;
+  if(inlineRange){
+   const int rangeHeight=height(StatisticsRange,rangeW);
+   place(StatisticsRange,rangeX,y+(field-rangeHeight)/2,rangeW,rangeHeight);
+  }
+  y+=field+(inlineRange?cardPad:gap);
   if(dashboardPeriod==insights::Period::Custom){
    const int editWidth=(cardInner-gap)/2;
    if(editWidth<measureWidth(dashboardControl(StatisticsFrom),L"2026-11-30",normalFont)+px(18)){
@@ -337,10 +345,10 @@
    place(StatisticsApply,cardX,y,std::min(cardInner,applyWidth),field);
    y+=field+gap;
   }
-  line(StatisticsRange,cardX,cardInner,cardPad);
+  if(!inlineRange)line(StatisticsRange,cardX,cardInner,cardPad);
   dashboardFilters={pad,pad,pad+inner,y};
   y+=rowGap;
-  const int columns=inner>=px(660*textScale)?4:inner>=px(365*textScale)?2:1;
+  const int columns=inner>=px(600*textScale)?4:inner>=px(365*textScale)?2:1;
   const int cardWidth=(inner-(columns-1)*gap)/columns;
   const int valueWidth=cardWidth-2*cardPad;
   for(int row=0;row<4/columns;++row){
@@ -513,22 +521,23 @@
     const float left=float(first)+(float(slot)-width)/2.f;
     const auto& totals=buckets[std::size_t(i)].counts;
     auto pixels=[&](std::uint64_t amount){return float((plotHeight-1)*double(amount)/double(maximum));};
-    const float middle=float(baseline)-pixels(totals.completed);
-    const float top=float(baseline)-pixels(totals.completed+totals.skipped);
-    auto bar=[&](Gdiplus::Brush& brush,float y,float height,bool rounded){
+    const float completedHeight=totals.completed?std::max(1.f,pixels(totals.completed)):0.f;
+    const float skippedHeight=totals.skipped?std::max(1.f,pixels(totals.skipped)):0.f;
+    const float middle=float(baseline)-completedHeight;
+    auto bar=[&](Gdiplus::Brush& brush,float y,float height,bool rounded,bool patterned){
      const float diameter=std::min({float(px(6)),width,height});
      if(rounded&&diameter>=2.0f&&!colors.contrast){
       Gdiplus::GraphicsPath shape;
       roundedRect(shape,left,y,width,height,diameter);
       graphics.FillPath(&brush,&shape);
-      if(totals.skipped)graphics.DrawPath(&skippedBorder,&shape);
+      if(patterned)graphics.DrawPath(&skippedBorder,&shape);
      }else{
       graphics.FillRectangle(&brush,left,y,width,height);
-      if(rounded&&totals.skipped)graphics.DrawRectangle(&skippedBorder,left,y,width,height);
+      if(patterned)graphics.DrawRectangle(&skippedBorder,left,y,width,height);
      }
     };
-    if(totals.completed)bar(completedBrush,middle,std::max(1.f,float(baseline)-middle),!totals.skipped);
-    if(totals.skipped)bar(skippedBrush,std::min(top,middle-1.f),std::max(1.f,middle-top),true);
+    if(totals.completed)bar(completedBrush,middle,completedHeight,!totals.skipped,false);
+    if(totals.skipped)bar(skippedBrush,middle-skippedHeight,skippedHeight,true,true);
     if(i==dashboardSelected)graphics.FillRectangle(&marker,left,float(baseline+px(2)),width,float(px(2)));
    }
   }

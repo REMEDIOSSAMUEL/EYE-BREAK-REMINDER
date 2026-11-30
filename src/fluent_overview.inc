@@ -35,7 +35,7 @@ void paintCard(HDC dc,RECT bounds) const {
 }
 int railWidth(int width) const {
  if(colors.systemContrast||width>=px(765*std::min(textScale,1.65)))
-  return px(176*std::min(textScale,1.65));
+  return px(214*std::min(textScale,1.65));
  return px(62);
 }
 geometry::Column pageColumn(int width) const {
@@ -83,15 +83,22 @@ void refreshOverviewReminders(const Snapshot& snapshot) {
 template<class Move>
 void layoutOverview(geometry::Column col,int height,int buttonHeight,Move move) {
  const int top=pageContentTop()+px(18),gap=px(14),inset=px(16);
- const int detailHeight=px(49*textScale),line=px(22*textScale);
- const bool wide=col.width>=px(574*std::min(textScale,1.35));
+ const int line=px(22*textScale);
+ const bool wide=col.width>=px(495);
  const int rightWidth=wide?std::max(px(210),col.width*36/100):(col.width-gap)/2;
  const int timerWidth=wide?col.width-gap-rightWidth:col.width;
  const int todayHeight=inset*2+line*3+buttonHeight+px(8);
- const int reminderHeading=px(38*textScale);
+ const int detailWidth=rightWidth-2*inset;
+ SendMessageW(find(OVERVIEW_REMINDERS),WM_SETFONT,reinterpret_cast<WPARAM>(headingFont),FALSE);
+ const int reminderHeading=std::max(line,measureHeight(find(OVERVIEW_REMINDERS),L"Intelligent reminders",detailWidth)+px(4));
+ int detailHeight=0;
+ for(const wchar_t* value:{L"Idle detection on · 15 min\nFull-screen application detected",
+  L"Idle pause active · 15 min\nReminder deferred · Full screen"}){
+  detailHeight=std::max(detailHeight,measureHeight(find(OVERVIEW_REMINDER_STATUS),value,detailWidth)+px(7));
+ }
  const int reminderHeight=inset*2+reminderHeading+detailHeight+buttonHeight+px(12);
  const int bottom=height-px(16);
- const int timerBottom=wide?bottom:bottom-gap-std::max(todayHeight,reminderHeight);
+ const int timerBottom=wide?std::min(bottom,top+px(520+95*(textScale-1))):bottom-gap-std::max(todayHeight,reminderHeight);
  const int timerRight=col.x+timerWidth;
  overview.timer={col.x,top,timerRight,std::max(top+px(220),timerBottom)};
  const int detailX=wide?timerRight+gap:col.x;
@@ -120,11 +127,13 @@ void layoutOverview(geometry::Column col,int height,int buttonHeight,Move move) 
  const int footerHeight=timerFooterTextHeight(footerWidth);
  overview.footer={col.x+inset,overview.timer.bottom-inset-footerHeight,timerRight-inset,overview.timer.bottom-inset};
  const int actionTop=overview.footer.top-px(10)-2*buttonHeight-px(6);
- const int statusHeight=px(26*textScale);
- move(find(TIMER_STATE),col.x+inset,top+px(9),footerWidth,statusHeight);
- move(find(COUNT_CAPTION),col.x+inset,top+px(9)+statusHeight,footerWidth,statusHeight);
- const int availableTop=top+px(9)+2*statusHeight;
- const int diameter=std::max(px(54),std::min({px(242),timerWidth-2*inset,actionTop-availableTop-px(9)}));
+ const int captionHeight=px(24*textScale);
+ const int statusHeight=std::max(captionHeight,measureHeight(find(TIMER_STATE),
+  L"Outside scheduled hours — next period Wednesday at 09:00",footerWidth)+px(5));
+ move(find(TIMER_STATE),col.x+inset,top+px(12),footerWidth,statusHeight);
+ move(find(COUNT_CAPTION),col.x+inset,top+px(12)+statusHeight,footerWidth,captionHeight);
+ const int availableTop=top+px(12)+statusHeight+captionHeight;
+ const int diameter=std::max(px(54),std::min({px(270),timerWidth-2*inset,actionTop-availableTop-px(9)}));
  const int ringX=col.x+(timerWidth-diameter)/2,ringY=availableTop+std::max(0,(actionTop-availableTop-diameter)/2);
  overview.ring={ringX,ringY,diameter,ringX+px(5),ringY+px(5),diameter-px(10)};
  const int countTop=ringY+diameter/3,countHeight=diameter/3;
@@ -134,7 +143,7 @@ void layoutOverview(geometry::Column col,int height,int buttonHeight,Move move) 
  if(size!=countSize){
   HFONT previous=countFont;
   countSize=size;
-  countFont=CreateFontW(-size,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Cascadia Mono");
+  countFont=CreateFontW(-size,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Consolas");
   SendMessageW(find(COUNTDOWN),WM_SETFONT,reinterpret_cast<WPARAM>(countFont),TRUE);
   if(previous)DeleteObject(previous);
  }

@@ -240,6 +240,7 @@ try {
   $null = Sample 'dashboard-idle' 0
   Select-Combo 1002 1
   Check ((Counts) -ceq '2|1|67%|23 sec') 'Week includes same-day outcomes'
+  Check ([EbrReminderFixture]::Focus((Control 1002))) 'Period controls receive focus after inspecting an interval'
   Capture 'dark-week'
   Select-Combo 1002 2
   Capture 'dark-month'
@@ -275,20 +276,27 @@ try {
   $null = [EbrReminderFixture]::Activate($script:main)
   Check ([EbrReminderFixture]::Focus((Control 1021))) 'Week chart inspector brings the plot into the viewport'
   $chart = Control 1019
+  $pane = [EbrReminderFixture]::GetParent($chart)
+  Wait-For {
+    $plotBounds = [EbrReminderFixture+Rect]::new()
+    $viewport = [EbrReminderFixture+Rect]::new()
+    if (-not [EbrReminderFixture]::GetWindowRect($chart,[ref]$plotBounds) -or
+        -not [EbrReminderFixture]::GetWindowRect($pane,[ref]$viewport)) { return $false }
+    $centerY = ($plotBounds.Top + $plotBounds.Bottom) / 2
+    $centerY -gt $viewport.Top -and $centerY -lt $viewport.Bottom
+  } 'Week chart is visible after moving focus'
   $chartRect = [EbrReminderFixture+Rect]::new()
-  $paneRect = [EbrReminderFixture+Rect]::new()
-  Check ([EbrReminderFixture]::GetWindowRect($chart,[ref]$chartRect) -and
-    [EbrReminderFixture]::GetWindowRect([EbrReminderFixture]::GetParent($chart),[ref]$paneRect)) 'Week chart and viewport bounds are available'
+  Check ([EbrReminderFixture]::GetWindowRect($chart,[ref]$chartRect)) 'Week chart bounds are available'
   $chartX = $chartRect.Right - [int](12 * [EbrStatisticsFixture]::GetDpiForWindow($chart) / 96)
   $chartY = $chartRect.Top + [int](($chartRect.Bottom - $chartRect.Top) / 2)
-  Check ($chartY -gt $paneRect.Top -and $chartY -lt $paneRect.Bottom -and
-    [EbrStatisticsFixture]::SetCursorPos($chartX,$chartY)) 'Pointer hits the final daily chart interval'
+  Check ([EbrStatisticsFixture]::SetCursorPos($chartX,$chartY)) 'Pointer moves to the final daily chart interval'
   [EbrReminderFixture]::ClickMouse()
   $cal = Calendar
   Check ((Calendar-Rows $cal) -eq 3) 'Clicking the daily chart opens the matching date and records'
   Click 5103 $cal
   Select-DateRange $older $older
   Check ((Counts) -ceq '1|0|100%|8 sec') 'Inclusive custom range includes its 23:59 outcome'
+  Check ([EbrReminderFixture]::Focus((Control 1002))) 'Custom date controls return to the top of the viewport'
   Capture 'dark-custom'
   Check ([EbrReminderFixture]::Focus((Control 1021))) 'Chart values are reachable by keyboard focus'
   Capture 'dark-custom-chart'

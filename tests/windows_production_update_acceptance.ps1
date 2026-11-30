@@ -505,7 +505,8 @@ try {
       $historyNavigation = if ($fluentSuccessor) { 'History and insights' } else { 'History' }
       if ($fluentSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
-      $dashboard = Find-Dialog 'Statistics and insights' $updated.Id 15
+      $dashboardMarker = if ($fluentSuccessor) { 'Completed breaks' } else { 'Statistics and insights' }
+      $dashboard = Find-Dialog $dashboardMarker $updated.Id 15
       Assert ($dashboard.Names -contains 'Completed breaks' -and $dashboard.Names -contains 'Completion rate') 'Signed successor exposes the Statistics dashboard'
       $expected = if ($signedDelete) { '0' } else { '1' }
       $expectedRate = if ($signedDelete) { 'N/A' } else { '100%' }

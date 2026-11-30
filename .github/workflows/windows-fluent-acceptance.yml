@@ -8,6 +8,7 @@ on:
       - src/**
       - Makefile
       - tests/windows_fluent_acceptance.ps1
+      - tests/windows_intelligent_reminders_acceptance.ps1
       - tests/windows_intelligent_reminders_fixture.cs
       - .github/workflows/windows-fluent-acceptance.yml
   workflow_dispatch:
@@ -67,5 +68,37 @@ jobs:
         with:
           name: fluent-windows-comparison
           path: ${{ runner.temp }}/fluent-evidence/
+          if-no-files-found: warn
+          retention-days: 21
+
+  intelligent-reminders:
+    name: Intelligent reminder and timer regression
+    needs: build
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: fluent-development-executable
+          path: successor
+      - name: Exercise idle, full-screen and reminder transitions
+        shell: pwsh
+        run: |
+          $exe = 'successor/EyeBreakReminder.exe'
+          $evidence = Join-Path $env:RUNNER_TEMP 'fluent-intelligent-evidence'
+          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedVersion 2.0.0 -ReminderCycles 5
+          $report = Get-Content -LiteralPath (Join-Path $evidence 'acceptance.json') -Raw | ConvertFrom-Json
+          $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          if ($report.Status -cne 'PASS' -or $report.SHA256 -cne $hash) {
+            throw 'The development executable did not pass native intelligent reminder acceptance.'
+          }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: fluent-intelligent-reminder-evidence
+          path: ${{ runner.temp }}/fluent-intelligent-evidence/
           if-no-files-found: warn
           retention-days: 21

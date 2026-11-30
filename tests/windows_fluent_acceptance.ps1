@@ -91,8 +91,9 @@ function Sample([string]$Stage) {
   $cpu = $app.TotalProcessorTime.TotalMilliseconds
   $clock = [Diagnostics.Stopwatch]::StartNew()
   Start-Sleep -Seconds 3
-  $clock.Stop()
   $app.Refresh()
+  $cpuEnd = $app.TotalProcessorTime.TotalMilliseconds
+  $clock.Stop()
   $processes = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)
   $pending = [Collections.Generic.Queue[uint32]]::new()
   $pending.Enqueue($app.Id)
@@ -103,7 +104,7 @@ function Sample([string]$Stage) {
     foreach ($child in $processes | Where-Object ParentProcessId -eq $idNow) { $pending.Enqueue($child.ProcessId) }
   }
   $samples.Add([pscustomobject]@{
-    Stage=$Stage; CpuPercentOfOneCore=100*($app.TotalProcessorTime.TotalMilliseconds-$cpu)/$clock.Elapsed.TotalMilliseconds
+    Stage=$Stage; CpuPercentOfOneCore=100*($cpuEnd-$cpu)/$clock.Elapsed.TotalMilliseconds
     PrivateBytes=$app.PrivateMemorySize64; WorkingSetBytes=$app.WorkingSet64
     TreePrivateBytes=($tree | Measure-Object PrivateMemorySize64 -Sum).Sum
     TreeWorkingSetBytes=($tree | Measure-Object WorkingSet64 -Sum).Sum
@@ -113,11 +114,11 @@ function Sample([string]$Stage) {
   })
 }
 
-function Open-App([int]$Theme,[string]$Name) {
+function Open-App([int]$Theme,[string]$Name,[int]$Width=970,[int]$Height=775,[int]$Accent=7952087) {
   $settings = @('workMinutes=20','breakSeconds=30',"theme=$Theme",'alarm=0','notifications=0',
     'autoStart=1','startup=0','tray=1','trayExplained=1','restore=0','history=1','autoCheckUpdates=0',
-    'autoDownloadUpdates=0','idleDetection=0','fullscreenDetection=0','width=970','height=775',
-    'customWorkAccent=1','workAccentColor=7952087','customBreakAccent=1','breakAccentColor=1547139')
+    'autoDownloadUpdates=0','idleDetection=0','fullscreenDetection=0',"width=$Width","height=$Height",
+    'customWorkAccent=1',"workAccentColor=$Accent",'customBreakAccent=1','breakAccentColor=1547139')
   [IO.File]::WriteAllLines((Join-Path $profile 'settings.ini'),$settings)
   $timer = [Diagnostics.Stopwatch]::StartNew()
   $script:app = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
@@ -129,6 +130,14 @@ function Open-App([int]$Theme,[string]$Name) {
     WindowDpi=[EbrReminderFixture]::GetDpiForWindow($script:main) })
 }
 
+function Scroll-SettingsBottom {
+  $pane = [EbrReminderFixture]::Children($script:main) | Where-Object {
+    [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Settings'
+  } | Select-Object -First 1
+  if (-not $pane) { throw 'Settings pane is missing.' }
+  $null = [EbrReminderFixture]::Send($pane,0x0115,[IntPtr]7,[IntPtr]::Zero)
+  Start-Sleep -Milliseconds 500
+}
 function Stop-App {
   if (-not $app -or $app.HasExited) { return }
   $null = [EbrReminderFixture]::PostMessageW($main,$exitId,[IntPtr]::Zero,[IntPtr]::Zero)
@@ -158,10 +167,16 @@ try {
     for ($id=130;$id -le 134;$id++) {
       Click $id
       Capture "$mode-settings-$id"
+      if ($id -in 131,133,134) {
+        Scroll-SettingsBottom
+        Capture "$mode-settings-$id-bottom"
+      }
     }
     if ($theme -eq 2) { Sample 'settings-open' }
     if ($PublishedBaseline) { Click 135 } else { Click 13 }
     Capture "$mode-about"
+    Scroll-SettingsBottom
+    Capture "$mode-about-bottom"
     Click 11
     Capture "$mode-history"
     if ($theme -eq 2) { Sample 'history-open' }
@@ -185,6 +200,40 @@ try {
       Sample 'tray-after-10-cycles'
     }
     Stop-App
+  }
+  if (-not $PublishedBaseline) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
+    $oldScale = $key.GetValue('TextScaleFactor')
+    $oldKind = if ($null -ne $oldScale) { $key.GetValueKind('TextScaleFactor') }
+    try {
+      foreach ($scale in 125,150) {
+        $key.SetValue('TextScaleFactor',$scale,[Microsoft.Win32.RegistryValueKind]::DWord)
+        $theme = if ($scale -eq 125) { 1 } else { 2 }
+        Open-App $theme "text-scale-$scale" 660 670
+        Capture "overview-text-scale-$scale"
+        if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview.' }
+        [EbrReminderFixture]::PressKey(0x28)
+        Wait-For { [EbrReminderFixture]::IsWindowVisible((Control 11)) -and
+          [EbrReminderFixture]::Focused($script:main) -eq (Control 11) } 'sidebar Down navigates to History'
+        Click 12
+        Click 133
+        Capture "reminders-text-scale-$scale"
+        Stop-App
+      }
+    } finally {
+      if ($null -eq $oldScale) { $key.DeleteValue('TextScaleFactor',$false) }
+      else { $key.SetValue('TextScaleFactor',$oldScale,$oldKind) }
+      $key.Dispose()
+    }
+    foreach ($accent in '3B82F6','8B5CF6','22C55E','EF4444','F97316','FFFFFF','000000') {
+      $theme = if ($accent -eq 'FFFFFF') { 1 } else { 2 }
+      Open-App $theme "accent-$accent" 900 735 ([Convert]::ToInt32($accent,16))
+      Capture "overview-accent-$accent"
+      Click 12
+      Click 134
+      if ([EbrReminderFixture]::Text((Control 125)) -cne "#$accent") { throw "Accent $accent was not restored." }
+      Stop-App
+    }
   }
 } finally {
   if ($app) {
