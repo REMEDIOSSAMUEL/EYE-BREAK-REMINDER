@@ -1,0 +1,52 @@
+name: Verify exact Eye Break Reminder installer appearance
+on:
+  push:
+    branches: [verification/v2.0.0-exact-installer]
+    paths:
+      - .github/workflows/windows-exact-ebr-installer.yml
+      - tests/windows_exact_ebr_installer_visuals.ps1
+permissions:
+  contents: read
+  actions: read
+jobs:
+  inspect:
+    strategy:
+      fail-fast: false
+      matrix:
+        version: ['1.6.0', '2.0.0']
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        if: matrix.version == '2.0.0'
+        with:
+          name: EyeBreakReminder-v2.0.0-production-candidate
+          run-id: 46511612401
+          github-token: ${{ github.token }}
+          path: candidate
+      - name: Verify package identity and exercise the interactive installer
+        env:
+          PACKAGE_VERSION: ${{ matrix.version }}
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PACKAGE_VERSION -ceq '1.6.0') {
+            $setup = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-Setup-x64.exe'
+            Invoke-WebRequest 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0/EyeBreakReminder-Setup-x64.exe' -OutFile $setup
+          } else { $setup = (Resolve-Path './candidate/release/EyeBreakReminder-Setup-x64.exe').Path }
+          $manifest = Get-Content "release-inputs/v$env:PACKAGE_VERSION/EyeBreakReminder-UpdateManifest.json" -Raw | ConvertFrom-Json
+          if ($manifest.version -cne $env:PACKAGE_VERSION) { throw 'Manifest version mismatch.' }
+          $installer = $manifest.assets | Where-Object name -CEQ 'EyeBreakReminder-Setup-x64.exe'
+          $exe = $manifest.assets | Where-Object name -CEQ 'EyeBreakReminder.exe'
+          if ((Get-Item -LiteralPath $setup).Length -ne $installer.size -or (Get-FileHash -LiteralPath $setup).Hash -ine $installer.sha256) { throw 'Installer identity mismatch.' }
+          ./tests/windows_exact_ebr_installer_visuals.ps1 -Setup $setup -Version $env:PACKAGE_VERSION -ExecutableHash $exe.sha256
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: exact-installer-${{ matrix.version }}
+          path: ${{ runner.temp }}/ebr-installer-evidence/
+          if-no-files-found: warn
+          retention-days: 90
