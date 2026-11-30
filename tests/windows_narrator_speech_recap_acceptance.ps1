@@ -9,10 +9,10 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
-$expectedSha256 = '07f6c1eaee5818df9f5c024310883ca94b8274a4f451186a8123974fb5e5f720'
-$candidateArtifactId = '14695418078'
-$candidateRunId = '44875679345'
-$candidateSourceCommit = '491bd2ed29f84f4d434b884fc723144db2d6f294'
+$expectedSha256 = '9af71efa048523280a843c7aed441819d28e154477a911cd728a64368c2f4da0'
+$candidateArtifactId = '15424766492'
+$candidateRunId = '46515034938'
+$candidateSourceCommit = '3dde328f2e7a5c9ba2cf30680667f4981a8c22a7'
 
 # The default path remains the fresh GitHub-hosted Windows 11 ARM64 runner.
 # Server 2025 has separate, explicitly selected RDP and active-Console modes.
@@ -772,9 +772,9 @@ public struct EBR_NARRATOR_SYSTEM_INFO {
     $peMachine = $reader.ReadUInt16()
   } finally { $reader.Dispose() }
   if ($peMachine -ne 0x8664) { throw "BLOCKED: expected an x64 PE candidate, found machine 0x$('{0:X4}' -f $peMachine)." }
-  if ($candidateInfo.VersionInfo.ProductVersion -notmatch '^1\.4\.0(\.0)?$') { throw "BLOCKED: candidate file version is '$($candidateInfo.VersionInfo.ProductVersion)', not 1.4.0." }
+  if ($candidateInfo.VersionInfo.ProductVersion -notmatch '^2\.0\.0(\.0)?$') { throw "BLOCKED: candidate file version is '$($candidateInfo.VersionInfo.ProductVersion)', not 2.0.0." }
   $candidateIdentity = [pscustomobject]@{ ArtifactId=$candidateArtifactId; FinalizerRunId=$candidateRunId; SourceCommit=$candidateSourceCommit; SHA256=$actualSha256; Bytes=$candidateInfo.Length; ProductVersion=$candidateInfo.VersionInfo.ProductVersion; PEMachine=('0x{0:X4}' -f $peMachine); Execution=$candidateIdentityExecution }
-  Add-Assertion 'Standalone executable matches production artifact 14695418078 exact x64 payload' $true $candidateIdentity
+  Add-Assertion 'Standalone executable matches production artifact 15424766492 exact x64 payload' $true $candidateIdentity
 
   $currentAppProcesses = @(Get-Process -Name EyeBreakReminder -ErrorAction SilentlyContinue | Where-Object { $_.SessionId -eq $sessionId })
   if ($currentAppProcesses.Count -gt 0) { throw 'BLOCKED: an Eye Break Reminder process already exists in this runner session; refusing to interfere with it.' }
@@ -858,22 +858,22 @@ public struct EBR_NARRATOR_SYSTEM_INFO {
   # provider can report IsKeyboardFocusable=false for an unfocused radio peer,
   # so target-thread focus + WS_TABSTOP + selected state prove delivered key
   # navigation while UIA's property is retained as a separate observation.
-  $timerNav = Get-ControlElement $mainWindow 10 'Timer navigation radio item' 'ControlType.RadioButton'
+  $timerNav = Get-ControlElement $mainWindow 10 'Overview navigation radio item' 'ControlType.RadioButton'
   $historyNav = Get-ControlElement $mainWindow 11 'History navigation radio item' 'ControlType.RadioButton'
   $settingsButton = Get-ControlElement $mainWindow 12 'Settings navigation radio item' 'ControlType.RadioButton'
-  if ($timerNav.Name -notmatch '(?i)timer' -or $historyNav.Name -notmatch '(?i)history') { throw 'PRODUCT DEFECT: navigation radio items do not expose their expected Timer and History names.' }
+  if ($timerNav.Name -notmatch '(?i)overview' -or $historyNav.Name -notmatch '(?i)history') { throw 'PRODUCT DEFECT: navigation radio items do not expose their expected Overview and History names.' }
   if ($settingsButton.Name -notmatch '(?i)settings') { throw "PRODUCT DEFECT: candidate Settings navigation control has accessible name '$($settingsButton.Name)', which does not identify the Settings action." }
   $timerNav.Element.SetFocus()
   Start-Sleep -Milliseconds 250
-  $timerFocused = Get-ExactNativeCandidateFocus 10 'initial Timer navigation focus'
-  $navRight1 = Send-KeyboardKey 0x27 'Right-arrow navigation from Timer to History'
+  $timerFocused = Get-ExactNativeCandidateFocus 10 'initial Overview navigation focus'
+  $navRight1 = Send-KeyboardKey 0x27 'Right-arrow navigation from Overview to History'
   Start-Sleep -Milliseconds 250
-  $historyFocused = Get-ExactNativeCandidateFocus 11 'Right-arrow navigation from Timer to History'
+  $historyFocused = Get-ExactNativeCandidateFocus 11 'Right-arrow navigation from Overview to History'
   $navRight2 = Send-KeyboardKey 0x27 'Right-arrow navigation from History to Settings'
   Start-Sleep -Milliseconds 250
   $settingsFocused = Get-ExactNativeCandidateFocus 12 'Right-arrow navigation from History to Settings'
   $navScreenshot = Capture-CandidateWindow $mainWindow 'gui-016-candidate-keyboard-navigation-window.png'
-  Add-Assertion 'Real Right-arrow input moves native keyboard focus and radio selection Timer > History > Settings' $true ([pscustomobject]@{Timer=$timerFocused;FirstRight=$navRight1;History=$historyFocused;SecondRight=$navRight2;Settings=$settingsFocused;Screenshot=$navScreenshot.Path})
+  Add-Assertion 'Real Right-arrow input moves native keyboard focus and radio selection Overview > History and insights > Settings' $true ([pscustomobject]@{Timer=$timerFocused;FirstRight=$navRight1;History=$historyFocused;SecondRight=$navRight2;Settings=$settingsFocused;Screenshot=$navScreenshot.Path})
   $navigationSpeech = Copy-NarratorLastPhrase $settingsFocused.Control 'Keyboard Right-arrow focus to Settings navigation' -AllowNativeRadioFocus
   $navigationSpeechValid = $navigationSpeech.ValidatedFreshPhrase
   Add-Assertion 'Narrator Read Item and Copy Last Phrase capture the Settings navigation accessible name after real Right-arrow navigation' $navigationSpeechValid ([pscustomobject]@{NativeFocus=$settingsFocused;Capture=$navigationSpeech;PhysicalAudioVerified=$false})
