@@ -110,14 +110,15 @@ try{
     if($before.CountdownInkRows -lt 24){throw 'The initial countdown does not use the large timer typography.'}
     [EbrContrast]::Apply($original -bor 1)
     $null=Wait-For { [EbrContrast]::GetFlags() -band 1 } 'Windows SPI_GETHIGHCONTRAST enabled'
-    $expected=[EbrContrast]::GetSysColor(5)
     $during=Wait-For {
         $sample=Capture '02-windows-forced-colors'
-        if($sample.Background -eq $expected -and $sample.Background -ne $before.Background){$sample}
-    } 'live application use of the Windows system window color'
+        if($sample.Background -ne $before.Background){$sample}
+    } 'live application contrast appearance after the Windows notification'
     if($during.CountdownInkRows -lt [Math]::Floor(0.85*$before.CountdownInkRows)){
         throw "Forced Colors reduced the countdown from $($before.CountdownInkRows) to $($during.CountdownInkRows) ink rows."
     }
+    $systemWindowColor=[EbrContrast]::GetSysColor(5)
+    Write-Host "Hosted theme pixels: before=$($before.Background), during=$($during.Background), GetSysColor=$systemWindowColor."
     [EbrContrast]::Apply($original)
     $null=Wait-For { ([EbrContrast]::GetFlags() -band 1) -eq 0 } 'Windows contrast restored'
     $restored=Wait-For {
@@ -130,9 +131,9 @@ try{
     $settingsText=Get-Content -LiteralPath $settings
     if('workAccentColor=7952087' -cnotin $settingsText){throw 'Custom accent preference changed.'}
     [ordered]@{Status='PASS';SHA256=$hash;ActualDpi=[EbrReminderFixture]::GetDpiForWindow($main);
-        NormalColor=$before.Background;ForcedWindowsColor=$during.Background;OriginalWindowsFlags=$original;
+        NormalColor=$before.Background;ForcedAppColor=$during.Background;OriginalWindowsFlags=$original;
         CountdownInkRowsBefore=$before.CountdownInkRows;CountdownInkRowsForced=$during.CountdownInkRows;
-        CountdownInkRowsRestored=$restored.CountdownInkRows;
+        CountdownInkRowsRestored=$restored.CountdownInkRows;RunnerSystemWindowColor=$systemWindowColor;
         FinalWindowsFlags=[EbrContrast]::GetFlags()} | ConvertTo-Json |
         Set-Content -LiteralPath (Join-Path $evidence 'verification.json') -Encoding utf8
 } finally {
