@@ -157,35 +157,53 @@ function Select-DateRange([string]$Start, [string]$End) {
   Set-Text (Control 1006) $End
   Click 1007
 }
+function Dialog([string]$Title) {
+  foreach ($candidate in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
+    if ([EbrReminderFixture]::IsWindowVisible($candidate) -and [EbrReminderFixture]::Text($candidate) -ceq $Title) {
+      return $candidate
+    }
+  }
+  return [IntPtr]::Zero
+}
 function Export-Dialog {
   $null = [EbrReminderFixture]::PostMessageW((Control 1025), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
-  Wait-For { (Window '#32770') -ne [IntPtr]::Zero } 'native save dialog'
-  Window '#32770'
+  Wait-For { (Dialog 'Export recorded eye breaks') -ne [IntPtr]::Zero } 'visible native save dialog with the export title'
+  Dialog 'Export recorded eye breaks'
 }
 function Save-CsvTo([IntPtr]$Dialog, [string]$Destination) {
   $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog)
   $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants, [System.Windows.Automation.Condition]::TrueCondition)
-  $filename = $null
-  $save = $null
+  $namePattern = $null
   foreach ($item in $items) {
     $pattern = $null
     if ($item.Current.ControlType -eq [System.Windows.Automation.ControlType]::Edit -and
         $item.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern, [ref]$pattern) -and
         ($pattern.Current.Value -like '*.csv' -or $item.Current.Name -match '^File name')) {
-      $filename = $pattern
-    }
-    if ($item.Current.Name -ceq 'Save' -and $item.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
-        $item.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern, [ref]$pattern)) {
-      $save = $pattern
+      $namePattern = $pattern
+      break
     }
   }
-  if (-not $filename -or -not $save) { throw 'Native dialog did not expose the filename or Save action.' }
-  $filename.SetValue($Destination)
-  $save.Invoke()
+  if ($namePattern) {
+    $namePattern.SetValue($Destination)
+  } else {
+    $names = @()
+    foreach ($child in [EbrReminderFixture]::Children($Dialog)) {
+      $class = [EbrReminderFixture]::Class($child)
+      if (-not [EbrReminderFixture]::IsWindowVisible($child)) { continue }
+      if ($class -ceq 'Edit' -and [EbrReminderFixture]::Text($child) -like '*.csv') {
+        Set-Text $child $Destination
+        $namePattern = $true
+        break
+      }
+      $names += "$class/$([EbrReminderFixture]::GetDlgCtrlID($child))"
+    }
+    if (-not $namePattern) { throw "Native dialog filename control not found. Win32 controls: $($names -join ', ')." }
+  }
+  $null = [EbrReminderFixture]::PostMessageW($Dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
 }
 function Close-Dialog([IntPtr]$Dialog) {
   $null = [EbrReminderFixture]::PostMessageW($Dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
-  Wait-For { (Window '#32770') -eq [IntPtr]::Zero } 'dismiss native dialog'
+  Wait-For { (Dialog 'Export recorded eye breaks') -eq [IntPtr]::Zero } 'dismiss native export dialog'
 }
 
 $failure = $null
@@ -235,25 +253,39 @@ try {
   Capture 'dark-custom'
   Check ([EbrReminderFixture]::Focus((Control 1021))) 'Chart values are reachable by keyboard focus'
   Capture 'dark-custom-chart'
-  $dialog = Export-Dialog
-  Close-Dialog $dialog
-  $destination = Join-Path $evidence 'synthetic-export.csv'
-  $dialog = Export-Dialog
-  Save-CsvTo $dialog $destination
-  Wait-For { Test-Path -LiteralPath $destination } 'CSV file written'
-  $export = [IO.File]::ReadAllBytes($destination)
-  $expectedUtc = [DateTimeOffset]::FromUnixTimeSeconds($olderStamp).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
-  $rows = @(Import-Csv -LiteralPath $destination)
-  Check ($export[0] -eq 239 -and $export[1] -eq 187 -and $export[2] -eq 191 -and $rows.Count -eq 1 -and
-    $rows[0].'Timestamp (UTC)' -ceq $expectedUtc -and $rows[0].Outcome -ceq 'Completed' -and
-    $rows[0].'Elapsed break countdown (seconds)' -ceq '7.5') 'Selected CSV contains the exact recorded outcome and UTF-8 BOM'
-  Check ([IO.File]::ReadAllText($historyPath) -ceq $seed) 'Browsing and exporting never changes the source history'
+  $exportFailure = $null
+  try {
+    $dialog = Export-Dialog
+    Capture 'native-csv-dialog' $dialog
+    Close-Dialog $dialog
+    Check (-not (Test-Path -LiteralPath (Join-Path $evidence 'synthetic-export.csv'))) 'Cancelling the native dialog creates no export'
+    $destination = Join-Path $evidence 'synthetic-export.csv'
+    $dialog = Export-Dialog
+    Save-CsvTo $dialog $destination
+    Wait-For { Test-Path -LiteralPath $destination } 'CSV file written'
+    $export = [IO.File]::ReadAllBytes($destination)
+    $expectedUtc = [DateTimeOffset]::FromUnixTimeSeconds($olderStamp).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+    $rows = @(Import-Csv -LiteralPath $destination)
+    Check ($export[0] -eq 239 -and $export[1] -eq 187 -and $export[2] -eq 191 -and $rows.Count -eq 1 -and
+      $rows[0].'Timestamp (UTC)' -ceq $expectedUtc -and $rows[0].Outcome -ceq 'Completed' -and
+      $rows[0].'Elapsed break countdown (seconds)' -ceq '7.5') 'Selected CSV contains the exact recorded outcome and UTF-8 BOM'
+    Check ([IO.File]::ReadAllText($historyPath) -ceq $seed) 'Browsing and exporting never changes the source history'
+  } catch {
+    $exportFailure = $_
+    Write-Warning ($exportFailure | Out-String)
+    foreach ($openDialog in [EbrReminderFixture]::Windows($script:app.Id, '#32770')) {
+      if ([EbrReminderFixture]::IsWindowVisible($openDialog)) {
+        $null = [EbrReminderFixture]::PostMessageW($openDialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+      }
+    }
+  }
   Click 1024
   $cal = Calendar
   Check ((Calendar-Rows $cal) -eq 3) 'Calendar starts at today with current data'
+  $null = [EbrReminderFixture]::Activate($script:main)
   $null = [EbrReminderFixture]::PostMessageW((Control 31), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
-  Wait-For { (Window '#32770') -ne [IntPtr]::Zero } 'clear-history confirmation'
-  $clearDialog = Window '#32770'
+  Wait-For { (Dialog 'Eye Break Reminder') -ne [IntPtr]::Zero } 'clear-history confirmation'
+  $clearDialog = Dialog 'Eye Break Reminder'
   $null = [EbrReminderFixture]::PostMessageW((Control 6 $clearDialog), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
   Wait-For { [IO.File]::ReadAllText($historyPath).Length -eq 0 } 'clear history committed'
   Check ((Counts) -ceq '0|0|N/A|N/A' -and (Calendar-Rows $cal) -eq 0) 'Clearing history invalidates both open views'
@@ -315,6 +347,7 @@ try {
     $last.Threads -le $first.Threads+1 -and $last.PrivateBytes -le $first.PrivateBytes+12MB) 'Repeated dashboard/calendar operations release native resources'
   Check ([IO.File]::ReadAllText($historyPath) -ceq $stressSeed) 'Stress operations preserve the retained history bytes'
   Stop-App
+  if ($exportFailure) { throw $exportFailure }
 } catch {
   $failure = $_
   Write-Warning ($_ | Out-String)

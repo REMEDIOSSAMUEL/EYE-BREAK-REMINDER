@@ -14,6 +14,7 @@
   double fontScale=0;
   int scroll=0,preferredDay=0;
   bool ready=false,layingOut=false;
+  std::optional<bool> paneDark;
  } calendar;
 
  HWND statisticsCalendarWindow()const{return calendar.window;}
@@ -117,6 +118,10 @@
   if(!calendar.ready)return;
   const BOOL dark=colors.dark&&!colors.systemContrast;
   DwmSetWindowAttribute(calendar.window,20,&dark,sizeof(dark));
+  if(calendar.paneDark!=bool(dark)){
+   calendar.paneDark=bool(dark);
+   SetWindowTheme(calendar.window,dark?L"DarkMode_Explorer":nullptr,nullptr);
+  }
   SetWindowTheme(calendar.list,dark?L"DarkMode_Explorer":nullptr,nullptr);
   ListView_SetBkColor(calendar.list,colors.background);
   ListView_SetTextBkColor(calendar.list,colors.background);
