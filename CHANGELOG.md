@@ -1,5 +1,11 @@
 # Changelog
 
+## v1.6.0 — Statistics and Insights
+
+- Redesigned History with period summaries, a native activity chart, and a keyboard-accessible calendar with daily outcomes.
+- Added inclusive custom date ranges and selected-period CSV export.
+- Counts, completion rate, and recorded break time use the existing history format. Existing records remain compatible.
+
 ## 1.5.0
 
 - Add optional intelligent idle detection that pauses the work timer after a configurable period of input inactivity.

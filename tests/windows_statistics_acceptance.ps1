@@ -1,0 +1,307 @@
+param(
+  [Parameter(Mandatory)][string]$ExecutablePath,
+  [Parameter(Mandatory)][string]$EvidenceDirectory,
+  [ValidateRange(5,110)][int]$Cycles=30
+)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:RUNNER_OS -cne 'Windows' -or -not [Environment]::UserInteractive) {
+  throw 'Run this test only on an interactive disposable GitHub-hosted Windows runner.'
+}
+$evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
+$runnerRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+if (-not $evidence.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Evidence must be under RUNNER_TEMP.' }
+$exe = (Resolve-Path -LiteralPath $ExecutablePath).Path
+$version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+if ($version -cne (Get-Content (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()) { throw "Unexpected executable version $version." }
+$profilePath = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EyeBreakReminder'
+if ((Test-Path -LiteralPath $profilePath) -or (Get-Process -Name EyeBreakReminder -ErrorAction SilentlyContinue)) {
+  throw 'Existing application data or process detected.'
+}
+$null = New-Item -ItemType Directory -Path $evidence
+$null = New-Item -ItemType Directory -Path $profilePath
+Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
+Add-Type -AssemblyName System.Drawing
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class EbrStatisticsFixture {
+    [DllImport("user32.dll", CharSet=CharSet.Unicode)]
+    public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr param, string text);
+}
+"@
+$events = [Collections.Generic.List[object]]::new()
+$samples = [Collections.Generic.List[object]]::new()
+$historyPath = Join-Path $profilePath 'history.dat'
+$settingsPath = Join-Path $profilePath 'settings.ini'
+$exitMessage = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Exit.Native.1')
+$mainClass = 'EyeBreakReminder.Native'
+$calendarClass = 'EyeBreakReminder.StatisticsCalendar'
+$script:app = $null
+$clock = [Diagnostics.Stopwatch]::StartNew()
+
+function Check([bool]$Condition, [string]$Name) {
+  $events.Add([pscustomobject]@{Name=$Name; Pass=$Condition})
+  if (-not $Condition) { throw "Failed: $Name" }
+  Write-Host "PASS $Name"
+}
+
+function Wait-For([scriptblock]$Condition, [string]$Name) {
+  $elapsed = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    if (& $Condition) { return }
+    Start-Sleep -Milliseconds 60
+  } until ($elapsed.Elapsed.TotalSeconds -gt 12)
+  throw "Timed out: $Name"
+}
+
+function Window([string]$Class) {
+  $handles = @([EbrReminderFixture]::Windows($script:app.Id, $Class))
+  if ($handles.Count) { return $handles[0] }
+  return [IntPtr]::Zero
+}
+
+function Control([int]$Id, [IntPtr]$Root = $script:main) {
+  foreach ($handle in [EbrReminderFixture]::Children($Root)) {
+    if ([EbrReminderFixture]::GetDlgCtrlID($handle) -eq $Id) { return $handle }
+  }
+  throw "Missing control $Id under $Root."
+}
+
+function Click([int]$Id, [IntPtr]$Root = $script:main) {
+  $null = [EbrReminderFixture]::Send((Control $Id $Root), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+}
+
+function Select-Combo([int]$Id, [int]$Index) {
+  $handle = Control $Id
+  $null = [EbrReminderFixture]::Send($handle, 0x014E, [IntPtr]$Index, [IntPtr]::Zero)
+  $null = [EbrReminderFixture]::Send([EbrReminderFixture]::GetParent($handle), 0x0111, [IntPtr](0x10000 + $Id), $handle)
+}
+
+function Text([int]$Id, [IntPtr]$Root = $script:main) { [EbrReminderFixture]::Text((Control $Id $Root)) }
+function Counts { "$(Text 1010)|$(Text 1012)|$(Text 1014)|$(Text 1016)" }
+function Start-App([int]$Theme, [string]$Seed) {
+  if ($script:app) { throw 'Stop the owned app before writing fixtures.' }
+  $settings = @('workMinutes=20', 'breakSeconds=30', "theme=$Theme", 'alarm=0', 'notifications=0',
+                'autoStart=1', 'startup=0', 'tray=0', 'restore=0', 'history=1', 'autoCheckUpdates=0', 'autoDownloadUpdates=0',
+                'width=760', 'height=850') -join [char]10
+  [IO.File]::WriteAllText($settingsPath, $settings)
+  [IO.File]::WriteAllText($historyPath, $Seed)
+  $script:app = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
+  Wait-For {
+    $script:main = Window $mainClass
+    $script:main -ne [IntPtr]::Zero -and [EbrReminderFixture]::IsWindowVisible($script:main)
+  } 'candidate startup'
+  $null = [EbrReminderFixture]::Activate($script:main)
+}
+
+function Stop-App {
+  if (-not $script:app) { return }
+  if (-not $script:app.HasExited) {
+    $null = [EbrReminderFixture]::PostMessageW($script:main, $exitMessage, [IntPtr]::Zero, [IntPtr]::Zero)
+    if (-not $script:app.WaitForExit(10000)) { throw 'Owned app did not stop.' }
+  }
+  if ($script:app.ExitCode -ne 0) { throw "Owned app exit code $($script:app.ExitCode)." }
+  $script:app.Dispose()
+  $script:app = $null
+}
+
+function Sample([string]$Stage, [int]$Cycle) {
+  $script:app.Refresh()
+  $samples.Add([pscustomobject]@{
+    Stage=$Stage; Cycle=$Cycle; Seconds=$clock.Elapsed.TotalSeconds
+    CpuMs=$script:app.TotalProcessorTime.TotalMilliseconds; PrivateBytes=$script:app.PrivateMemorySize64
+    WorkingSetBytes=$script:app.WorkingSet64; Handles=$script:app.HandleCount; Threads=$script:app.Threads.Count
+    User=[EbrReminderFixture]::GetGuiResources($script:app.Handle, 1)
+    Gdi=[EbrReminderFixture]::GetGuiResources($script:app.Handle, 0)
+  })
+  return $samples[$samples.Count - 1]
+}
+
+function Capture([string]$Name, [IntPtr]$Window = $script:main) {
+  $null = [EbrReminderFixture]::Activate($Window)
+  Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $Window } 'foreground window for screenshot'
+  Start-Sleep -Milliseconds 150
+  $rect = [EbrReminderFixture+Rect]::new()
+  if (-not [EbrReminderFixture]::GetWindowRect($Window, [ref]$rect)) { throw 'Missing screenshot bounds.' }
+  $image = [Drawing.Bitmap]::new($rect.Right-$rect.Left, $rect.Bottom-$rect.Top)
+  $graphics = [Drawing.Graphics]::FromImage($image)
+  try {
+    $dc = $graphics.GetHdc()
+    try { if (-not [EbrReminderFixture]::PrintWindow($Window, $dc, 2)) { throw "Render failed: $Name" } }
+    finally { $graphics.ReleaseHdc($dc) }
+    $colors = [Collections.Generic.HashSet[int]]::new()
+    for ($y=10; $y -lt $image.Height; $y+=11) {
+      for ($x=10; $x -lt $image.Width; $x+=11) { $null = $colors.Add($image.GetPixel($x,$y).ToArgb()) }
+    }
+    if ($colors.Count -lt 10) { throw "Rendered screenshot appears blank: $Name" }
+    $image.Save((Join-Path $evidence "$Name.png"), [Drawing.Imaging.ImageFormat]::Png)
+  } finally { $graphics.Dispose(); $image.Dispose() }
+}
+
+function Calendar {
+  Wait-For { (Window $calendarClass) -ne [IntPtr]::Zero } 'calendar window'
+  Window $calendarClass
+}
+function Calendar-Rows([IntPtr]$Calendar) {
+  [EbrReminderFixture]::Send((Control 5104 $Calendar), 0x1004, [IntPtr]::Zero, [IntPtr]::Zero).ToInt32()
+}
+function Set-Text([IntPtr]$Window, [string]$Value) {
+  $null = [EbrStatisticsFixture]::SendMessage($Window, 0x000C, [IntPtr]::Zero, $Value)
+}
+function Select-DateRange([string]$Start, [string]$End) {
+  Select-Combo 1002 4
+  Set-Text (Control 1004) $Start
+  Set-Text (Control 1006) $End
+  Click 1007
+}
+function Export-Dialog {
+  $null = [EbrReminderFixture]::PostMessageW((Control 1025), 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero)
+  Wait-For { (Window '#32770') -ne [IntPtr]::Zero } 'native save dialog'
+  Window '#32770'
+}
+function Close-Dialog([IntPtr]$Dialog) {
+  $null = [EbrReminderFixture]::PostMessageW($Dialog, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
+  Wait-For { (Window '#32770') -eq [IntPtr]::Zero } 'dismiss native dialog'
+}
+
+$failure = $null
+try {
+  $now = [DateTimeOffset]::Now
+  $today = $now.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+  $olderDate = $now.Date.AddDays(-45)
+  $older = $olderDate.ToString('yyyy-MM-dd', [Globalization.CultureInfo]::InvariantCulture)
+  $stamp = $now.ToUnixTimeSeconds()
+  $olderStamp = ([DateTimeOffset]::new($olderDate.AddHours(23).AddMinutes(59))).ToUnixTimeSeconds()
+  $seed = (@("$stamp 1 20", "$stamp 1 2.5", "$stamp 0 5", "$olderStamp 1 7.5") -join [char]10) + [char]10
+  Start-App 2 $seed
+  $null = Sample 'closed-baseline' 0
+  $opening = [Diagnostics.Stopwatch]::StartNew()
+  Click 11
+  $openMs = $opening.Elapsed.TotalMilliseconds
+  Select-Combo 1002 0
+  Check ((Counts) -ceq '2|1|67%|23 sec') 'Today cards reconcile exact outcomes, rounded rate and recorded duration'
+  Capture 'dark-today'
+  Select-Combo 1002 1
+  Check ((Counts) -ceq '2|1|67%|23 sec') 'Week includes same-day outcomes'
+  Capture 'dark-week'
+  Select-Combo 1002 2
+  Capture 'dark-month'
+  Select-Combo 1002 3
+  Check ((Counts) -ceq '3|1|75%|30 sec') 'All-time reconciles with retained legacy-format history'
+  Capture 'dark-all-time'
+  Select-Combo 1002 1
+  $weekday = ([int]$now.DayOfWeek + 6) % 7
+  Select-Combo 1021 $weekday
+  Check ((Text 1022) -match '2 completed.*1 skipped') 'Keyboard-accessible interval values match the Today cards'
+  Click 1023
+  $cal = Calendar
+  Check ((Calendar-Rows $cal) -eq 3) 'Chart interval opens the selected day with three recorded outcomes'
+  Capture 'dark-calendar-day' $cal
+  $null = [EbrReminderFixture]::Activate($cal)
+  [EbrReminderFixture]::PressKey(0x25)
+  Wait-For { (Calendar-Rows $cal) -eq 0 } 'Left arrow selects adjacent date'
+  Click 5100 $cal
+  Check ((Calendar-Rows $cal) -eq 0) 'Previous month exposes the newly selected day'
+  Click 5101 $cal
+  Click 5102 $cal
+  Check ((Calendar-Rows $cal) -eq 3) 'Return to today restores its records'
+  Click 5103 $cal
+  Select-DateRange $older $older
+  Check ((Counts) -ceq '1|0|100%|8 sec') 'Inclusive custom range includes its 23:59 outcome'
+  Capture 'dark-custom'
+  $dialog = Export-Dialog
+  Close-Dialog $dialog
+  $destination = Join-Path $evidence 'synthetic-export.csv'
+  $dialog = Export-Dialog
+  $name = Control 1148 $dialog
+  if (([EbrReminderFixture]::Children($name)).Count) {
+    $edit = @([EbrReminderFixture]::Children($name))[0]
+    Set-Text $edit $destination
+  } else { Set-Text $name $destination }
+  $null = [EbrReminderFixture]::PostMessageW($dialog, 0x0111, [IntPtr]1, [IntPtr]::Zero)
+  Wait-For { Test-Path -LiteralPath $destination } 'CSV file written'
+  $export = [IO.File]::ReadAllBytes($destination)
+  $expectedUtc = [DateTimeOffset]::FromUnixTimeSeconds($olderStamp).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'", [Globalization.CultureInfo]::InvariantCulture)
+  $rows = @(Import-Csv -LiteralPath $destination)
+  Check ($export[0] -eq 239 -and $export[1] -eq 187 -and $export[2] -eq 191 -and $rows.Count -eq 1 -and
+    $rows[0].'Timestamp (UTC)' -ceq $expectedUtc -and $rows[0].Outcome -ceq 'Completed' -and
+    $rows[0].'Elapsed break countdown (seconds)' -ceq '7.5') 'Selected CSV contains the exact recorded outcome and UTF-8 BOM'
+  Check ([IO.File]::ReadAllText($historyPath) -ceq $seed) 'Browsing and exporting never changes the source history'
+  Stop-App
+
+  Start-App 1 ''
+  Click 11
+  Check ((Counts) -ceq '0|0|N/A|N/A') 'Empty history gives recorded zero counts and unavailable rate and duration'
+  Capture 'light-empty'
+  Stop-App
+  Start-App 1 ($seed + 'malformed record')
+  Click 11
+  Check ((Counts) -ceq 'N/A|N/A|N/A|N/A') 'Malformed history is unavailable'
+  Check ([IO.File]::ReadAllText($historyPath) -ceq ($seed + 'malformed record')) 'Malformed and valid bytes remain in place'
+  Capture 'light-unavailable'
+  Stop-App
+
+  $scaleKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
+  $prior = $scaleKey.GetValue('TextScaleFactor')
+  $kind = if ($null -ne $prior) { $scaleKey.GetValueKind('TextScaleFactor') }
+  try {
+    $scaleKey.SetValue('TextScaleFactor',125,[Microsoft.Win32.RegistryValueKind]::DWord)
+    Start-App 1 $seed
+    Click 11
+    Capture 'light-125-percent-text'
+    Click 1024
+    $cal = Calendar
+    Capture 'light-calendar-125-percent-text' $cal
+    Stop-App
+  } finally {
+    if ($null -eq $prior) { $scaleKey.DeleteValue('TextScaleFactor',$false) }
+    else { $scaleKey.SetValue('TextScaleFactor',$prior,$kind) }
+    $scaleKey.Dispose()
+  }
+
+  $stressSeed = (($seed * 2500) -join '')
+  Start-App 1 $stressSeed
+  $null = Sample 'closed-before-stress' 0
+  $loopClock = [Diagnostics.Stopwatch]::StartNew()
+  for ($i=1; $i -le $Cycles; ++$i) {
+    Click 11
+    Select-Combo 1002 3
+    Check ((Counts) -ceq '7500|2500|75%|20 h 50 min 0 sec') "Cycle $i retained 10,000-event summary"
+    Select-Combo 1002 1
+    Click 1024
+    $cal = Calendar
+    Click 5100 $cal
+    Click 5101 $cal
+    Click 5102 $cal
+    if ($i -eq 1) { $null = Sample 'calendar-open' $i }
+    Click 5103 $cal
+    Click 10
+    $null = Sample 'cycle-closed' $i
+  }
+  $first = $samples | Where-Object Stage -eq 'cycle-closed' | Select-Object -First 1
+  $last = $samples | Select-Object -Last 1
+  Check ($last.User -le $first.User+2 -and $last.Gdi -le $first.Gdi+2 -and $last.Handles -le $first.Handles+8 -and
+    $last.Threads -le $first.Threads+1 -and $last.PrivateBytes -le $first.PrivateBytes+12MB) 'Repeated dashboard/calendar operations release native resources'
+  Check ([IO.File]::ReadAllText($historyPath) -ceq $stressSeed) 'Stress operations preserve the retained history bytes'
+  Stop-App
+} catch {
+  $failure = $_
+  Write-Warning ($_ | Out-String)
+} finally {
+  if ($script:app) {
+    if (-not $script:app.HasExited) { $script:app.Kill(); $null = $script:app.WaitForExit(10000) }
+    $script:app.Dispose()
+  }
+  $samples | Export-Csv -LiteralPath (Join-Path $evidence 'resources.csv') -NoTypeInformation
+  [ordered]@{
+    Status=if($failure){'FAIL'}else{'PASS'}
+    Error=if($failure){$failure.ToString()}else{$null}
+    ErrorLocation=if($failure){$failure.ScriptStackTrace}else{$null}
+    SHA256=(Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+    Version=$version; Cycles=$Cycles; InitialDashboardMs=$openMs
+    StressSeconds=if($loopClock){$loopClock.Elapsed.TotalSeconds}else{$null}
+    Assertions=$events.ToArray()
+  } | ConvertTo-Json -Depth 7 | Set-Content -LiteralPath (Join-Path $evidence 'acceptance.json') -Encoding utf8
+}
+if ($failure) { throw $failure }

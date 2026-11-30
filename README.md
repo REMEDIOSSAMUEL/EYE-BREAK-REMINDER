@@ -1,4 +1,4 @@
-# Eye Break Reminder 1.5.0 — Windows 11 x64
+# Eye Break Reminder 1.6.0 — Windows 11 x64
 
 A native Windows desktop eye-break utility, compiled from Linux with C++17 and MinGW-w64. It uses Win32 system controls, Windows common dialogs, native title bars, native tray integration, and a custom timer dial. It has no browser, console, .NET dependency or external assets at runtime.
 
@@ -73,7 +73,7 @@ Sleep counts as elapsed work. Wake produces at most one fresh reminder if work e
 
 The rules above apply inside operating hours or with the operating schedule off; across a scheduled boundary the operating-schedule rules take precedence.
 
-Data stays in `%LOCALAPPDATA%\EyeBreakReminder`: `settings.ini`, `timer.dat` and `history.dat`. The operating schedule is stored in `settings.ini` as integer lines that earlier versions ignore: `schedule=0|1`, `scheduleMonday=0|1` (one per day, Monday to Sunday) and `scheduleMonday1=HHMMHHMM` for periods 1 to 3 (for example `09001700`; `2400` is midnight at the end of the day). Files without these lines load with the schedule off and the default hours. An invalid schedule line is treated like any other corrupt setting. Writes use flushed temporary files and replacement. Corrupt files are quarantined with `.corrupt`; a native message explains recovery. History retains the latest 10,000 records and displays the latest 100. Statistics use the Windows local calendar and Monday weeks. Clear history and Reset all settings require confirmation. Delete the data folder after quitting if you want to remove personal data completely. Earlier WinUI `.json` files are preserved but are not read by this version.
+Data stays in `%LOCALAPPDATA%\EyeBreakReminder`: `settings.ini`, `timer.dat` and `history.dat`. The operating schedule is stored in `settings.ini` as integer lines that earlier versions ignore: `schedule=0|1`, `scheduleMonday=0|1` (one per day, Monday to Sunday) and `scheduleMonday1=HHMMHHMM` for periods 1 to 3 (for example `09001700`; `2400` is midnight at the end of the day). Files without these lines load with the schedule off and the default hours. An invalid schedule line is treated like any other corrupt setting. Writes use flushed temporary files and replacement. Corrupt settings and checkpoint files are quarantined with `.corrupt`; a native message explains recovery. History retains the latest 10,000 records. Open History for the Statistics and Insights dashboard, activity chart, calendar and CSV export. See [Statistics and Insights](docs/STATISTICS_AND_INSIGHTS.md) for how results and unavailable history are handled. Clear history and Reset all settings require confirmation. Delete the data folder after quitting if you want to remove personal data completely. Earlier WinUI `.json` files are preserved but are not read by this version.
 
 ## Source layout
 
