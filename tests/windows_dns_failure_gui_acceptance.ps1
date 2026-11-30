@@ -74,6 +74,10 @@ Add-Type -TypeDefinition $native -Language CSharp -ErrorAction Stop
 
 function Get-Hash([string]$path){(Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()}
 function Click-Control([IntPtr]$window,[int]$controlId){$control=[EBR_DNS_GUI_NATIVE]::FindChildById($window,$controlId);if($control -eq [IntPtr]::Zero){throw "The isolated app did not expose control $controlId."};if(-not [EBR_DNS_GUI_NATIVE]::IsWindowVisible($control)){throw "The isolated app control $controlId is not visible in the selected page or section."};[void][EBR_DNS_GUI_NATIVE]::SendMessageW($control,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)}
+function Open-About([IntPtr]$window){
+  if([EBR_DNS_GUI_NATIVE]::FindChildById($window,13)-ne[IntPtr]::Zero){Click-Control $window 13}
+  else {Click-Control $window 12;Click-Control $window 135}
+}
 function Get-TimerSeconds([IntPtr]$window){$text=[EBR_DNS_GUI_NATIVE]::ChildText($window,40);if($text -notmatch '^(\d+):(\d{2})$'){throw "Unexpected timer text '$text'."};return ([int]$Matches[1]*60+[int]$Matches[2])}
 function Wait-AppWindow([Diagnostics.Process]$process,[int]$timeoutSeconds=30){$watch=[Diagnostics.Stopwatch]::StartNew();while($watch.Elapsed.TotalSeconds -lt $timeoutSeconds){$process.Refresh();if($process.HasExited){throw "The isolated app exited during startup with code $($process.ExitCode)."};$window=[EBR_DNS_GUI_NATIVE]::FindMainWindowByPid($process.Id);if($window -ne [IntPtr]::Zero -and [EBR_DNS_GUI_NATIVE]::Responsive($window)){return $window};Start-Sleep -Milliseconds 100};throw 'The isolated app did not expose a responsive native main window.'}
 function Wait-UpdateResult([Diagnostics.Process]$process,[IntPtr]$window,[int]$timeoutSeconds=60){$watch=[Diagnostics.Stopwatch]::StartNew();$latest='';$status='';$textDump='';$texts=@();while($watch.Elapsed.TotalSeconds -lt $timeoutSeconds){$process.Refresh();if($process.HasExited){throw "The app exited while checking updates with code $($process.ExitCode)."};$texts=@([EBR_DNS_GUI_NATIVE]::VisibleStaticTexts($window));$latest=($texts|Where-Object {$_ -match '^Latest stable version:'}|Select-Object -First 1);$status=($texts|Where-Object {$_ -ceq 'Check for Updates queries the official public GitHub Releases API.' -or $_ -ceq 'Checking the official stable release on GitHub…' -or $_ -match '^Could not reach GitHub\b' -or $_ -match '^The installed application is newer than the latest stable release\.' -or $_ -ceq 'Eye Break Reminder is up to date.' -or $_ -ceq 'A newer stable version is available.'}|Select-Object -First 1);$checking=$status -ceq 'Checking the official stable release on GitHub…';$failed=$latest -ceq 'Latest stable version: unavailable' -and $status -match '^Could not reach GitHub\b';$succeeded=$latest -match '^Latest stable version: \d+\.\d+\.\d+' -and -not $checking;if($failed -or $succeeded){return [pscustomobject]@{Latest=$latest;Status=$status;VisibleTexts=$texts}};$textDump=$texts -join ' | ';Start-Sleep -Milliseconds 100};throw "Timed out waiting for a completed update-check result; latest='$latest'; status='$status'; visibleStaticTexts='$textDump'."}
@@ -95,8 +99,7 @@ try{
   $script:firstProcess=Start-Process -FilePath $target -WorkingDirectory $install -PassThru
   Remove-Item Env:\EBR_GUI_TEST_DNS_FAILURE -ErrorAction SilentlyContinue
   $script:firstWindow=Wait-AppWindow $script:firstProcess
-  Click-Control $script:firstWindow 12
-  Click-Control $script:firstWindow 135
+  Open-About $script:firstWindow
   Click-Control $script:firstWindow 160
   $firstResult=Wait-UpdateResult $script:firstProcess $script:firstWindow
   Assert-That ($firstResult.Latest -ceq 'Latest stable version: unavailable' -and $firstResult.Status.Contains('Could not reach GitHub')) 'the actual application displays a recoverable DNS failure from its real WinHTTP request'
@@ -113,8 +116,7 @@ try{
   $env:EBR_GUI_TEST_DATA_DIRECTORY=$data
   $script:secondProcess=Start-Process -FilePath $target -WorkingDirectory $install -PassThru
   $script:secondWindow=Wait-AppWindow $script:secondProcess
-  Click-Control $script:secondWindow 12
-  Click-Control $script:secondWindow 135
+  Open-About $script:secondWindow
   Click-Control $script:secondWindow 160
   $secondResult=Wait-UpdateResult $script:secondProcess $script:secondWindow
   Assert-That ($secondResult.Latest -match '^Latest stable version: \d+\.\d+\.\d+' -and -not ($secondResult.Status -and $secondResult.Status.Contains('Could not reach GitHub'))) 'a later real HTTPS retry to the official GitHub release API succeeds after the DNS override is removed'

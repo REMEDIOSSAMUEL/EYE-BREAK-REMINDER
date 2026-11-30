@@ -19,18 +19,23 @@ ManifestSupportedOS Win10
 ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 BrandingText "Eye Break Reminder"
-VIProductVersion "1.6.0.0"
+VIProductVersion "2.0.0.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Eye Break Reminder"
 VIAddVersionKey /LANG=1033 "FileDescription" "Eye Break Reminder Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "1.6.0.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "1.6.0"
+VIAddVersionKey /LANG=1033 "FileVersion" "2.0.0.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.0"
 !define MUI_ICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_UNICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_ABORTWARNING
+!define MUI_WELCOMEPAGE_TITLE "Install Eye Break Reminder"
+!define MUI_WELCOMEPAGE_TEXT "Eye Break Reminder installs for your Windows account.$\r$\n$\r$\nSelect Next to choose its location and shortcut options."
+!define MUI_FINISHPAGE_TITLE "Eye Break Reminder is ready"
+!define MUI_FINISHPAGE_TEXT "Select Finish to close Setup. You can open Eye Break Reminder now or find it in the Start menu later."
 !define MUI_FINISHPAGE_RUN "$INSTDIR\EyeBreakReminder.exe"
 !define MUI_FINISHPAGE_RUN_TEXT "Open Eye Break Reminder"
 !insertmacro MUI_PAGE_WELCOME
 !insertmacro MUI_PAGE_DIRECTORY
+!define MUI_COMPONENTSPAGE_SMALLDESC
 !insertmacro MUI_PAGE_COMPONENTS
 !insertmacro MUI_PAGE_INSTFILES
 !insertmacro MUI_PAGE_FINISH
@@ -300,7 +305,7 @@ Section "Eye Break Reminder (required)" MainSection
   CreateShortcut "$SMPROGRAMS\Eye Break Reminder\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
   WriteRegStr HKCU "Software\EyeBreakReminder" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayName" "Eye Break Reminder"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "1.6.0"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "2.0.0"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayIcon" "$INSTDIR\EyeBreakReminder.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "InstallLocation" "$INSTDIR"
@@ -311,6 +316,10 @@ Section /o "Desktop shortcut" DesktopSection
   SetShellVarContext current
   CreateShortcut "$DESKTOP\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
 SectionEnd
+!insertmacro MUI_FUNCTION_DESCRIPTION_BEGIN
+  !insertmacro MUI_DESCRIPTION_TEXT ${MainSection} "Installs the timer and adds Eye Break Reminder to the Start menu."
+  !insertmacro MUI_DESCRIPTION_TEXT ${DesktopSection} "Adds a shortcut to Eye Break Reminder on your desktop."
+!insertmacro MUI_FUNCTION_DESCRIPTION_END
 Section "Uninstall"
   SetShellVarContext current
   SetRegView 64

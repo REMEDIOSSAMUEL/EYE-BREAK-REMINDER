@@ -14,6 +14,7 @@
  insights::Summary dashboardSummary;
  std::vector<Placement> dashboardItems;
  std::array<RECT,4> dashboardCards{};
+ RECT dashboardFilters{},dashboardActivity{};
  RECT dashboardPlot{};
  int dashboardOffset=0,dashboardHeight=0,dashboardSelected=0;
 
@@ -86,7 +87,7 @@
   button(StatisticsCalendar,L"Calendar history");
   button(StatisticsExport,L"Export CSV");
   add(StatisticsChartTitle,L"Break activity");
-  add(StatisticsLegend,L"Solid: Completed    Striped: Skipped / interrupted");
+  add(StatisticsLegend,L"Completed (solid)   ·   Skipped / interrupted (striped)");
   add(StatisticsChart,L"Break activity chart",L"STATIC",SS_OWNERDRAW|SS_NOTIFY);
   combo(StatisticsBucketLabel,StatisticsBucket,L"Inspect chart interval");
   add(StatisticsBucketValue,L"");
@@ -285,9 +286,10 @@
   GetWindowRect(dashboardWindow,&outer);
   // Reserve the same content width whether the system scrollbar is visible or hidden.
   const int width=std::max(px(100),int(outer.right-outer.left)-GetSystemMetricsForDpi(SM_CXVSCROLL,dpi));
-  const int pad=px(8),gap=px(10),rowGap=px(14),field=fieldHeight();
+  const int pad=px(2),gap=px(10),rowGap=px(14),field=fieldHeight();
   const int inner=width-2*pad;
-  int y=pad;
+  const int cardPad=px(14),cardX=pad+cardPad,cardInner=inner-2*cardPad;
+  int y=pad+cardPad;
   for(auto& item:dashboardItems)item.h=0;
   auto place=[&](int id,int x,int top,int w,int h){
    auto it=std::find_if(dashboardItems.begin(),dashboardItems.end(),
@@ -298,47 +300,48 @@
    HWND h=dashboardControl(id);
    return std::max(px(17*textScale),measureHeight(h,windowText(h),w)+px(2));
   };
-  auto line=[&](int id,int hgap){
-   int h=height(id,inner);
-   place(id,pad,y,inner,h);
+  auto line=[&](int id,int x,int w,int hgap){
+   const int h=height(id,w);
+   place(id,x,y,w,h);
    y+=h+hgap;
   };
-  line(StatisticsTitle,gap);
-  const int periodWidth=std::min(inner,std::max(px(192),
+  const int periodWidth=std::min(cardInner,std::max(px(166),
    measureWidth(dashboardControl(StatisticsPeriod),L"Custom range",normalFont)+px(38)));
   const int periodLabelW=measureWidth(dashboardControl(StatisticsPeriodLabel),L"Period",normalFont)+px(12);
   const int periodLabelH=height(StatisticsPeriodLabel,periodLabelW);
-  if(periodWidth+periodLabelW>inner){
-   line(StatisticsPeriodLabel,px(3));
-   place(StatisticsPeriod,pad,y,periodWidth,field);
+  if(periodWidth+periodLabelW>cardInner){
+   line(StatisticsPeriodLabel,cardX,cardInner,px(3));
+   place(StatisticsPeriod,cardX,y,periodWidth,field);
   }else{
-   place(StatisticsPeriodLabel,pad,y+(field-periodLabelH)/2,periodLabelW,periodLabelH);
-   place(StatisticsPeriod,pad+periodLabelW,y,periodWidth,field);
+   place(StatisticsPeriodLabel,cardX,y+(field-periodLabelH)/2,periodLabelW,periodLabelH);
+   place(StatisticsPeriod,cardX+periodLabelW,y,periodWidth,field);
   }
   y+=field+gap;
   if(dashboardPeriod==insights::Period::Custom){
-   const int editWidth=(inner-gap)/2;
+   const int editWidth=(cardInner-gap)/2;
    if(editWidth<measureWidth(dashboardControl(StatisticsFrom),L"2026-11-30",normalFont)+px(18)){
-    line(StatisticsFromLabel,px(3));
-    place(StatisticsFrom,pad,y,inner,field);y+=field+gap;
-    line(StatisticsToLabel,px(3));
-    place(StatisticsTo,pad,y,inner,field);y+=field+gap;
+    line(StatisticsFromLabel,cardX,cardInner,px(3));
+    place(StatisticsFrom,cardX,y,cardInner,field);y+=field+gap;
+    line(StatisticsToLabel,cardX,cardInner,px(3));
+    place(StatisticsTo,cardX,y,cardInner,field);y+=field+gap;
    }else{
-    int labelHeight=std::max(height(StatisticsFromLabel,editWidth),height(StatisticsToLabel,editWidth));
-    place(StatisticsFromLabel,pad,y,editWidth,labelHeight);
-    place(StatisticsToLabel,pad+editWidth+gap,y,editWidth,labelHeight);
+    const int labelHeight=std::max(height(StatisticsFromLabel,editWidth),height(StatisticsToLabel,editWidth));
+    place(StatisticsFromLabel,cardX,y,editWidth,labelHeight);
+    place(StatisticsToLabel,cardX+editWidth+gap,y,editWidth,labelHeight);
     y+=labelHeight+px(3);
-    place(StatisticsFrom,pad,y,editWidth,field);
-    place(StatisticsTo,pad+editWidth+gap,y,editWidth,field);
+    place(StatisticsFrom,cardX,y,editWidth,field);
+    place(StatisticsTo,cardX+editWidth+gap,y,editWidth,field);
     y+=field+gap;
    }
    const int applyWidth=measureWidth(dashboardControl(StatisticsApply),L"Apply dates",normalFont)+px(32);
-   place(StatisticsApply,pad,y,std::min(inner,applyWidth),field);
+   place(StatisticsApply,cardX,y,std::min(cardInner,applyWidth),field);
    y+=field+gap;
   }
-  line(StatisticsRange,rowGap);
-  const int columns=inner>=px(680*textScale)?4:2;
-  const int cardWidth=(inner-(columns-1)*gap)/columns,cardPad=px(10);
+  line(StatisticsRange,cardX,cardInner,cardPad);
+  dashboardFilters={pad,pad,pad+inner,y};
+  y+=rowGap;
+  const int columns=inner>=px(660*textScale)?4:inner>=px(365*textScale)?2:1;
+  const int cardWidth=(inner-(columns-1)*gap)/columns;
   const int valueWidth=cardWidth-2*cardPad;
   for(int row=0;row<4/columns;++row){
    int labelHeight=0,valueHeight=0;
@@ -347,20 +350,21 @@
     labelHeight=std::max(labelHeight,height(label,valueWidth));
     valueHeight=std::max(valueHeight,height(label+1,valueWidth));
    }
-   const int cardHeight=2*cardPad+labelHeight+valueHeight;
+   const int labelGap=px(4),cardHeight=2*cardPad+labelHeight+labelGap+valueHeight;
    for(int col=0;col<columns;++col){
     const int index=row*columns+col,x=pad+col*(cardWidth+gap);
     const int label=StatisticsCompletedLabel+2*index;
     dashboardCards[index]={x,y,x+cardWidth,y+cardHeight};
     place(label,x+cardPad,y+cardPad,valueWidth,labelHeight);
-    place(label+1,x+cardPad,y+cardPad+labelHeight,valueWidth,valueHeight);
+    place(label+1,x+cardPad,y+cardPad+labelHeight+labelGap,valueWidth,valueHeight);
    }
    y+=cardHeight+gap;
   }
   y+=rowGap-gap;
   auto buttonWidth=[&](int id){
    HWND h=dashboardControl(id);
-   return std::min(inner,measureWidth(h,windowText(h),normalFont)+px(32));
+   const int spacing=id==StatisticsCalendar||id==StatisticsExport?54:32;
+   return std::min(inner,measureWidth(h,windowText(h),normalFont)+px(spacing));
   };
   const int calendarWidth=buttonWidth(StatisticsCalendar),exportWidth=buttonWidth(StatisticsExport);
   place(StatisticsCalendar,pad,y,calendarWidth,field);
@@ -371,26 +375,29 @@
    place(StatisticsExport,pad,y,exportWidth,field);
   }
   y+=field+rowGap;
+  const int activityTop=y;
+  y+=cardPad;
+  line(StatisticsChartTitle,cardX,cardInner,px(5));
   if(dashboardHasActivity()){
-   line(StatisticsChartTitle,px(4));
-   line(StatisticsLegend,px(4));
-   const int chartHeight=px(142+24*textScale);
-   place(StatisticsChart,pad,y,inner,chartHeight);
+   line(StatisticsLegend,cardX,cardInner,px(6));
+   const int chartHeight=px(146+24*textScale);
+   place(StatisticsChart,cardX,y,cardInner,chartHeight);
    y+=chartHeight+gap;
-   line(StatisticsBucketLabel,px(3));
-   place(StatisticsBucket,pad,y,inner,field);
+   line(StatisticsBucketLabel,cardX,cardInner,px(3));
+   place(StatisticsBucket,cardX,y,cardInner,field);
    y+=field+px(4);
-   line(StatisticsBucketValue,gap);
+   line(StatisticsBucketValue,cardX,cardInner,gap);
    if(IsWindowEnabled(dashboardControl(StatisticsDay))){
-    place(StatisticsDay,pad,y,buttonWidth(StatisticsDay),field);
-    y+=field+rowGap;
+    place(StatisticsDay,cardX,y,std::min(cardInner,buttonWidth(StatisticsDay)),field);
+    y+=field+gap;
    }
   }
-  line(StatisticsStatus,rowGap);
-  dashboardHeight=y;
+  line(StatisticsStatus,cardX,cardInner,cardPad);
+  dashboardActivity={pad,activityTop,pad+inner,y};
+  dashboardHeight=y+rowGap;
   int view=std::max(1,int(client.bottom));
-  dashboardOffset=std::clamp(dashboardOffset,0,std::max(0,y-view));
-  SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,y-1,UINT(view),dashboardOffset,0};
+  dashboardOffset=std::clamp(dashboardOffset,0,std::max(0,dashboardHeight-view));
+  SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,dashboardHeight-1,UINT(view),dashboardOffset,0};
   SetScrollInfo(dashboardWindow,SB_VERT,&scroll,TRUE);
   for(const auto& item:dashboardItems){
    const bool shouldShow=item.h!=0;
@@ -436,20 +443,21 @@
   HDC dc=BeginPaint(window,&paint);
   if(dc){
    FillRect(dc,&paint.rcPaint,backgroundBrush);
-   HBRUSH border=CreateSolidBrush(colors.line);
-   for(auto card:dashboardCards){
+   auto paintVisibleCard=[&](RECT card){
     OffsetRect(&card,0,-dashboardOffset);
-    FillRect(dc,&card,surfaceBrush);
-    if(border)FrameRect(dc,&card,border);
-   }
-   if(border)DeleteObject(border);
+    RECT intersection{};
+    if(IntersectRect(&intersection,&paint.rcPaint,&card))paintCard(dc,card);
+   };
+   paintVisibleCard(dashboardFilters);
+   for(auto card:dashboardCards)paintVisibleCard(card);
+   paintVisibleCard(dashboardActivity);
   }
   EndPaint(window,&paint);
  }
  bool dashboardPaintChart(const DRAWITEMSTRUCT& item){
   HDC dc=item.hDC;
   const RECT client=item.rcItem;
-  FillRect(dc,&client,surfaceBrush);
+  FillRect(dc,&client,formCardBrush);
   const auto& buckets=dashboardSummary.buckets;
   if(buckets.empty()||!dashboardHasActivity())return true;
   const int saved=SaveDC(dc);
@@ -457,7 +465,7 @@
   SelectObject(dc,smallFont);
   TEXTMETRICW metrics{};
   GetTextMetricsW(dc,&metrics);
-  const int inset=px(8),lineHeight=metrics.tmHeight+px(4);
+  const int inset=px(6),lineHeight=metrics.tmHeight+px(5);
   std::uint64_t peak=1;
   for(const auto& bucket:buckets)peak=std::max(peak,bucket.counts.completed+bucket.counts.skipped);
   // Round the top tick to a multiple of two to keep the middle tick integral.
@@ -473,52 +481,58 @@
   const int baseline=plot.bottom-1;
   HGDIOBJ grid=GetStockObject(DC_PEN);
   SelectObject(dc,grid);
+  const auto gridColor=colors.contrast?colors.line:cardBorderColor();
   for(int i=0;i<3;++i){
    int y=baseline-(plotHeight-1)*i/2;
-   SetDCPenColor(dc,i==0?colors.secondary:colors.line);
+   SetDCPenColor(dc,i==0?colors.secondary:gridColor);
    MoveToEx(dc,plot.left,y,nullptr);
    LineTo(dc,plot.right,y);
    text(dc,std::to_wstring(maximum*i/2),{client.left+inset,y-lineHeight/2,plot.left-inset,y+lineHeight/2},
-    smallFont,colors.foreground,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
+    smallFont,colors.secondary,DT_RIGHT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
   }
-  // Patterns preserve the outcome distinction with arbitrary custom accents and system high contrast.
-  COLORREF completed=colors.breakAccent;
-  if(theme::contrastRatio(themeColor(completed),themeColor(colors.surface))<3.0)completed=colors.foreground;
-  COLORREF skipped=colors.workAccent;
-  if(theme::contrastRatio(themeColor(skipped),themeColor(colors.surface))<3.0)skipped=colors.foreground;
-  HBRUSH ink=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
-  HBRUSH stripes=CreateHatchBrush(HS_FDIAGONAL,skipped);
   const int count=int(buckets.size());
-  for(int i=0;i<count;++i){
-   const int first=plot.left+plotWidth*i/count,last=plot.left+plotWidth*(i+1)/count;
-   const int barGap=std::min(px(4),std::max(0,(last-first-2)/3));
-   const int barWidth=std::clamp(last-first-2*barGap,1,px(72));
-   const int left=first+(last-first-barWidth)/2,right=left+barWidth;
-   const auto& counts=buckets[std::size_t(i)].counts;
-   auto pixels=[&](std::uint64_t amount){
-    return amount?std::max(1,int((plotHeight-1)*amount/maximum)):0;
+  {
+   auto chartAccent=[&](COLORREF candidate){
+    const auto adjusted=theme::readableAccentText(themeColor(candidate),themeColor(formCardColor()),3.0);
+    return fluent::color(nativeColor(adjusted));
    };
-   const int middle=baseline-pixels(counts.completed);
-   const int top=baseline-pixels(counts.completed+counts.skipped);
-   RECT filled{left,middle,right,baseline};
-   SetDCBrushColor(dc,completed);
-   if(counts.completed)FillRect(dc,&filled,ink);
-   if(counts.skipped){
-    RECT striped{left,std::min(top,middle-1),right,middle};
-    SetBkColor(dc,colors.surface);
-    SetBkMode(dc,OPAQUE);
-    if(stripes)FillRect(dc,&striped,stripes);
-    SetDCBrushColor(dc,skipped);
-    FrameRect(dc,&striped,ink);
-   }
-   if(i==dashboardSelected){
-    RECT marker{first,baseline+1,last,baseline+px(3)};
-    SetDCBrushColor(dc,colors.foreground);
-    FillRect(dc,&marker,ink);
+   Gdiplus::Graphics graphics(dc);
+   graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+   const auto skipped=chartAccent(colors.workAccent);
+   Gdiplus::SolidBrush completedBrush(chartAccent(colors.breakAccent));
+   // The texture distinguishes outcomes even when both custom accents match.
+   Gdiplus::HatchBrush skippedBrush(Gdiplus::HatchStyleForwardDiagonal,skipped,fluent::color(formCardColor()));
+   Gdiplus::Pen skippedBorder(skipped,1.0f);
+   Gdiplus::SolidBrush marker(fluent::color(colors.systemContrast?colors.focus:colors.foreground));
+   for(int i=0;i<count;++i){
+    const int first=plot.left+plotWidth*i/count,last=plot.left+plotWidth*(i+1)/count;
+    const int slot=last-first;
+    if(slot<=0)continue;
+    const int gap=std::min(px(5),std::max(0,(slot-2)/3));
+    const float width=float(std::clamp(slot-2*gap,1,px(44)));
+    const float left=float(first)+(float(slot)-width)/2.f;
+    const auto& totals=buckets[std::size_t(i)].counts;
+    auto pixels=[&](std::uint64_t amount){return float((plotHeight-1)*double(amount)/double(maximum));};
+    const float middle=float(baseline)-pixels(totals.completed);
+    const float top=float(baseline)-pixels(totals.completed+totals.skipped);
+    auto bar=[&](Gdiplus::Brush& brush,float y,float height,bool rounded){
+     const float diameter=std::min({float(px(6)),width,height});
+     if(rounded&&diameter>=2.0f&&!colors.contrast){
+      Gdiplus::GraphicsPath shape;
+      roundedRect(shape,left,y,width,height,diameter);
+      graphics.FillPath(&brush,&shape);
+      if(totals.skipped)graphics.DrawPath(&skippedBorder,&shape);
+     }else{
+      graphics.FillRectangle(&brush,left,y,width,height);
+      if(rounded&&totals.skipped)graphics.DrawRectangle(&skippedBorder,left,y,width,height);
+     }
+    };
+    if(totals.completed)bar(completedBrush,middle,std::max(1.f,float(baseline)-middle),!totals.skipped);
+    if(totals.skipped)bar(skippedBrush,std::min(top,middle-1.f),std::max(1.f,middle-top),true);
+    if(i==dashboardSelected)graphics.FillRectangle(&marker,left,float(baseline+px(2)),width,float(px(2)));
    }
   }
-  if(stripes)DeleteObject(stripes);
-  const int labelTop=baseline+px(4);
+  const int labelTop=baseline+px(5);
   const auto first=dashboardBucketName(buckets.front(),true),last=dashboardBucketName(buckets.back(),true);
   const auto flags=DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX;
   if(count==1){
@@ -584,16 +598,25 @@
     if(LOWORD(w)==StatisticsChart&&HIWORD(w)==STN_CLICKED)a.dashboardChartClick();
     else a.dashboardCommand(LOWORD(w),HIWORD(w));
     return 0;
-   case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));
+   case WM_NOTIFY:{
+    auto* note=reinterpret_cast<NMHDR*>(l);
+    const bool onCard=note&&(note->idFrom==StatisticsApply||note->idFrom==StatisticsDay);
+    std::optional<fluent::Icon> icon;
+    if(note&&note->idFrom==StatisticsCalendar)icon=fluent::Icon::Calendar;
+    else if(note&&note->idFrom==StatisticsExport)icon=fluent::Icon::Export;
+    return a.drawButton(note,onCard?a.formCardBrush:nullptr,icon);
+   }
    case WM_CTLCOLORSTATIC:{
     HWND child=reinterpret_cast<HWND>(l);
     const int id=GetDlgCtrlID(child);
-    if(id>=StatisticsCompletedLabel&&id<=StatisticsTimeValue){
+    if(id>=StatisticsPeriodLabel&&id<=StatisticsStatus){
+     const bool muted=id==StatisticsRange||id==StatisticsLegend||id==StatisticsBucketValue||id==StatisticsStatus||
+      (id>=StatisticsCompletedLabel&&id<=StatisticsTimeLabel&&(id-StatisticsCompletedLabel)%2==0);
      HDC dc=reinterpret_cast<HDC>(w);
-     SetTextColor(dc,a.colors.foreground);
-     SetBkColor(dc,a.colors.surface);
+     SetTextColor(dc,muted?a.colors.secondary:a.colors.foreground);
+     SetBkColor(dc,a.formCardColor());
      SetBkMode(dc,OPAQUE);
-     return reinterpret_cast<LRESULT>(a.surfaceBrush);
+     return reinterpret_cast<LRESULT>(a.formCardBrush);
     }
     return a.color(reinterpret_cast<HDC>(w),child,false,true);
    }
