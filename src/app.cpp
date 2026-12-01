@@ -528,6 +528,14 @@ public:
    const int scale=int(GetDpiForWindow(h));
    const int unit=std::max(1,MulDiv(1,scale,96));
    const int middle=(bounds.top+bounds.bottom)/2;
+   if(bounds.right>2&&bounds.bottom>2){
+    Gdiplus::Graphics graphics(dc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath shape;
+    roundedRect(shape,.5f,.5f,float(bounds.right-1),float(bounds.bottom-1),float(6*unit));
+    Gdiplus::Pen outline(fluent::color(a.cardBorderColor()),float(unit));
+    graphics.DrawPath(&outline,&shape);
+   }
    HPEN line=CreatePen(PS_SOLID,unit,a.cardBorderColor());
    HPEN arrow=CreatePen(PS_SOLID,std::max(1,2*unit),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
    const int saved=SaveDC(dc);
