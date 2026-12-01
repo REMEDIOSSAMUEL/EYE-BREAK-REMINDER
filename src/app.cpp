@@ -684,6 +684,13 @@ public:
    if(message==WM_PAINT)EndPaint(h,&paint);
    return 0;
   }
+  if(message==WM_SETTEXT&&!a.colors.systemContrast){
+   // Native STATIC paints the new text synchronously. Repaint this child
+   // through DirectWrite even when the shared heading has not moved.
+   const auto result=DefSubclassProc(h,message,w,l);
+   if(result&&IsWindow(h))InvalidateRect(h,nullptr,FALSE);
+   return result;
+  }
   if(message==WM_ERASEBKGND&&!a.colors.systemContrast)return 1;
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,headingTextProc,id);
   return DefSubclassProc(h,message,w,l);
@@ -1910,7 +1917,14 @@ public:
    if(tickEngine)tickTimer();
    bool changed=updateAccessibleTimer();
    if(changed&&!hidden&&page==0){const RECT ring=ringBounds();InvalidateRect(main,&ring,FALSE);}
-   if(breakWindow){HWND count=GetDlgItem(breakWindow,COUNTDOWN);if(count){wchar_t previous[32]{};GetWindowTextW(count,previous,32);if(timerPresentation.countdown!=previous)SetWindowTextW(count,timerPresentation.countdown.c_str());InvalidateRect(breakWindow,nullptr,FALSE);}}
+   if(const HWND reminder=breakWindow){
+    if(HWND count=GetDlgItem(reminder,COUNTDOWN)){
+     wchar_t previous[32]{};GetWindowTextW(count,previous,32);
+     if(timerPresentation.countdown!=previous&&SetWindowTextW(count,timerPresentation.countdown.c_str())&&IsWindow(count))
+      InvalidateRect(count,nullptr,FALSE);
+     if(IsWindow(reminder))InvalidateRect(reminder,nullptr,FALSE);
+    }
+   }
   }
  void updateScheduleStatus(){HWND h=find(SCHEDULE_STATUS);if(!h)return;auto text=scheduleStatus();if(text==windowText(h))return;SetWindowTextW(h,text.c_str());if(page==2&&settingsSection==SCHEDULE_SECTION)layoutSettings();}
  // Wall-clock or time-zone change (announced by Windows, or found by the once-a-minute check): re-evaluate the schedule.
