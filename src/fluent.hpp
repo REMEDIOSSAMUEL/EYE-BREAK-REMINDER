@@ -1,5 +1,6 @@
 #pragma once
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <iterator>
 
@@ -46,6 +47,44 @@ public:
 
 inline Gdiplus::Color color(COLORREF value) {
     return {255, GetRValue(value), GetGValue(value), GetBValue(value)};
+}
+
+inline LRESULT CALLBACK captionIconProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+
+// Use a fresh resource-sized handle on each DPI transition. LR_SHARED can
+// return a previously cached icon with the wrong dimensions for this monitor.
+inline void setCaptionIcon(HWND window, UINT dpi) {
+    if (!window || !dpi) return;
+    HICON image = nullptr;
+    const int width = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+    const int height = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+    const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(window, GWLP_HINSTANCE));
+    if (width <= 0 || height <= 0 || FAILED(LoadIconWithScaleDown(
+        module, MAKEINTRESOURCEW(1), width, height, &image)) || !image) return;
+    constexpr UINT_PTR subclass = 1;
+    DWORD_PTR old = 0;
+    GetWindowSubclass(window, captionIconProc, subclass, &old);
+    if (!SetWindowSubclass(window, captionIconProc, subclass, reinterpret_cast<DWORD_PTR>(image))) {
+        DestroyIcon(image);
+        return;
+    }
+    SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(image));
+    if (old) DestroyIcon(reinterpret_cast<HICON>(old));
+}
+
+inline LRESULT CALLBACK captionIconProc(HWND window, UINT message, WPARAM w, LPARAM l,
+                                       UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(window, captionIconProc, id);
+        const auto result = DefSubclassProc(window, message, w, l);
+        DestroyIcon(reinterpret_cast<HICON>(data));
+        return result;
+    }
+    const auto result = DefSubclassProc(window, message, w, l);
+    DWORD_PTR current = 0;
+    if (message == WM_DPICHANGED && GetWindowSubclass(window, captionIconProc, id, &current))
+        setCaptionIcon(window, HIWORD(w));
+    return result;
 }
 
 // Explicit caption and text colours must agree when Windows changes the

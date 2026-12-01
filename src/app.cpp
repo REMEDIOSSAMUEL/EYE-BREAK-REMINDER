@@ -949,7 +949,18 @@ public:
     SetTimer(state.window,UPDATE_MODAL_BREAK_TIMER,250,nullptr);
    return true;
   }
-  static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;SetDialogDpiChangeBehavior(hwnd,DDC_DISABLE_ALL,DDC_DISABLE_ALL);state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}return TRUE;}if(!state)return FALSE;
+  static void ownModalDpiLayout(HWND dialog){
+   // Older MinGW import libraries omit this Windows 11 system export.
+   static const auto setBehavior=[]{
+    const auto address=GetProcAddress(GetModuleHandleW(L"user32.dll"),"SetDialogDpiChangeBehavior");
+    decltype(&SetDialogDpiChangeBehavior) procedure=nullptr;
+    static_assert(sizeof(procedure)==sizeof(address));
+    std::memcpy(&procedure,&address,sizeof(procedure));
+    return procedure;
+   }();
+   if(setBehavior)setBehavior(dialog,DDC_DISABLE_ALL,DDC_DISABLE_ALL);
+  }
+  static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;ownModalDpiLayout(hwnd);state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}return TRUE;}if(!state)return FALSE;
    switch(message){case WM_SIZE:if(!state->changingDpi)layoutModal(*state);return TRUE;
     case WM_DPICHANGED:{
      state->changingDpi=true;
@@ -1021,6 +1032,7 @@ public:
   }
   static bool runUpdateModal(UpdateModalState&state){HWND owner=state.owner->main;const bool ownerEnabled=owner&&IsWindowEnabled(owner);if(ownerEnabled)EnableWindow(owner,FALSE);HWND dialog=CreateDialogParamW(state.owner->instance,MAKEINTRESOURCEW(UPDATE_MODAL_TEMPLATE),owner,updateModalProc,reinterpret_cast<LPARAM>(&state));if(!dialog||state.finished){testUpdateDiagnostic(dialog?"modal-initialization-failed\n":"modal-creation-failed\n");if(dialog&&IsWindow(dialog))DestroyWindow(dialog);if(ownerEnabled)EnableWindow(owner,TRUE);return false;}
    SendMessageW(dialog,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(state.owner->icon));
+   fluent::setCaptionIcon(dialog,GetDpiForWindow(dialog));
    const int corners=2;DwmSetWindowAttribute(dialog,33,&corners,sizeof(corners));
    const bool simple=state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm;
    if(simple)SetWindowTextW(dialog,L"Eye Break Reminder");
@@ -2217,7 +2229,8 @@ public:
   int w=int((settings.mode==1?440:580)*monitorDpi/96*textScale),h=int((settings.mode==1?500:480)*monitorDpi/96);
   if(settings.mode==2){work=monitor.bounds;w=work.right-work.left;h=work.bottom-work.top;}else {w=std::min(w,int(work.right-work.left));h=std::min(h,int(work.bottom-work.top));}
   SetWindowPos(breakWindow,nullptr,work.left+(work.right-work.left-w)/2,work.top+(work.bottom-work.top-h)/2,w,h,SWP_NOZORDER);
-  SendMessageW(breakWindow,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));SendMessageW(breakWindow,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icon));
+  SendMessageW(breakWindow,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));
+  fluent::setCaptionIcon(breakWindow,GetDpiForWindow(breakWindow));
   // Snoozing schedules an automatic reminder, so a break outside operating hours offers no snooze.
   breakSnooze=settings.snooze&&!engine->snapshot().held;
   auto button=[&](const wchar_t* name,int id){HWND child=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|(id==COMPLETE?BS_DEFPUSHBUTTON:BS_PUSHBUTTON)|BS_MULTILINE,0,0,0,0,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);update_accessibility::attachButton(child);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(breakFont),TRUE);return child;};button(L"I'm back",COMPLETE);button(L"Skip",SKIP);if(breakSnooze){button(L"Snooze 1 min",SNOOZE1);button(L"Snooze 3 min",SNOOZE3);button(L"Snooze 5 min",SNOOZE5);}
@@ -2474,10 +2487,10 @@ public:
    INITCOMMONCONTROLSEX common{sizeof(common),ICC_STANDARD_CLASSES|ICC_LISTVIEW_CLASSES|ICC_UPDOWN_CLASS|ICC_BAR_CLASSES|ICC_DATE_CLASSES};InitCommonControlsEx(&common);icon=LoadIconW(instance,MAKEINTRESOURCEW(1));
   smallIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(1),IMAGE_ICON,
    GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
-  WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);cls.hInstance=instance;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hIcon=icon;cls.hIconSm=smallIcon?smallIcon:icon;cls.style=0;cls.lpfnWndProc=mainProc;cls.lpszClassName=CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=breakProc;cls.lpszClassName=BREAK_CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=paneProc;cls.lpszClassName=L"EyeBreakReminder.Settings";RegisterClassExW(&cls);cls.style=0;
+  WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);cls.hInstance=instance;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hIcon=cls.hIconSm=icon;cls.style=0;cls.lpfnWndProc=mainProc;cls.lpszClassName=CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=breakProc;cls.lpszClassName=BREAK_CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=paneProc;cls.lpszClassName=L"EyeBreakReminder.Settings";RegisterClassExW(&cls);cls.style=0;
   cls.lpfnWndProc=DefWindowProcW;cls.lpszClassName=TRAY_MENU_CLASS;RegisterClassExW(&cls);
   trayMenuOwner=CreateWindowExW(WS_EX_TOOLWINDOW,TRAY_MENU_CLASS,L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);if(!trayMenuOwner)throw std::runtime_error("Tray menu window unavailable");
-  main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);
+  main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);fluent::setCaptionIcon(main,dpi);
   auto list=monitors();Monitor selected=preferred(settings,main);for(auto&m:list)if(settings.x>=m.work.left&&settings.x<m.work.right&&settings.y>=m.work.top&&settings.y<m.work.bottom)selected=m;RECT work=selected.work;
   // Locate the hidden HWND on the target display before converting persisted 96-DPI dimensions.
   SetWindowPos(main,nullptr,work.left,work.top,1,1,SWP_NOZORDER|SWP_NOACTIVATE);

@@ -19,15 +19,17 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - name: Build the development executable
+      - name: Build the development executable and installer
         run: |
           sudo apt-get -o Acquire::Retries=3 update
-          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends --yes make g++-mingw-w64-x86-64-posix
-          make release/EyeBreakReminder.exe CROSS_CXX=x86_64-w64-mingw32-g++-posix
+          sudo apt-get -o Acquire::Retries=3 install --no-install-recommends --yes make g++-mingw-w64-x86-64-posix nsis
+          make release/EyeBreakReminder-Setup-x64.exe CROSS_CXX=x86_64-w64-mingw32-g++-posix
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         with:
-          name: dpi-development-executable
-          path: release/EyeBreakReminder.exe
+          name: dpi-development-package
+          path: |
+            release/EyeBreakReminder.exe
+            release/EyeBreakReminder-Setup-x64.exe
           if-no-files-found: error
           retention-days: 3
 
@@ -41,7 +43,7 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
-          name: dpi-development-executable
+          name: dpi-development-package
           path: successor
       - name: Compare the published and development executables at supported modes
         shell: pwsh
@@ -50,7 +52,10 @@ jobs:
           $null = New-Item -ItemType Directory (Split-Path $baseline)
           $url = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.1/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Invoke-WebRequest $url -OutFile $baseline
-          ./tests/windows_dpi_evidence.ps1 -PublishedExecutable $baseline -DevelopmentExecutable successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/dpi-evidence"
+          $setup = Join-Path (Split-Path $baseline) 'EyeBreakReminder-Setup-x64.exe'
+          $setupUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.1/EyeBreakReminder-Setup-x64.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Invoke-WebRequest $setupUrl -OutFile $setup
+          ./tests/windows_dpi_evidence.ps1 -PublishedExecutable $baseline -DevelopmentExecutable successor/EyeBreakReminder.exe -PublishedInstaller $setup -DevelopmentInstaller successor/EyeBreakReminder-Setup-x64.exe -EvidenceDirectory "$env:RUNNER_TEMP/dpi-evidence"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:

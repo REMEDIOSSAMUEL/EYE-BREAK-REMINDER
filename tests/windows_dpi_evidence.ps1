@@ -1,6 +1,8 @@
 param(
   [Parameter(Mandatory)][string]$PublishedExecutable,
   [Parameter(Mandatory)][string]$DevelopmentExecutable,
+  [Parameter(Mandatory)][string]$PublishedInstaller,
+  [Parameter(Mandatory)][string]$DevelopmentInstaller,
   [Parameter(Mandatory)][string]$EvidenceDirectory
 )
 $ErrorActionPreference = 'Stop'
@@ -15,6 +17,14 @@ if (-not $evidence.StartsWith($runnerRoot,[StringComparison]::OrdinalIgnoreCase)
 }
 $published = (Resolve-Path -LiteralPath $PublishedExecutable).Path
 $development = (Resolve-Path -LiteralPath $DevelopmentExecutable).Path
+$publishedSetup = (Resolve-Path -LiteralPath $PublishedInstaller).Path
+$developmentSetup = (Resolve-Path -LiteralPath $DevelopmentInstaller).Path
+$installerHash = 'c6be9c3ccaa08616aaf632f99488d3f62c61d21e5d780920124304636a427a20'
+if ((Get-FileHash -LiteralPath $publishedSetup).Hash -ine $installerHash -or
+    (Get-Item -LiteralPath $publishedSetup).Length -ne 1501645 -or
+    (Get-Item -LiteralPath $publishedSetup).VersionInfo.ProductVersion -cne '2.0.1') {
+  throw 'Published v2.0.1 installer identity mismatch.'
+}
 $publishedHash = '934b1016bf3f949b51981ddcd540bd24b810fa0c9107bfa8899c4864972ffb6e'
 if ((Get-FileHash -LiteralPath $published).Hash -ine $publishedHash -or (Get-Item -LiteralPath $published).Length -ne 2832896) {
   throw 'Published v2.0.1 standalone executable identity mismatch.'
@@ -22,6 +32,9 @@ if ((Get-FileHash -LiteralPath $published).Hash -ine $publishedHash -or (Get-Ite
 $developmentVersion = (Get-Content (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()
 if ((Get-Item -LiteralPath $development).VersionInfo.ProductVersion -cne $developmentVersion) {
   throw 'Development executable version mismatch.'
+}
+if ((Get-Item -LiteralPath $developmentSetup).VersionInfo.ProductVersion -cne $developmentVersion) {
+  throw 'Development installer version mismatch.'
 }
 $profileRoot = [IO.Path]::GetFullPath([Environment]::GetFolderPath('LocalApplicationData'))
 $profile = Join-Path $profileRoot 'EyeBreakReminder'
@@ -53,6 +66,7 @@ $attempts = [Collections.Generic.List[object]]::new()
 $mixedDpi = [Collections.Generic.List[object]]::new()
 $scaleTransitions = [Collections.Generic.List[object]]::new()
 $scaleAttempts = [Collections.Generic.List[object]]::new()
+$installerCaptures = [Collections.Generic.List[object]]::new()
 $requestedModes = @('1366x768','1920x1080','2560x1440','3840x2160')
 $original = $null
 $createdProfile = $false
@@ -147,6 +161,60 @@ function Select-ScaleOption($Item) {
   throw 'The Windows Scale option does not expose SelectionItem or Invoke.'
 }
 
+function Capture-InstallerBranding([string]$Label,[int]$Dpi,[Drawing.Rectangle]$DisplayBounds) {
+  $installer = if ($Label -ceq 'published') { $publishedSetup } else { $developmentSetup }
+  $preview = Start-Process -FilePath $installer -WorkingDirectory (Split-Path -Parent $installer) -PassThru
+  $result = [ordered]@{
+    Executable=$Label
+    InstallerSha256=(Get-FileHash -LiteralPath $installer).Hash.ToLowerInvariant()
+    WindowDpi=$null
+    Welcome=$null
+    Header=$null
+    Limitation=$null
+  }
+  try {
+    Wait-For { [EBR_DISPLAY_NATIVE]::FindProcessWindow($preview.Id,'#32770') -ne [IntPtr]::Zero } "$Label installer wizard"
+    $window = [EBR_DISPLAY_NATIVE]::FindProcessWindow($preview.Id,'#32770')
+    $result.WindowDpi = [EbrReminderFixture]::GetDpiForWindow($window)
+    if ($result.WindowDpi -ne $Dpi) { throw "Installer HWND reported $($result.WindowDpi) DPI, expected $Dpi." }
+    Wait-For {
+      $null = [EbrReminderFixture]::Activate($window)
+      [EbrReminderFixture]::GetForegroundWindow() -eq $window
+    } "$Label installer foreground"
+    Start-Sleep -Milliseconds 200
+    $rect = [EBR_DISPLAY_NATIVE]::Bounds($window)
+    $bounds = [Drawing.Rectangle]::FromLTRB($rect.Left,$rect.Top,$rect.Right,$rect.Bottom)
+    if (-not $DisplayBounds.Contains($bounds)) { throw 'Installer wizard is partly outside the display bounds.' }
+    $welcomeName = "$Label-installer-150-percent-welcome"
+    Capture $welcomeName $bounds
+    $result.Welcome = "$welcomeName.png"
+    $next = @([EbrReminderFixture]::Children($window) | Where-Object {
+      [EbrReminderFixture]::IsWindowVisible($_) -and
+      [EbrReminderFixture]::Class($_) -ceq 'Button' -and
+      [EbrReminderFixture]::Text($_) -match '^\s*&?Next\s*>?\s*$'
+    })
+    if ($next.Count -ne 1) { throw 'Welcome page did not expose one Next button.' }
+    $null = [EbrReminderFixture]::Send($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-For {
+      @([EbrReminderFixture]::Children($window) | Where-Object {
+        [EbrReminderFixture]::IsWindowVisible($_) -and [EbrReminderFixture]::Text($_).Contains('Choose Install Location')
+      }).Count -gt 0
+    } "$Label installer directory heading"
+    Start-Sleep -Milliseconds 200
+    $headerName = "$Label-installer-150-percent-header"
+    Capture $headerName $bounds
+    $result.Header = "$headerName.png"
+  } catch {
+    $result.Limitation = $_.Exception.Message
+    Write-Host ('Installer branding capture limitation for {0}: {1}' -f $Label,$result.Limitation)
+  } finally {
+    # The preview only advances to the directory page and never invokes Install.
+    if (-not $preview.HasExited) { Stop-Process -Id $preview.Id -Force; $null=$preview.WaitForExit(3000) }
+    $preview.Dispose()
+    $installerCaptures.Add([pscustomobject]$result)
+  }
+}
+
 function Test-EffectiveScale([string]$Label,[IntPtr]$Main,[Drawing.Rectangle]$DisplayBounds) {
   $originalDpi = [EbrReminderFixture]::GetDpiForWindow($Main)
   $originalPercent = [Math]::Round(100*$originalDpi/96)
@@ -200,6 +268,7 @@ function Test-EffectiveScale([string]$Label,[IntPtr]$Main,[Drawing.Rectangle]$Di
         Start-Sleep -Milliseconds 180
         Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-settings" $DisplayBounds
         $transition.ScreenshotStatus = 'Captured'
+        if ($percent -eq 150) { Capture-InstallerBranding $Label $expectedDpi $DisplayBounds }
       } catch {
         $transition.ScreenshotStatus = $_.Exception.Message
         Write-Host ('Native DPI changed but desktop capture for {0} at {1}% was incomplete: {2}' -f $Label,$percent,$transition.ScreenshotStatus)
@@ -396,6 +465,7 @@ try {
     MonitorMoves=$mixedDpi
     EffectiveScaleAttempts=$scaleAttempts
     EffectiveScaleTransitions=$scaleTransitions
+    InstallerBrandingCaptures=$installerCaptures
     DisplayScaleMethod='Observed HWND DPI. Built-in Windows Settings Scale options were attempted at 1080p when available or at the original mode. No simulated DPI or text-scale preference changes.'
     CaptureMethod='Direct screen pixels in PNG at each reported display mode. Countdown crops retain source pixel dimensions.'
   } | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath (Join-Path $evidence 'display-dpi-results.json') -Encoding UTF8

@@ -53,8 +53,47 @@ public static class EbrMotion {
     public uint State0, State1, State2, State3, State4, State5;
   }
   [DllImport("user32.dll")] public static extern bool GetScrollBarInfo(IntPtr window, int objectId, ref ScrollBar info);
-  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
-  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [StructLayout(LayoutKind.Sequential)] public struct ScrollRange {
+    public uint Size, Mask;
+    public int Min, Max;
+    public uint Page;
+    public int Position, TrackPosition;
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct Point {
+    public int X, Y;
+    public Point(int x, int y) { X = x; Y = y; }
+  }
+  [StructLayout(LayoutKind.Sequential)] public struct GuiThreadInfo {
+    public uint Size, Flags;
+    public IntPtr Active, Focus, Capture, MenuOwner, MoveSize, Caret;
+    public int CaretLeft, CaretTop, CaretRight, CaretBottom;
+  }
+  [StructLayout(LayoutKind.Sequential)] private struct MouseInput {
+    public int X, Y;
+    public uint Data, Flags, Time;
+    public UIntPtr Extra;
+  }
+  [StructLayout(LayoutKind.Sequential)] private struct Input {
+    public uint Type;
+    public MouseInput Mouse;
+  }
+  [DllImport("user32.dll")] public static extern bool GetScrollInfo(IntPtr window, int bar, ref ScrollRange range);
+  [DllImport("user32.dll")] public static extern IntPtr WindowFromPoint(Point point);
+  [DllImport("user32.dll")] public static extern bool GetCursorPos(out Point point);
+  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr window, IntPtr process);
+  [DllImport("user32.dll")] public static extern bool GetGUIThreadInfo(uint thread, ref GuiThreadInfo info);
+  [DllImport("user32.dll")] private static extern int GetSystemMetrics(int index);
+  [DllImport("user32.dll", SetLastError=true)] private static extern uint SendInput(uint count, Input[] inputs, int size);
+  public static bool InjectMouse(int x, int y, uint flags) {
+    var input = new Input();
+    if ((flags & 1) != 0) {
+      input.Mouse.X = (int)((x - GetSystemMetrics(76) + .5) * 65536 / GetSystemMetrics(78));
+      input.Mouse.Y = (int)((y - GetSystemMetrics(77) + .5) * 65536 / GetSystemMetrics(79));
+      flags |= 0xE000; // ABSOLUTE | VIRTUALDESK | MOVE_NOCOALESCE
+    }
+    input.Mouse.Flags = flags;
+    return SendInput(1, new[] { input }, Marshal.SizeOf(typeof(Input))) == 1;
+  }
   [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
   public static extern bool ReadPreference(uint action, uint parameter, out int value, uint flags);
   [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
@@ -225,6 +264,7 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
   $process = $script:app
   $pressed = $false
   $observations = [Collections.Generic.List[object]]::new()
+  $drag = $null
   $animation = 0
   $animationKnown = [EbrMotion]::ReadPreference(0x1042,0,[ref]$animation,0)
   try {
@@ -237,18 +277,63 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
     }
     $null = [EbrReminderFixture]::Send($Window,0x0115,[IntPtr]6,[IntPtr]::Zero)
     if ($Thumb) {
+      $drag = [ordered]@{ Status='Unavailable'; TargetWindow=$Window.ToInt64(); HitWindow=$null; HitTest=$null }
+      $root = $script:main
+      $null = [EbrReminderFixture]::Activate($root)
+      Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $root } "foreground for $Name"
       $bar = [EbrMotion+ScrollBar]::new()
       $bar.Size = [Runtime.InteropServices.Marshal]::SizeOf($bar)
-      if (-not [EbrMotion]::GetScrollBarInfo($Window,-5,[ref]$bar) -or
-          ($bar.State0 -band 0x8000) -or $bar.ThumbBottom -le $bar.ThumbTop) {
-        Write-Warning "The scrollbar thumb is unavailable on $Name."
-        return
+      $range = [EbrMotion+ScrollRange]::new()
+      $range.Size = [Runtime.InteropServices.Marshal]::SizeOf($range)
+      $range.Mask = 0x17 # SIF_RANGE | SIF_PAGE | SIF_POS | SIF_TRACKPOS
+      if (-not [EbrMotion]::GetScrollInfo($Window,1,[ref]$range)) {
+        throw "Scrollbar range is unavailable on $Name."
       }
-      $barX = [int](($bar.Left+$bar.Right)/2)
-      $barY = $bar.Top + [int](($bar.ThumbTop+$bar.ThumbBottom)/2)
-      $null = [EbrMotion]::SetCursorPos($barX,$barY)
-      [EbrMotion]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+      $minimum = $range.Min
+      Wait-For { [EbrMotion]::GetScrollPos($Window,1) -eq $minimum } "scrollbar settled at start for $Name"
+      if (-not [EbrMotion]::GetScrollBarInfo($Window,-5,[ref]$bar) -or
+          -not [EbrMotion]::GetScrollInfo($Window,1,[ref]$range)) {
+        throw "Scrollbar geometry or range is unavailable on $Name."
+      }
+      $barX = [int][Math]::Floor(($bar.Left+$bar.Right)/2)
+      $barY = $bar.Top + [int][Math]::Floor(($bar.ThumbTop+$bar.ThumbBottom)/2)
+      $distance = $bar.Bottom-$bar.Top-$bar.Line-$bar.ThumbBottom
+      $drag.Bar = [ordered]@{ Left=$bar.Left; Top=$bar.Top; Right=$bar.Right; Bottom=$bar.Bottom
+        ArrowHeight=$bar.Line; ThumbTop=$bar.ThumbTop; ThumbBottom=$bar.ThumbBottom; WindowState=$bar.State0; ThumbState=$bar.State3 }
+      $drag.Range = [ordered]@{ Minimum=$range.Min; Maximum=$range.Max; Page=$range.Page; InitialPosition=$range.Position }
+      $drag.Start = [ordered]@{ X=$barX; Y=$barY }
+      $drag.AvailableTravelPixels = $distance
+      if (($bar.State0 -band 0x18001) -or ($bar.State3 -band 0x18001) -or
+          $bar.ThumbBottom -le $bar.ThumbTop -or $distance -le 0 -or
+          $range.Max-$range.Min+1 -le $range.Page) {
+        throw "The native scrollbar has no draggable range on $Name."
+      }
+      $startPoint = [EbrMotion+Point]::new($barX,$barY)
+      $drag.HitWindow = [EbrMotion]::WindowFromPoint($startPoint).ToInt64()
+      $hitParam = [IntPtr](($barY -shl 16) -bor ($barX -band 0xffff))
+      $drag.HitTest = [EbrReminderFixture]::Send($Window,0x0084,[IntPtr]::Zero,$hitParam).ToInt64()
+      if ($drag.HitWindow -ne $Window.ToInt64() -or $drag.HitTest -ne 7) {
+        throw "The computed thumb point on $Name did not hit the expected native vertical scrollbar."
+      }
+      if (-not [EbrMotion]::InjectMouse($barX,$barY,1)) { throw "Mouse move injection failed for $Name." }
+      $cursor = [EbrMotion+Point]::new()
+      Wait-For { [EbrMotion]::GetCursorPos([ref]$cursor) -and $cursor.X -eq $barX -and $cursor.Y -eq $barY } "cursor over native thumb for $Name"
+      if (-not [EbrMotion]::InjectMouse(0,0,2)) { throw "Mouse button down injection failed for $Name." }
       $pressed = $true
+      $thread = [EbrMotion]::GetWindowThreadProcessId($Window,[IntPtr]::Zero)
+      $gui = [EbrMotion+GuiThreadInfo]::new()
+      $gui.Size = [Runtime.InteropServices.Marshal]::SizeOf($gui)
+      $deadline = [Diagnostics.Stopwatch]::StartNew()
+      do {
+        if ([EbrMotion]::GetGUIThreadInfo($thread,[ref]$gui)) {
+          $drag.CaptureWindow = $gui.Capture.ToInt64()
+          $drag.GuiFlags = $gui.Flags
+          if ($gui.Capture -eq $Window) { break }
+        }
+        Start-Sleep -Milliseconds 10
+      } while ($deadline.ElapsedMilliseconds -lt 500)
+      if ($gui.Capture -ne $Window) { throw "Native scrollbar did not capture the mouse on $Name." }
+      $drag.Status = 'Captured'
     }
     $process.Refresh()
     $initialCpu = $process.TotalProcessorTime.TotalMilliseconds
@@ -259,6 +344,7 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
     $x = [int](($bounds.Left + $bounds.Right) / 2)
     $y = [int](($bounds.Top + $bounds.Bottom) / 2)
     $point = [IntPtr](($y -shl 16) -bor ($x -band 0xffff))
+    $observedBounds = [EbrReminderFixture+Rect]::new()
     while ($clock.Elapsed.TotalMilliseconds -lt 1350) {
       $now = $clock.Elapsed.TotalMilliseconds
       $delta = 0
@@ -267,18 +353,34 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
         $null = [EbrMotion]::SetWindowPos($Window,[IntPtr]::Zero,0,0,
           [int]($bounds.Right-$bounds.Left-140*$fraction),[int]($bounds.Bottom-$bounds.Top-160*$fraction),0x16)
       } elseif ($Thumb) {
-        $fraction = [Math]::Sin([Math]::PI * [Math]::Min(1,$now/1200))
-        $distance = [Math]::Max(0,$bar.Bottom-$bar.Top-$bar.Line-$bar.ThumbBottom)
-        $null = [EbrMotion]::SetCursorPos($barX,$barY+[int]($distance*$fraction))
+        $fraction = if ($now -le 650) { 0.85*$now/650 } else { 0.85-0.55*[Math]::Min(1,($now-650)/550) }
+        $requestedY = $barY + [int]($distance*$fraction)
+        if (-not [EbrMotion]::InjectMouse($barX,$requestedY,1)) { throw "Mouse drag move injection failed for $Name." }
       } elseif ($sampleIndex -lt $sampleTimes.Count -and $now -ge $sampleTimes[$sampleIndex]) {
         $delta = $deltaSequence[$sampleIndex++]
         if (-not [EbrReminderFixture]::PostMessageW($Window,0x020A,[IntPtr]($delta -shl 16),$point)) { throw "Wheel message failed for $Name" }
       }
-      $observations.Add([pscustomobject]@{Milliseconds=$now; WheelDelta=$delta; Position=[EbrMotion]::GetScrollPos($Window,1)})
+      $sample = [ordered]@{Milliseconds=$now; WheelDelta=$delta; Position=[EbrMotion]::GetScrollPos($Window,1)}
+      if ($Thumb) {
+        $sample.RequestedY = $requestedY
+        if ([EbrMotion]::GetCursorPos([ref]$cursor)) { $sample.CursorX=$cursor.X; $sample.CursorY=$cursor.Y }
+        if ([EbrMotion]::GetScrollInfo($Window,1,[ref]$range)) { $sample.TrackPosition=$range.TrackPosition }
+      } elseif ($Resize -and [EbrReminderFixture]::GetWindowRect($Window,[ref]$observedBounds)) {
+        $sample.WindowWidth = $observedBounds.Right-$observedBounds.Left
+        $sample.WindowHeight = $observedBounds.Bottom-$observedBounds.Top
+      }
+      $observations.Add([pscustomobject]$sample)
       Start-Sleep -Milliseconds (2 + 14*[int]($Resize -or $Thumb))
     }
     $clock.Stop()
-    if ($pressed) { [EbrMotion]::mouse_event(4,0,0,0,[UIntPtr]::Zero); $pressed=$false }
+    if ($pressed) {
+      if (-not [EbrMotion]::InjectMouse(0,0,4)) { throw "Mouse button release injection failed for $Name." }
+      $pressed = $false
+      $drag.PeakPosition = ($observations | Measure-Object Position -Maximum).Maximum
+      $drag.EndPosition = [EbrMotion]::GetScrollPos($Window,1)
+      $drag.Status = if ($drag.PeakPosition -gt $drag.Range.InitialPosition -and
+                        $observations[-1].Position -lt $drag.PeakPosition) { 'Verified' } else { 'Position did not follow drag in both directions' }
+    }
     $process.Refresh()
     $cpu = 100*($process.TotalProcessorTime.TotalMilliseconds-$initialCpu)/$clock.Elapsed.TotalMilliseconds
     $captured = $video -and $video.WaitForExit(10000) -and $video.ExitCode -eq 0 -and (Test-Path -LiteralPath $path)
@@ -306,13 +408,20 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
       WindowDpi=[EbrReminderFixture]::GetDpiForWindow($Window); CpuPercentOfOneCore=$cpu
       ClientAreaAnimation=$(if ($animationKnown) { $animation -ne 0 })
       CaptureRequestedFps=60; VideoCaptured=[bool]$captured; Video=$videoMetrics
-      ObservedPositionChanges=$changeCount; Samples=$observations.ToArray()
+      ObservedPositionChanges=$changeCount; Drag=$drag; Samples=$observations.ToArray()
       ActivePositionUpdateMedianMs=$(if ($sorted.Count) { $sorted[[int][Math]::Floor(($sorted.Count-1)*0.5)] })
       ActivePositionUpdateP95Ms=$(if ($sorted.Count) { $sorted[[int][Math]::Ceiling(($sorted.Count-1)*0.95)] })
       Timing='Scroll position sampling measures observed scrollbar updates. Video capture cadence and display presentation are separate.'
     } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evidence "$Name-motion.json")
+    if ($Thumb -and $drag.Status -ne 'Verified') { throw "Scrollbar drag evidence failed for $Name." }
+  } catch {
+    if ($Thumb) {
+      [ordered]@{ Error=$_.Exception.Message; Drag=$drag; Samples=$observations.ToArray() } |
+        ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evidence "$Name-drag-diagnostic.json")
+    }
+    throw
   } finally {
-    if ($pressed) { [EbrMotion]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
+    if ($pressed) { $null = [EbrMotion]::InjectMouse(0,0,4) }
     if ($video) {
       if (-not $video.HasExited) { $video.Kill(); $video.WaitForExit() }
       $video.Dispose()

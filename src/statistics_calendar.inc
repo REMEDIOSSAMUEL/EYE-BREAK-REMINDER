@@ -616,6 +616,7 @@
   constexpr DWORD ex=WS_EX_CONTROLPARENT|WS_EX_DLGMODALFRAME;
   calendar.window=CreateWindowExW(ex,className,L"Calendar History \x2014 Eye Break Reminder",style,
       CW_USEDEFAULT,CW_USEDEFAULT,1,1,main,nullptr,instance,this);
+  if(calendar.window)fluent::setCaptionIcon(calendar.window,GetDpiForWindow(calendar.window));
   if(!calendar.window||!buildStatisticsCalendar()){
    if(calendar.window)DestroyWindow(calendar.window);
    error(L"Calendar history couldn't be opened.");return;
