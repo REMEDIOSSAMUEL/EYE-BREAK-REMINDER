@@ -686,6 +686,9 @@ try {
       @{ Name='high-contrast-dark';Theme=3 },@{ Name='high-contrast-light';Theme=4 }) {
       Select-Theme $case.Theme
       Capture "$($case.Name)-settings"
+      if ($case.Name -eq 'high-contrast-light') {
+        Capture-ScreenWindow "$($case.Name)-settings-live" $script:main
+      }
       Click 10
       Capture "$($case.Name)-overview"
       Click 12
