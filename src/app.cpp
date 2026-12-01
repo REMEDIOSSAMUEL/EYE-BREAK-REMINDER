@@ -9,6 +9,7 @@
 #include "update_presentation.hpp"
 #include "statistics.hpp"
 #include "fluent.hpp"
+#include "direct_text.hpp"
 #include <array>
 #include <atomic>
 #include <commdlg.h>
@@ -598,6 +599,27 @@ public:
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,comboFaceProc,id);
   return DefSubclassProc(h,message,w,l);
  }
+ static LRESULT CALLBACK headingTextProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+  auto& a=*app;
+  if((message==WM_PAINT||message==WM_PRINTCLIENT)&&!a.colors.systemContrast){
+   PAINTSTRUCT paint{};
+   HDC dc=message==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
+   if(dc){
+    RECT bounds{};GetClientRect(h,&bounds);FillRect(dc,&bounds,a.backgroundBrush);
+    const auto label=windowText(h);
+    const auto font=reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0));
+    if(!direct_text::drawHeading(dc,bounds,label,font,a.colors.foreground)){
+     const int saved=SaveDC(dc);
+     a.text(dc,label,bounds,font,a.colors.foreground,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+     RestoreDC(dc,saved);
+    }
+   }
+   if(message==WM_PAINT)EndPaint(h,&paint);
+   return 0;
+  }
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,headingTextProc,id);
+  return DefSubclassProc(h,message,w,l);
+ }
  // ---- settings content ----------------------------------------------------------------------------------------------
  HWND control(const wchar_t*cls,const wchar_t*text,DWORD style,int id,int onPage,Kind kind=Kind::Plain,HWND parent=nullptr,const wchar_t*accessibleLabel=nullptr){
   // The settings pane controls inherit page visibility from their parent.
@@ -1086,9 +1108,11 @@ public:
   SetWindowSubclass(find(COUNTDOWN),timerLabelProc,1,0);
   SetWindowSubclass(find(TIMER_STATE),timerLabelProc,1,0);
   createOverview();
+  SetWindowSubclass(find(OVERVIEW_TITLE),headingTextProc,1,0);
   pageHeading=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_LEFT|SS_NOPREFIX|SS_CENTERIMAGE,
     0,0,1,1,main,nullptr,instance,nullptr);
   if(!pageHeading)throw std::runtime_error("Page heading unavailable");
+  SetWindowSubclass(pageHeading,headingTextProc,1,0);
   refreshOverviewToday();
   checkbox(L"Save history on this device",HISTORY_TOGGLE,1,settings.history,main);control(L"BUTTON",L"Clear history",BS_PUSHBUTTON,CLEAR_HISTORY,1);
   {const wchar_t*names[SECTION_COUNT]={L"Intervals",L"Schedule",L"Alarm",L"Reminders",L"General",L"About"};
