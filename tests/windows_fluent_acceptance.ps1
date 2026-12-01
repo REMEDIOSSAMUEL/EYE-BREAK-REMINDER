@@ -316,7 +316,7 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
         throw "The computed thumb point on $Name did not hit the expected native vertical scrollbar."
       }
       if (-not [EbrMotion]::InjectMouse($barX,$barY,1)) { throw "Mouse move injection failed for $Name." }
-      $cursor = [EbrMotion+Point]::new()
+      $cursor = [EbrMotion+Point]::new(0,0)
       Wait-For { [EbrMotion]::GetCursorPos([ref]$cursor) -and $cursor.X -eq $barX -and $cursor.Y -eq $barY } "cursor over native thumb for $Name"
       if (-not [EbrMotion]::InjectMouse(0,0,2)) { throw "Mouse button down injection failed for $Name." }
       $pressed = $true
