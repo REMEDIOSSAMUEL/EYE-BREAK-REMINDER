@@ -1594,7 +1594,9 @@ public:
  void positionSettings(bool force=false){
   if(!settingsPane)return;
   int offset=settingsScroller.pixel();if(!force&&offset==settingsApplied)return;settingsApplied=offset;
-  moveAll(settingsItems,force,offset,!force);
+  // About's stacked cards and native children repaint together after a move.
+  // Discard saved child pixels so the preceding row cannot appear twice.
+  moveAll(settingsItems,force||settingsSection==SECTION_COUNT-1,offset,!force);
   if(force){
    RECT pane{};GetClientRect(settingsPane,&pane);
    SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,settingsHeight-1),UINT(std::max(1L,pane.bottom)),offset,0};
