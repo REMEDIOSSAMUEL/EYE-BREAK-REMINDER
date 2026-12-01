@@ -21,14 +21,15 @@ $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelet
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
 $successorTag = "v$ExpectedSuccessorVersion"
-$fluentSuccessor = $ExpectedSuccessorVersion -ceq '2.0.0'
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
-if ($fluentSuccessor -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The Fluent successor must be tested from the exact v1.6.0 release.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
+if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 
 $candidateInstallerPath = [IO.Path]::GetFullPath($CandidateInstaller)
 $candidateExecutablePath = [IO.Path]::GetFullPath($CandidateExecutable)
@@ -391,10 +392,10 @@ try {
     $settingsPath = Join-Path $dataDir 'settings.ini'
     $historyPath = Join-Path $dataDir 'history.dat'
     $theme = if ($signedClean) { 1 } else { 2 }
-    if ($fluentSuccessor -and -not $signedClean -and -not $portableRoute) { $theme = 1 }
+    if ($modernSuccessor -and -not $signedClean -and -not $portableRoute) { $theme = 1 }
     $profileSettings = @('workMinutes=37','breakSeconds=33','volume=32',"theme=$theme",'alarm=0','autoStart=1','history=1','schedule=0','autoCheckUpdates=0','autoDownloadUpdates=0')
-    if ($signedClean -or $fluentSuccessor) { $profileSettings += @('idleDetection=1','idleThresholdMinutes=10','fullscreenDetection=1') }
-    if ($fluentSuccessor) { $profileSettings += @('customWorkAccent=1','workAccentColor=3900150','customBreakAccent=1','breakAccentColor=16746496') }
+    if ($signedClean -or $modernSuccessor) { $profileSettings += @('idleDetection=1','idleThresholdMinutes=10','fullscreenDetection=1') }
+    if ($modernSuccessor) { $profileSettings += @('customWorkAccent=1','workAccentColor=3900150','customBreakAccent=1','breakAccentColor=16746496') }
     Set-Content -LiteralPath $settingsPath -Encoding ascii -Value $profileSettings
     $settingsBefore = Read-SettingsMap $settingsPath
     $now = [DateTimeOffset]::UtcNow.ToUnixTimeSeconds()
@@ -501,11 +502,11 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0')) {
-      $historyNavigation = if ($fluentSuccessor) { 'History and insights' } else { 'History' }
-      if ($fluentSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1')) {
+      $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
+      if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
-      $dashboardMarker = if ($fluentSuccessor) { 'Completed breaks' } else { 'Statistics and insights' }
+      $dashboardMarker = if ($modernSuccessor) { 'Completed breaks' } else { 'Statistics and insights' }
       $dashboard = Find-Dialog $dashboardMarker $updated.Id 15
       Assert ($dashboard.Names -contains 'Completed breaks' -and $dashboard.Names -contains 'Completion rate') 'Signed successor exposes the Statistics dashboard'
       $expected = if ($signedDelete) { '0' } else { '1' }
@@ -520,7 +521,7 @@ try {
       [void][EBR_PROD_UI]::PostMessageW($calendar.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     }
 
-    if ($fluentSuccessor) {
+    if ($modernSuccessor) {
       Invoke-Button $mainAfter 'Settings'
       Invoke-Button (Find-Dialog 'Reminders' $updated.Id 15) 'Reminders'
       $reminders = Find-Dialog 'Intelligent reminders' $updated.Id 15
@@ -576,7 +577,7 @@ try {
       Stop-ProductionApplication
       $settingsAfter = Read-SettingsMap $settingsPath
       $defaults = @{workMinutes='20';breakSeconds='20';volume='55';theme='2';alarm='1';idleDetection='0';idleThresholdMinutes='2';fullscreenDetection='0'}
-      if ($fluentSuccessor) { $defaults.customWorkAccent = '0'; $defaults.customBreakAccent = '0' }
+      if ($modernSuccessor) { $defaults.customWorkAccent = '0'; $defaults.customBreakAccent = '0' }
       $nondefault = @($defaults.Keys | Where-Object { $settingsAfter[$_] -cne $defaults[$_] })
       Assert ($nondefault.Count -eq 0) 'Clean Install saves default timer, appearance, alarm and intelligent reminder preferences' $nondefault
     }
