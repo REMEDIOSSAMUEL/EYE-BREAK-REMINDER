@@ -43,7 +43,7 @@ constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23;
 // 2 Remove}; PERIOD_BASE + day*10 + 9 is the day's Add period button.
 constexpr int DAY_BASE=280,PERIOD_BASE=300,PERIOD_END=PERIOD_BASE+70;
 constexpr UINT_PTR RENDER=1,CHECKPOINT=2,SCROLL=3;
-constexpr int SECTION_BASE=130,SECTION_COUNT=6,SCHEDULE_SECTION=1;
+constexpr int SECTION_BASE=130,SECTION_COUNT=6,INTERVALS_SECTION=0,SCHEDULE_SECTION=1;
 constexpr const wchar_t* DAY_NAMES[7]={L"Monday",L"Tuesday",L"Wednesday",L"Thursday",L"Friday",L"Saturday",L"Sunday"};
 // Settings controls are typed so one layout engine can place them on a shared grid.
 using Kind=geometry::FormKind;
@@ -148,6 +148,10 @@ public:
   COLORREF fill=(checkbox||radio)?colors.background:(primary&&enabled?accent:(selected||hot?colors.hover:colors.surface));
   COLORREF ink=enabled?colors.foreground:colors.secondary;if(primary&&enabled)ink=activeButtonText();
   COLORREF buttonBorder=(primary&&enabled)||selected?accent:cardBorderColor();
+  if(id==UPDATE_INSTALL_BUTTON&&!enabled){
+   fill=mix(colors.surface,colors.foreground,colors.dark?8:6);
+   buttonBorder=fill;
+  }
   if(primary&&enabled&&theme::contrastRatio(themeColor(accent),themeColor(colors.background))<3.0)buttonBorder=colors.foreground;
   if(pressed&&!checkbox)fill=colors.hover;
   if(pressed&&primary)ink=colors.foreground;
@@ -500,8 +504,9 @@ public:
   SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0)));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,a.colors.secondary);
   wchar_t value[32]{};GetWindowTextW(h,value,int(std::size(value)));DrawTextW(dc,value,-1,&client,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);RestoreDC(dc,saved);
  }
- static LRESULT CALLBACK editProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
+ static LRESULT CALLBACK editProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR spinRef){
   auto&a=*app;
+  const auto spin=reinterpret_cast<HWND>(spinRef);
   switch(msg){
    case WM_PAINT:if(disabledScheduleTimeField(h)){PAINTSTRUCT paint{};HDC dc=BeginPaint(h,&paint);paintDisabledScheduleTime(h,dc);EndPaint(h,&paint);return 0;}break;
    case WM_PRINTCLIENT:if(disabledScheduleTimeField(h)){paintDisabledScheduleTime(h,reinterpret_cast<HDC>(w));return 0;}break;
@@ -515,47 +520,58 @@ public:
      OffsetRect(&window,-window.left,-window.top);ExcludeClipRect(dc,client.left,client.top,client.right,client.bottom);
      FillRect(dc,&window,a.surfaceBrush);HPEN pen=CreatePen(PS_SOLID,focused?a.px(2):border,focused?a.colors.focus:a.colors.line);auto oldPen=SelectObject(dc,pen);auto oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
      if(a.colors.contrast)Rectangle(dc,window.left,window.top,window.right,window.bottom);
-     else RoundRect(dc,window.left,window.top,window.right,window.bottom,a.px(8),a.px(8));
+     else {
+      const int radius=a.px(8);
+      // The adjacent stepper supplies the numeric field's right edge.
+      RoundRect(dc,window.left,window.top,window.right+(spin?radius:0),window.bottom,radius,radius);
+     }
      SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(pen);ReleaseDC(h,dc);return 0;}
-   case WM_SETFOCUS:case WM_KILLFOCUS:{LRESULT result=DefSubclassProc(h,msg,w,l);RedrawWindow(h,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);return result;}
+   case WM_SETFOCUS:case WM_KILLFOCUS:{
+    LRESULT result=DefSubclassProc(h,msg,w,l);
+    RedrawWindow(h,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);
+    if(spin)InvalidateRect(spin,nullptr,FALSE);
+    return result;
+   }
    case WM_NCDESTROY:RemoveWindowSubclass(h,editProc,1);break;
   }
   return DefSubclassProc(h,msg,w,l);
  }
- // Keep the native up-down control and its keyboard and accessibility behavior.
- // Its client paint follows the same surface and line colours as the adjacent edit.
- static LRESULT CALLBACK spinProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+ // Keep the native up-down control and draw the right half of the compound field.
+ static void paintSpin(HWND h,HDC dc,HWND buddy){
   auto& a=*app;
-  if(message==WM_PAINT&&!a.colors.contrast){
+  RECT bounds{};GetClientRect(h,&bounds);
+  const int saved=SaveDC(dc);
+  if(!saved)return;
+  FillRect(dc,&bounds,a.surfaceBrush);
+  const int border=std::max(1,a.px(1)),radius=a.px(8);
+  const bool focused=GetFocus()==buddy;
+  const int middle=(bounds.top+bounds.bottom)/2;
+  HPEN frame=CreatePen(PS_SOLID,focused?a.px(2):border,focused?a.colors.focus:a.colors.line);
+  HPEN divider=CreatePen(PS_SOLID,border,a.cardBorderColor());
+  HPEN arrow=CreatePen(PS_SOLID,a.px(2),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
+  SelectObject(dc,GetStockObject(NULL_BRUSH));
+  SelectObject(dc,frame);
+  RoundRect(dc,bounds.left-radius,bounds.top,bounds.right,bounds.bottom,radius,radius);
+  SelectObject(dc,divider);
+  MoveToEx(dc,bounds.left,bounds.top+border,nullptr);LineTo(dc,bounds.left,bounds.bottom-border);
+  MoveToEx(dc,bounds.left,middle,nullptr);LineTo(dc,bounds.right-border,middle);
+  SelectObject(dc,arrow);
+  const int x=(bounds.left+bounds.right)/2;
+  const int top=(bounds.top+middle)/2,bottom=(middle+bounds.bottom)/2;
+  const int halfArrow=a.px(4);
+  MoveToEx(dc,x-halfArrow,top+border,nullptr);LineTo(dc,x,top-a.px(2));LineTo(dc,x+halfArrow,top+border);
+  MoveToEx(dc,x-halfArrow,bottom-border,nullptr);LineTo(dc,x,bottom+a.px(2));LineTo(dc,x+halfArrow,bottom-border);
+  RestoreDC(dc,saved);DeleteObject(frame);DeleteObject(divider);DeleteObject(arrow);
+ }
+ static LRESULT CALLBACK spinProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR buddyRef){
+  if((message==WM_PAINT||message==WM_PRINTCLIENT)&&!app->colors.contrast){
    PAINTSTRUCT paint{};
-   HDC dc=BeginPaint(h,&paint);
-   RECT bounds{};GetClientRect(h,&bounds);
-   FillRect(dc,&bounds,a.surfaceBrush);
-   const int scale=int(GetDpiForWindow(h));
-   const int unit=std::max(1,MulDiv(1,scale,96));
-   const int middle=(bounds.top+bounds.bottom)/2;
-   if(bounds.right>2&&bounds.bottom>2){
-    Gdiplus::Graphics graphics(dc);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::GraphicsPath shape;
-    roundedRect(shape,.5f,.5f,float(bounds.right-1),float(bounds.bottom-1),float(6*unit));
-    Gdiplus::Pen outline(fluent::color(a.cardBorderColor()),float(unit));
-    graphics.DrawPath(&outline,&shape);
-   }
-   HPEN line=CreatePen(PS_SOLID,unit,a.cardBorderColor());
-   HPEN arrow=CreatePen(PS_SOLID,std::max(1,2*unit),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
-   const int saved=SaveDC(dc);
-   SelectObject(dc,line);
-   MoveToEx(dc,bounds.left,middle,nullptr);LineTo(dc,bounds.right,middle);
-   SelectObject(dc,arrow);
-   const int x=(bounds.left+bounds.right)/2;
-   const int top=(bounds.top+middle)/2,bottom=(middle+bounds.bottom)/2;
-   MoveToEx(dc,x-3*unit,top+unit,nullptr);LineTo(dc,x,top-2*unit);LineTo(dc,x+3*unit,top+unit);
-   MoveToEx(dc,x-3*unit,bottom-unit,nullptr);LineTo(dc,x,bottom+2*unit);LineTo(dc,x+3*unit,bottom-unit);
-   RestoreDC(dc,saved);DeleteObject(line);DeleteObject(arrow);
-   EndPaint(h,&paint);return 0;
+   HDC dc=message==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
+   paintSpin(h,dc,reinterpret_cast<HWND>(buddyRef));
+   if(message==WM_PAINT)EndPaint(h,&paint);
+   return 0;
   }
-  if(message==WM_ERASEBKGND&&!a.colors.contrast)return 1;
+  if(message==WM_ERASEBKGND&&!app->colors.contrast)return 1;
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,spinProc,id);
   return DefSubclassProc(h,message,w,l);
  }
@@ -659,7 +675,10 @@ public:
  }
  void number(const wchar_t*labelText,int id,int value,int low,int high){label(labelText,Kind::Caption);HWND h=control(L"EDIT",std::to_wstring(value).c_str(),ES_NUMBER|ES_AUTOHSCROLL,id,2,Kind::Field,settingsPane);SendMessageW(h,EM_SETLIMITTEXT,3,0);SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(10),px(10)));
   accessibleName(h,labelText);
-  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SetWindowSubclass(spin,spinProc,1,0);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
+  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);
+  SetWindowSubclass(h,editProc,1,reinterpret_cast<DWORD_PTR>(spin));
+  SetWindowSubclass(spin,spinProc,1,reinterpret_cast<DWORD_PTR>(h));
+  SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
  void accessibleName(HWND h,const std::wstring&name){
   if(!accessibility&&FAILED(CoCreateInstance(CLSID_AccPropServices,nullptr,CLSCTX_INPROC_SERVER,IID_IAccPropServices,reinterpret_cast<void**>(&accessibility))))accessibility=nullptr;
   if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,name.c_str())))annotated.push_back(h);
@@ -753,7 +772,7 @@ public:
    if(state.kind==UpdateModalKind::Choice){m.sectionHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Installation options",inner)+modalDpiPx(state,4));const int radioWidth=std::max(80,inner-modalDpiPx(state,34));m.preserveHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Preserve my settings (Recommended)",radioWidth)+modalDpiPx(state,8));m.cleanHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Clean install — reset previous settings",radioWidth)+modalDpiPx(state,8));fixed+=m.sectionHeight+m.preserveHeight+m.cleanHeight+m.gap;
     if(!state.releaseNotes.empty()){m.notesLabelHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Release notes",inner)+modalDpiPx(state,4));fixed+=m.notesLabelHeight+m.gap;int room=std::max(0,maxHeight-fixed);m.notesHeight=std::min(modalDpiPx(state,170),room);if(room>=modalDpiPx(state,50))m.notesHeight=std::max(modalDpiPx(state,50),m.notesHeight);fixed+=m.notesHeight;}
     }else if(state.kind==UpdateModalKind::CleanInstall){const int checkboxWidth=std::max(80,inner-modalDpiPx(state,34));m.cleanHeight=std::max(modalDpiPx(state,36),modalMeasureText(state,state.normalFont,L"Also delete existing history and statistics",checkboxWidth)+modalDpiPx(state,10));fixed+=m.cleanHeight+m.gap;
-    }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"Ready to install. The download is complete and its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,20);fixed+=m.progressHeight+m.gap;}
+    }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"The package is verified. Its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,14);fixed+=m.progressHeight+m.gap;}
    m.height=std::clamp(fixed,modalDpiPx(state,180),std::max(modalDpiPx(state,180),maxHeight));return m;
   }
   static void layoutModal(UpdateModalState&state){if(!state.window)return;RECT client{};GetClientRect(state.window,&client);const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);RECT work{};MONITORINFO info{};info.cbSize=sizeof(info);if(GetMonitorInfoW(MonitorFromWindow(state.window,MONITOR_DEFAULTTONEAREST),&info))work=info.rcWork;const int maxHeight=std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,80));ModalMetrics m=modalMetrics(state,width,maxHeight);int y=pad;MoveWindow(state.heading,pad,y,inner,m.headingHeight,TRUE);y+=m.headingHeight+gap;MoveWindow(state.body,pad,y,inner,m.bodyHeight,TRUE);y+=m.bodyHeight+gap;
@@ -791,8 +810,9 @@ public:
     case WM_DPICHANGED:{state->dpi=HIWORD(w);modalCreateFonts(*state);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(child==state->heading?state->headingFont:state->normalFont),TRUE);auto*r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(*state);return TRUE;}
     case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
      if(done){
-      const wchar_t* heading=ok?L"Ready to install":state->download->cancelled?L"Download cancelled":L"Download failed";
+      const wchar_t* heading=ok?L"Ready to install.":state->download->cancelled?L"Download cancelled":L"Download failed.";
       if(state->headingText!=heading){state->headingText=heading;SetWindowTextW(state->heading,heading);}
+      if(!ok&&IsWindowVisible(state->progressBar))ShowWindow(state->progressBar,SW_HIDE);
      }
      if(state->bodyText!=status){state->bodyText=std::move(status);SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);}
      if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);}return TRUE;}return FALSE;
@@ -837,8 +857,9 @@ public:
    return state.result!=IDCANCEL;
   }  static std::wstring progressText(const DownloadDialogState&state){
    std::lock_guard<std::mutex>lock(state.mutex);if(state.done.load()){
-    if(state.result.ok)return L"Ready to install. The download is complete and its SHA-256 digest matches GitHub.\n\nDownloaded: "+updates::presentation::formatDataSize(state.progress.received)+L" / "+updates::presentation::formatDataSize(state.progress.total)+L" (100%)\n\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";
-    return (state.result.cancelled?L"Download cancelled. ":L"Download failed. ")+wide(state.result.error)+L"\n\nThe currently installed application and its settings are unchanged.";
+    if(state.result.ok)return L"The package is verified. Its SHA-256 digest matches GitHub.\n\nDownloaded: "+updates::presentation::formatDataSize(state.progress.received)+L" / "+updates::presentation::formatDataSize(state.progress.total)+L" (100%)\n\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";
+    const auto reason=state.result.error.empty()?L"The download was stopped before verification.":wide(state.result.error);
+    return reason+L"\n\nThe currently installed application and its settings are unchanged.";
    }
     const auto p=state.progress;std::wstring text=state.cancelled.load()?L"Cancelling download…":state.phase+L"…";text+=L"\n\nDownloaded: "+updates::presentation::formatDataSize(p.received)+L" / "+updates::presentation::formatDataSize(p.total);
    if(p.total)text+=L" ("+std::to_wstring(std::min<std::uint64_t>(100,p.received*100/p.total))+L"%)";
@@ -847,7 +868,7 @@ public:
   }
   std::wstring releaseNotes(const std::string&notes){return updates::presentation::markdownPlainText(wide(notes));}
    UpdateChoiceResult showUpdateChoice(const updates::ReleaseDetails&release,const updates::SelectedAsset&asset,bool ready){
-    UpdateModalState state;state.owner=this;state.kind=UpdateModalKind::Choice;state.ready=ready;state.headingText=L"Eye Break Reminder Update Available";state.bodyText=L"Current version: "+installedVersion()+L"\nAvailable version: "+wide(release.tag)+L"\nDownload size: "+updates::presentation::formatDataSize(asset.asset.size)+L"\n\nA newer stable version of Eye Break Reminder is available.";
+    UpdateModalState state;state.owner=this;state.kind=UpdateModalKind::Choice;state.ready=ready;state.headingText=L"Eye Break Reminder Update Available";state.bodyText=L"Current version: "+installedVersion()+L"\nAvailable version: "+wide(release.tag)+L"\nDownload size: "+updates::presentation::formatDataSize(asset.asset.size);
     if(ready)state.bodyText+=L"\n\nThe update has already been downloaded and verified.";
     state.releaseNotes=releaseNotes(release.notes);state.releaseUrl=wide(release.releaseUrl);state.primaryText=ready?L"Install Update":L"Download && Install";
     if(!runUpdateModal(state)){
@@ -1208,6 +1229,7 @@ public:
   result.boxes.resize(form.size());
   settingsCards.clear();
   settingsHeadingIcon={};
+  if(settingsSection==INTERVALS_SECTION)width=std::min(width,px(556+80*(textScale-1)));
   const int outer=px(4),inner=px(16),cardWidth=width-outer*2;
   int top=px(4);
   for(std::size_t first=0;first<form.size();){
@@ -1248,7 +1270,7 @@ public:
    const int switchPadding=item->kind==Kind::Check&&!colors.contrast?px(18):0;
    f.textHeight=[this,handle=item->handle,text,switchPadding](int width){return measureHeight(handle,text,width-switchPadding);};f.sameRow=item->sameRow;f.indent=item->indent;f.spin=item->buddySpin!=nullptr;f.keep=item->keep;
    // Inline rows: time fields fit "00:00" plus their margins and frame, buttons fit their caption, labels their text.
-   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(32);else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
+   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(48);else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
    if(f.kind==Kind::Field&&!f.spin){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(_wcsicmp(cls,L"ComboBox")==0)sizeSettingsCombo(item->handle);}
    form.push_back(std::move(f));}
   // Pass 1 lays the form out across the whole shell. Only if it is taller than the viewport does a scroll bar appear (inside the
@@ -1532,7 +1554,7 @@ public:
  void trayMenu(POINT anchor){
   if(IsWindowVisible(trayMenuOwner))return;
   auto s=engine->snapshot();HMENU menu=CreatePopupMenu();if(!menu)return;
-  AppendMenuW(menu,MF_STRING,1,L"Open Eye Break Reminder");AppendMenuW(menu,MF_STRING,2,s.paused?L"Resume timer":L"Pause timer");AppendMenuW(menu,MF_STRING|(s.phase==Phase::Break?MF_GRAYED:0),3,L"Take a break now");AppendMenuW(menu,MF_STRING|(settings.alarm?MF_CHECKED:0),4,settings.alarm?L"Alarm on":L"Alarm muted");AppendMenuW(menu,MF_STRING,5,L"Settings");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,6,L"Exit");
+  AppendMenuW(menu,MF_STRING,1,L"Open Eye Break Reminder");AppendMenuW(menu,MF_STRING,2,s.paused?L"Resume timer":L"Pause timer");AppendMenuW(menu,MF_STRING|(s.phase==Phase::Break?MF_GRAYED:0),3,L"Take a break now");AppendMenuW(menu,MF_STRING,4,settings.alarm?L"Mute alarm":L"Unmute alarm");AppendMenuW(menu,MF_STRING,5,L"Settings");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,6,L"Exit");
   // Capture the icon bounds before foreground activation closes the overflow panel.
   NOTIFYICONIDENTIFIER identity{};identity.cbSize=sizeof(identity);identity.hWnd=main;identity.uID=trayData.uID;
   RECT iconBounds{};bool haveIcon=SUCCEEDED(Shell_NotifyIconGetRect(&identity,&iconBounds));
@@ -1906,9 +1928,15 @@ public:
     auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);
     if(draw&&draw->CtlID==ABOUT_ICON){
      const RECT& rect=draw->rcItem;
-     const int size=std::max(1,std::min(a.px(30),int(rect.bottom-rect.top)));
+      const int size=std::max(1,std::min(a.px(34),int(rect.bottom-rect.top)-a.px(2)));
      FillRect(draw->hDC,&rect,a.formCardBrush);
-     DrawIconEx(draw->hDC,rect.left,rect.top+(rect.bottom-rect.top-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
+      if(!a.colors.contrast){
+       Gdiplus::Graphics graphics(draw->hDC);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+       Gdiplus::GraphicsPath plate;roundedRect(plate,float(rect.left+1),float(rect.top+1),float(rect.right-rect.left-2),float(rect.bottom-rect.top-2),float(a.px(13)));
+       Gdiplus::SolidBrush fill(fluent::color(mix(a.colors.surface,a.colors.workAccent,12)));
+       Gdiplus::Pen edge(fluent::color(a.cardBorderColor()));graphics.FillPath(&fill,&plate);graphics.DrawPath(&edge,&plate);
+      }
+      DrawIconEx(draw->hDC,rect.left+(int(rect.right-rect.left)-size)/2,rect.top+(int(rect.bottom-rect.top)-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
      return TRUE;
     }
     return a.drawAccentSwatch(draw)?TRUE:FALSE;
@@ -1939,7 +1967,7 @@ public:
   case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/a.breakDpi);a.createBreakFonts(HIWORD(w));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
  static LRESULT CALLBACK mainProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;
   if(msg==a.activateMessage){a.showMain();return 0;}if(msg==a.quitMessage){a.exit();return 0;}if(msg==a.explorerMessage){a.addTray();a.updateTray();return 0;}
-  switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
+  switch(msg){case WM_DRAWITEM:{auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);if(draw&&draw->CtlID==OVERVIEW_REMINDER_STATUS){a.paintOverviewReminderStatus(*draw);return TRUE;}return FALSE;}case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
     case WM_SIZE:if(a.engine){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
     case WM_SIZING:if(!a.hidden&&a.renderTimerInterval>0&&(a.page==0||a.breakWindow)&&InterlockedExchange(&a.interactiveResize,1)==0)SetEvent(a.dueEvent);break;
     case WM_EXITSIZEMOVE:if(InterlockedExchange(&a.interactiveResize,0)!=0){SetEvent(a.dueEvent);a.refreshTimerDisplay();}a.updateRenderTimer();return 0;
@@ -2014,7 +2042,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
   bool authorizedUpdateStart=false;
   if(arguments){
 #ifdef EYEBREAK_TEST_BUILD
-   if(argumentCount==2&&(wcscmp(arguments[1],L"--test-coordinator-success")==0||wcscmp(arguments[1],L"--test-coordinator-failure")==0)){const bool success=wcscmp(arguments[1],L"--test-coordinator-success")==0;LocalFree(arguments);return updates::runCoordinatorVisualFixture(success);}
+   if((argumentCount==2||argumentCount==3)&&(wcscmp(arguments[1],L"--test-coordinator-success")==0||wcscmp(arguments[1],L"--test-coordinator-failure")==0)){
+    const bool success=wcscmp(arguments[1],L"--test-coordinator-success")==0;
+    const bool dark=argumentCount==2||wcscmp(arguments[2],L"light")!=0;
+    LocalFree(arguments);return updates::runCoordinatorVisualFixture(success,dark);
+   }
 #endif
    if(argumentCount>=2&&wcscmp(arguments[1],L"--update-coordinator")==0){int result=argumentCount==3?updates::runCoordinator(arguments[2]):2;LocalFree(arguments);return result;}
    if(argumentCount>=2&&wcscmp(arguments[1],L"--update-recover")==0){

@@ -1,0 +1,140 @@
+name: Revalidate the v2.0.1 frozen resource soak
+
+on:
+  push:
+    branches: [feature/v2.0.1-premium-ui-refinements]
+    paths:
+      - '.github/workflows/windows-v2.0.1-resource-revalidation.yml'
+
+permissions:
+  actions: read
+  contents: read
+
+env:
+  FROZEN_SOURCE: c1f047bcf088d95af9ae20c93aa9e53f02346bd8
+  FROZEN_RUN: '46688654377'
+  FROZEN_ATTEMPT: '1'
+  FROZEN_ARTIFACT: '15508949320'
+  FROZEN_EXE_SHA256: 934b1016bf3f949b51981ddcd540bd24b810fa0c9107bfa8899c4864972ffb6e
+
+jobs:
+  revalidate-exact-soak:
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Check frozen source, successful packaging and original soak job
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $source = $env:FROZEN_SOURCE
+          $repair = 'tests/windows_break_user_resource_soak.ps1'
+          git merge-base --is-ancestor $source $env:GITHUB_SHA
+          if ($LASTEXITCODE -ne 0) { throw 'The frozen source is not an ancestor of this revalidation.' }
+          $paths = @(git diff --name-status --no-renames $source $env:GITHUB_SHA)
+          if ($LASTEXITCODE -ne 0) { throw 'Could not compare the frozen and revalidation trees.' }
+          $workflowAddition = "A`t.github/workflows/windows-v2.0.1-resource-revalidation.yml"
+          $soakRepair = "M`t$repair"
+          $finalizeGate = "M`t.github/workflows/windows-v2.0.1-finalize-production-candidate.yml"
+          if ($paths -cnotcontains $workflowAddition -or $paths -cnotcontains $soakRepair -or
+              @($paths | Where-Object { $_ -cnotin @($workflowAddition, $soakRepair, $finalizeGate) }).Count) {
+            throw 'Only the resource test repair and supporting verification workflows may differ from the freeze.'
+          }
+          $original = (git show "$($source):$repair") -join "`n"
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the frozen resource test.' }
+          $oldAllowlist = "[ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0')]"
+          $newAllowlist = "[ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1')]"
+          if (-not $original.Contains($oldAllowlist) -or
+              ((Get-Content -LiteralPath $repair) -join "`n") -cne $original.Replace($oldAllowlist,$newAllowlist)) {
+            throw 'The resource test repair must only add 2.0.1 to its product-version parameter.'
+          }
+          $base = "repos/$env:GITHUB_REPOSITORY/actions"
+          $run = gh api "$base/runs/$env:FROZEN_RUN/attempts/$env:FROZEN_ATTEMPT" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $run.head_sha -cne $source -or $run.head_branch -cne $env:GITHUB_REF_NAME -or
+              $run.path -cne '.github/workflows/windows-v2.0.1-production-candidate.yml' -or
+              [string]$run.run_attempt -cne $env:FROZEN_ATTEMPT) { throw 'Incorrect original frozen workflow attempt.' }
+          $jobs = gh api "$base/runs/$env:FROZEN_RUN/attempts/$env:FROZEN_ATTEMPT/jobs" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0) { throw 'Could not read the original frozen jobs.' }
+          $build = @($jobs.jobs | Where-Object name -CEQ 'build-candidate')
+          $soak = @($jobs.jobs | Where-Object name -CEQ 'Verify the frozen executable (established-resource-soak)')
+          if ($build.Count -ne 1 -or $build[0].id -ne 142789618743 -or $build[0].head_sha -cne $source -or
+              $build[0].conclusion -cne 'success' -or $soak.Count -ne 1 -or $soak[0].id -ne 142796028462 -or
+              $soak[0].head_sha -cne $source -or $soak[0].conclusion -cne 'failure') {
+            throw 'Incorrect original packaging or resource soak jobs.'
+          }
+          $artifact = gh api "$base/artifacts/$env:FROZEN_ARTIFACT" | ConvertFrom-Json
+          if ($LASTEXITCODE -ne 0 -or $artifact.expired -or [string]$artifact.workflow_run.id -cne $env:FROZEN_RUN -or
+              $artifact.workflow_run.head_sha -cne $source -or $artifact.name -cne "eye-break-reminder-v2.0.1-candidate-$env:FROZEN_RUN") {
+            throw 'Incorrect or expired original package artifact.'
+          }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          artifact-ids: '15508949320'
+          repository: ${{ github.repository }}
+          run-id: '46688654377'
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: candidate
+      - name: Verify the original provenance and five frozen files
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $origin = 'candidate/candidate-evidence/candidate-provenance.json'
+          $p = Get-Content -LiteralPath $origin -Raw | ConvertFrom-Json
+          $files = @('EyeBreakReminder.exe','EyeBreakReminder-Setup-x64.exe','EyeBreakReminder-Portable-x64.zip','EyeBreakReminder-Source.zip','EyeBreakReminder-SHA256.txt')
+          if ($p.Status -cne 'PASS' -or $p.Version -cne '2.0.1' -or $p.SourceCommit -cne $env:FROZEN_SOURCE -or
+              [string]$p.RunId -cne $env:FROZEN_RUN -or $p.Branch -cne $env:GITHUB_REF_NAME -or
+              $p.Repository -cne $env:GITHUB_REPOSITORY -or (Compare-Object $files $p.Files.Name -CaseSensitive) -or
+              (Compare-Object $files @(Get-ChildItem candidate/release -Force).Name -CaseSensitive)) {
+            throw 'Wrong original candidate provenance or file set.'
+          }
+          foreach ($entry in $p.Files) {
+            $file = Get-Item -LiteralPath (Join-Path candidate/release $entry.Name)
+            if ($file.Length -ne $entry.Bytes -or (Get-FileHash -LiteralPath $file.FullName).Hash.ToLowerInvariant() -cne $entry.SHA256) {
+              throw "Candidate file identity mismatch for $($entry.Name)."
+            }
+          }
+          $exe = Get-Item -LiteralPath candidate/release/EyeBreakReminder.exe
+          if ((Get-FileHash -LiteralPath $exe.FullName).Hash.ToLowerInvariant() -cne $env:FROZEN_EXE_SHA256 -or
+              $exe.VersionInfo.ProductVersion -cne '2.0.1' -or $exe.VersionInfo.FileVersion -cne '2.0.1.0') {
+            throw 'Wrong executable for the exact candidate resource test.'
+          }
+          $evidence = Join-Path $env:RUNNER_TEMP 'ebr-v201-resource-revalidation'
+          $null = New-Item -ItemType Directory -Path $evidence
+          Copy-Item -LiteralPath $origin -Destination (Join-Path $evidence 'candidate-provenance.json')
+      - name: Run the established 110-cycle native USER and GDI resource soak
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+              $env:RUNNER_OS -cne 'Windows' -or -not [Environment]::UserInteractive) {
+            throw 'Resource revalidation requires an interactive disposable Windows runner.'
+          }
+          $evidence = Join-Path $env:RUNNER_TEMP 'ebr-v201-resource-revalidation'
+          $exe = 'candidate/release/EyeBreakReminder.exe'
+          & ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -Cycles 110 -ExpectedProductVersion '2.0.1' -ExpectedResourceBehavior NoGrowth
+          if ($LASTEXITCODE) { throw "The resource-soak harness exited with code $LASTEXITCODE." }
+          & ./tests/windows_resource_soak_summary_tests.ps1 -EvidenceDirectory $evidence -ExecutablePath $exe
+          $report = Get-Content (Join-Path $evidence 'soak-summary.json') -Raw | ConvertFrom-Json
+          if ($report.CompletedCycles -ne 110 -or $report.Fail -ne 0 -or -not $report.DiagnosticTelemetryComplete -or
+              $report.SHA256 -cne $env:FROZEN_EXE_SHA256) {
+            throw 'The exact candidate soak did not meet the established gate.'
+          }
+          [ordered]@{
+            Status='PASS'; Version='2.0.1'; CandidateSourceCommit=$env:FROZEN_SOURCE
+            CandidateRunId=$env:FROZEN_RUN; CandidateRunAttempt=$env:FROZEN_ATTEMPT; CandidateArtifactId=$env:FROZEN_ARTIFACT
+            RevalidationSourceCommit=$env:GITHUB_SHA; RevalidationRunId=$env:GITHUB_RUN_ID
+            RevalidationRunAttempt=$env:GITHUB_RUN_ATTEMPT; ExecutableSHA256=$env:FROZEN_EXE_SHA256; Cycles=110
+          } | ConvertTo-Json | Set-Content -LiteralPath (Join-Path $evidence 'revalidation.json')
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: eye-break-reminder-v2.0.1-resource-revalidation-${{ github.run_id }}
+          path: ${{ runner.temp }}/ebr-v201-resource-revalidation/
+          if-no-files-found: error
+          retention-days: 90

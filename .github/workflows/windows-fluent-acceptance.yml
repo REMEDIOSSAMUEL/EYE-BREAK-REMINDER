@@ -17,12 +17,19 @@ on:
       - .github/workflows/windows-fluent-acceptance.yml
       - .github/workflows/windows-updater-visual-tests.yml
   workflow_dispatch:
+    inputs:
+      installer-recheck-run:
+        description: Recheck only the installer from this Fluent run if its build inputs match the selected branch.
+        type: string
+        default: ''
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.installer-recheck-run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -57,21 +64,22 @@ jobs:
       - name: Download and verify the exact published predecessor
         shell: pwsh
         run: |
-          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v160"
+          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v200"
           $exe = Join-Path $directory.FullName 'EyeBreakReminder.exe'
           # A distinct request avoids reuse of an expired cached signed redirect.
-          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.0/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Invoke-WebRequest $releaseUrl -OutFile $exe
-          if ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne 'dc8c5f305366857225e727616f515d2ec133b9250b2c12a9bbf030dfdb1dba66') {
-            throw 'Exact published v1.6.0 executable digest mismatch.'
+          if ((Get-Item -LiteralPath $exe).Length -ne 2820608 -or
+              (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne '620771b028a432ca6987722ab8d5cc6530ecdc9a21d57c38e39729b7315016ae') {
+            throw 'Exact published v2.0.0 executable identity mismatch.'
           }
-      - name: Capture published v1.6.0 on the disposable desktop
+      - name: Capture published v2.0.0 on the disposable desktop
         shell: pwsh
-        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v160/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v1.6.0" -PublishedBaseline
+        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v200/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.0" -PublishedV200
       - name: Check the successor on the same desktop
         if: success() || failure()
         shell: pwsh
-        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.0-development"
+        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.1-development"
       - name: Capture development installer pages
         if: success() || failure()
         shell: pwsh
@@ -102,7 +110,7 @@ jobs:
         run: |
           $exe = 'successor/EyeBreakReminder.exe'
           $evidence = Join-Path $env:RUNNER_TEMP 'fluent-intelligent-evidence'
-          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedVersion 2.0.0 -ReminderCycles 5
+          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedVersion (Get-Content VERSION -Raw).Trim() -ReminderCycles 5
           $report = Get-Content -LiteralPath (Join-Path $evidence 'acceptance.json') -Raw | ConvertFrom-Json
           $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
           if ($report.Status -cne 'PASS' -or $report.SHA256 -cne $hash) {
@@ -149,3 +157,49 @@ jobs:
           path: ${{ runner.temp }}/ebr-forced-colors/
           if-no-files-found: error
           retention-days: 90
+
+  recheck-installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.installer-recheck-run != ''
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that the retained installer was built from matching inputs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.installer-recheck-run }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PACKAGE_RUN -notmatch '^\d+$') { throw 'Expected a numeric Fluent workflow run ID.' }
+          $base = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PACKAGE_RUN"
+          $run = gh api $base | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.path -cne '.github/workflows/windows-fluent-acceptance.yml' -or
+              $run.head_branch -cne $env:GITHUB_REF_NAME -or $run.head_sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'The retained package must come from this workflow on the selected branch.'
+          }
+          $jobs = gh api "$base/jobs" | ConvertFrom-Json
+          if ($LASTEXITCODE -or @($jobs.jobs | Where-Object { $_.name -eq 'build' -and $_.conclusion -eq 'success' }).Count -ne 1) {
+            throw 'The retained run does not have a successful package build.'
+          }
+          git diff --quiet $run.head_sha HEAD -- VERSION Makefile src installer assets README.md docs/PRIVACY.md docs/VERIFICATION.md
+          if ($LASTEXITCODE) { throw 'The installer build inputs differ from the retained run.' }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: fluent-development-package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.installer-recheck-run }}
+          path: successor
+      - name: Recheck the actual installer and uninstall wizard
+        shell: pwsh
+        run: ./tests/windows_installer_visual_preview.ps1 -InstallerPath successor/EyeBreakReminder-Setup-x64.exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-installer-recheck"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: installer-visual-recheck
+          path: ${{ runner.temp }}/ebr-installer-recheck/
+          if-no-files-found: warn
+          retention-days: 21

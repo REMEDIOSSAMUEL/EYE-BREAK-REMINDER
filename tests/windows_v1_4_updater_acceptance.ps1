@@ -416,12 +416,67 @@ $fixtureMessage
       Invoke-Element $dialog 'Remind Me Later';Stop-Application
     }
     Set-RunnerTextScale 150;$visual=Start-VisualUpdateChoice 2 'update-available-dark-text-scale-150.png' $fixtureTag;$appProcessId=$visual.ProcessId;$scaled=$visual.Dialog;Assert (($scaled.Names -join ' ').Contains("Download size: $expectedSize")) '150% text-scale offer remains accessible and reports package size';Invoke-Element $scaled 'Remind Me Later';Stop-Application
-    Set-RunnerTextScale 100;$visual=Start-VisualUpdateChoice 2 '' $fixtureTag 1200;$appProcessId=$visual.ProcessId;$choice=$visual.Dialog;Invoke-Element $choice 'Download & Install';$download=Find-Dialog 'Downloading Eye Break Reminder' @($appProcessId) 20;Screenshot $download 'download-active-dark.png'
-    $watch=[Diagnostics.Stopwatch]::StartNew();$readyText='';while($watch.Elapsed.TotalSeconds-lt60){$download.Names=Get-Names $download.Root;$readyText=$download.Names -join ' ';if($readyText.Contains('Ready to install.')-and$readyText.Contains('SHA-256 digest matches GitHub')){break};Start-Sleep -Milliseconds 100}
-    Assert ($readyText.Contains('Ready to install.')-and$readyText.Contains('SHA-256 digest matches GitHub')) 'download completion exposes its verified ready state' $readyText;Assert ($readyText.Contains("Downloaded: $expectedSize / $expectedSize")) 'offer and download completion show the same package size' $readyText;Screenshot $download 'download-ready-dark.png';$install=Find-Element $download 'Install Update' 'ControlType.Button';Assert ($install.Current.IsEnabled) 'Install Update is enabled only after the fixture download verifies';Invoke-Element $download 'Cancel';Stop-Application
-    $visual=Start-VisualUpdateChoice 2 '' $fixtureTag 0 $script:appSource;$appProcessId=$visual.ProcessId;$choice=$visual.Dialog;Invoke-Element $choice 'Download & Install';$downloadFailure=Find-Dialog 'Download failed.' @($appProcessId) 30;$failureNames=(Get-Names $downloadFailure.Root) -join ' | ';Assert ($failureNames.Contains('The currently installed application and its settings are unchanged.')) 'failed download explains the current installation remains unchanged' $failureNames;$failedInstall=Find-Element $downloadFailure 'Install Update' 'ControlType.Button';Assert (-not$failedInstall.Current.IsEnabled) 'failed download keeps Install Update disabled';$cancelDownload=Find-Element $downloadFailure 'Cancel' 'ControlType.Button';Assert ($cancelDownload.Current.IsEnabled) 'failed download can be dismissed before retrying';Screenshot $downloadFailure 'download-failure-dark.png';Invoke-Element $downloadFailure 'Cancel';Stop-Application
-    foreach($outcome in @('success','failure')){$arguments="--test-coordinator-$outcome";$process=Start-Process -FilePath $testExe -ArgumentList $arguments -PassThru;$coordinator=Find-Dialog 'Eye Break Reminder Update' @($process.Id) 20;Start-Sleep -Milliseconds 500;$coordinator.Names=Get-Names $coordinator.Root;$visible=$coordinator.Names -join ' ';if($outcome-eq'success'){Assert ($visible.Contains('Update complete. The new version started successfully.')) 'coordinator success text matches its completed state'}else{Assert ($visible.Contains('The update failed. The previous version and its data were restored.')) 'coordinator failure text does not claim success'};$progress=Find-Element $coordinator 'Installation progress' 'ControlType.ProgressBar';Assert ($progress.Current.Name-eq'Installation progress') "$outcome coordinator keeps its named progress control";Screenshot $coordinator "coordinator-$outcome-dark.png";Invoke-Element $coordinator 'Close';if(-not$process.WaitForExit(5000)){throw "Coordinator $outcome visual fixture did not close."}}
-    Stop-Application;Reset-Installation;Record 'Focused updater visual hotfix screenshots' 'PASS' ([pscustomobject]@{Themes=@('Light','Dark');TextScalePercent=150;Screenshots=@('update-available-light.png','update-available-dark.png','update-options-clean-dark.png','update-options-preserve-dark.png','update-available-dark-text-scale-150.png','download-active-dark.png','download-ready-dark.png','download-failure-dark.png','coordinator-success-dark.png','coordinator-failure-dark.png');ProductionTrustBypassed=$false;OnlyLocalTestManifest=$true})
+    Set-RunnerTextScale 100
+    foreach($theme in @(1,2)){
+      $name=if($theme-eq1){'light'}else{'dark'}
+      $visual=Start-VisualUpdateChoice $theme '' $fixtureTag 1200
+      $appProcessId=$visual.ProcessId
+      Invoke-Element $visual.Dialog 'Download & Install'
+      $download=Find-Dialog 'Downloading Eye Break Reminder' @($appProcessId) 20
+      $pendingInstall=Find-Element $download 'Install Update' 'ControlType.Button'
+      Assert (-not $pendingInstall.Current.IsEnabled) "$name Install Update is disabled while downloading"
+      Screenshot $download "download-active-$name.png"
+      $watch=[Diagnostics.Stopwatch]::StartNew()
+      $readyText=''
+      while($watch.Elapsed.TotalSeconds-lt60){
+        $download.Names=Get-Names $download.Root
+        $readyText=$download.Names -join ' '
+        if($readyText.Contains('Ready to install.')-and$readyText.Contains('SHA-256 digest matches GitHub')){break}
+        Start-Sleep -Milliseconds 100
+      }
+      Assert ($readyText.Contains('Ready to install.')-and$readyText.Contains('SHA-256 digest matches GitHub')) "$name download completion exposes its verified ready state" $readyText
+      Assert ($readyText.Contains("Downloaded: $expectedSize / $expectedSize")) "$name offer and download completion show the same package size" $readyText
+      Screenshot $download "download-ready-$name.png"
+      $install=Find-Element $download 'Install Update' 'ControlType.Button'
+      Assert ($install.Current.IsEnabled) "$name Install Update is enabled after the fixture download verifies"
+      Invoke-Element $download 'Cancel'
+      Stop-Application
+
+      $visual=Start-VisualUpdateChoice $theme '' $fixtureTag 0 $script:appSource
+      $appProcessId=$visual.ProcessId
+      Invoke-Element $visual.Dialog 'Download & Install'
+      $downloadFailure=Find-Dialog 'Download failed.' @($appProcessId) 30
+      $failureNames=(Get-Names $downloadFailure.Root) -join ' | '
+      Assert ($failureNames.Contains('The currently installed application and its settings are unchanged.')) "$name failed download explains the installation remains unchanged" $failureNames
+      $failedInstall=Find-Element $downloadFailure 'Install Update' 'ControlType.Button'
+      Assert (-not $failedInstall.Current.IsEnabled) "$name failed download keeps Install Update disabled"
+      $cancelDownload=Find-Element $downloadFailure 'Cancel' 'ControlType.Button'
+      Assert ($cancelDownload.Current.IsEnabled) "$name failed download can be dismissed before retrying"
+      Screenshot $downloadFailure "download-failure-$name.png"
+      Invoke-Element $downloadFailure 'Cancel'
+      Stop-Application
+
+      foreach($outcome in @('success','failure')){
+        $process=Start-Process -FilePath $testExe -ArgumentList "--test-coordinator-$outcome $name" -PassThru
+        $marker=if($outcome-eq'success'){'Update complete. The new version started successfully.'}else{'The update failed. The previous version and its data were restored.'}
+        $coordinator=Find-Dialog $marker @($process.Id) 20
+        $close=Find-Element $coordinator 'Close' 'ControlType.Button'
+        Assert ($close.Current.IsEnabled) "$name $outcome coordinator exposes its Close action"
+        if($outcome-eq'success'){
+          $progress=Find-Element $coordinator 'Installation progress' 'ControlType.ProgressBar'
+          Assert ($progress.Current.Name-eq'Installation progress') "$name success coordinator keeps its named progress control"
+        }
+        Screenshot $coordinator "coordinator-$outcome-$name.png"
+        Invoke-Element $coordinator 'Close'
+        if(-not $process.WaitForExit(5000)){throw "Coordinator $name $outcome visual fixture did not close."}
+      }
+    }
+    Stop-Application;Reset-Installation
+    $screenshots=@('update-available-light.png','update-available-dark.png','update-options-clean-dark.png','update-options-preserve-dark.png','update-available-dark-text-scale-150.png')
+    foreach($name in @('light','dark')){
+      $screenshots+=@("download-active-$name.png","download-ready-$name.png","download-failure-$name.png","coordinator-success-$name.png","coordinator-failure-$name.png")
+    }
+    Record 'Focused updater visual hotfix screenshots' 'PASS' ([pscustomobject]@{Themes=@('Light','Dark');TextScalePercent=150;Screenshots=$screenshots;ProductionTrustBypassed=$false;OnlyLocalTestManifest=$true})
   }finally{try{Stop-Application}catch{};Restore-RunnerTextScale $scaleSnapshot}
 }
 function Run-ActiveBreakDeferral(){
@@ -672,9 +727,17 @@ try{
   Record 'Updater test fixture identities' 'INFO' $script:fixtureIdentities
   $visualScenario=$Scenario-in@('VisualHotfix','VisualFluent')
   if($visualScenario){
-    $baselineVersion=if($Scenario-eq'VisualFluent'){'1.6.0'}else{'1.4.1'}
-    $visualVersion=if($Scenario-eq'VisualFluent'){'2.0.0'}else{'1.4.2'}
-    $fixtureVersion=if($Scenario-eq'VisualFluent'){'2.0.1'}else{'1.4.3'}
+    $baselineVersion=if($Scenario-eq'VisualFluent'){
+      if ((Get-Content VERSION -Raw).Trim() -ceq '2.0.1') { '2.0.0' } else { '1.6.0' }
+    }else{'1.4.1'}
+    if($Scenario-eq'VisualFluent'){
+      $visualVersion=(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()
+      $versionParts=$visualVersion.Split('.')
+      if($versionParts.Count-ne3-or$versionParts[0]-notmatch'^\d+$'-or$versionParts[1]-notmatch'^\d+$'-or$versionParts[2]-notmatch'^\d+$'){
+        throw 'The Fluent updater visual fixture requires a three-part numeric product version.'
+      }
+      $fixtureVersion="$($versionParts[0]).$($versionParts[1]).$([int]$versionParts[2]+1)"
+    }else{$visualVersion='1.4.2';$fixtureVersion='1.4.3'}
     foreach($file in @($BaselineInstaller,$BaselineExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$baselineVersion) "v$baselineVersion baseline file version" $file }
     foreach($file in @($UpdateInstaller,$UpdateExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$visualVersion) "v$visualVersion candidate file version" $file }
   }else{Assert ((Get-Item -LiteralPath $BaselineInstaller).VersionInfo.ProductVersion-eq'1.4.0') 'baseline installer file version';Assert ((Get-Item -LiteralPath $UpdateInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'test update installer file version';Assert ((Get-Item -LiteralPath $UpdateExecutable).VersionInfo.ProductVersion-eq'1.4.1') 'test update standalone file version';Assert ((Get-Item -LiteralPath $FailingInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'controlled failing installer has the expected version resource'}

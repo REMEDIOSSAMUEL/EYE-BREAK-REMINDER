@@ -1,6 +1,14 @@
 # Changelog
 
-## 2.0.0 — Fluent UI Modernisation (in development)
+## 2.0.1 — Premium UI Refinements (in development)
+
+- Replace the Overview's plain intelligent-reminder text with explicit, icon-led configuration and active-state rows.
+- Compact calendar month navigation and distinguish completed and skipped activity with solid and dashed indicators while retaining counts and date navigation.
+- Align the chart legend's skipped/interrupted wording with the hatch pattern actually used to draw those bars.
+- Give the About page's application icon a larger, theme-aware presentation.
+- Preserve the native Win32/GDI+ architecture, data formats, timer behavior and update trust model.
+
+## 2.0.0 — Fluent UI Modernisation (released)
 
 - Introduce a Fluent-inspired Windows 11 sidebar and Overview with the existing countdown, today's recorded results and intelligent reminder status.
 - Restyle Settings, History and insights, Calendar, break reminders, About and update dialogs using shared native appearance and the saved work and break accents.
