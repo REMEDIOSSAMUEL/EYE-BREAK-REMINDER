@@ -545,12 +545,54 @@ public:
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,spinProc,id);
   return DefSubclassProc(h,message,w,l);
  }
+ // Draw the closed face while retaining the standard native drop-down list.
+ static LRESULT CALLBACK comboFaceProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+  auto& a=*app;
+  if(message==WM_PAINT&&!a.colors.contrast){
+   PAINTSTRUCT paint{};HDC dc=BeginPaint(h,&paint);
+   RECT bounds{};GetClientRect(h,&bounds);
+   const int scale=int(GetDpiForWindow(h));
+   const auto dp=[&](int value){return std::max(1,MulDiv(value,scale,96));};
+   FillRect(dc,&bounds,a.surfaceBrush);
+   const bool enabled=IsWindowEnabled(h)!=FALSE,focused=GetFocus()==h;
+   {
+    Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath shape;
+    roundedRect(shape,0.5f,0.5f,float(bounds.right-1),float(bounds.bottom-1),float(dp(10)));
+    Gdiplus::SolidBrush fill(fluent::color(enabled?a.colors.surface:a.colors.hover));
+    Gdiplus::Pen border(fluent::color(focused?a.colors.focus:a.cardBorderColor()),float(dp(1)));
+    graphics.FillPath(&fill,&shape);graphics.DrawPath(&border,&shape);
+    Gdiplus::Pen arrow(fluent::color(enabled?a.colors.foreground:a.colors.secondary),float(dp(1)));
+    const float x=float(bounds.right-dp(16)),y=float(bounds.bottom)/2.f;
+    graphics.DrawLine(&arrow,x-float(dp(4)),y-float(dp(2)),x,y+float(dp(2)));
+    graphics.DrawLine(&arrow,x,y+float(dp(2)),x+float(dp(4)),y-float(dp(2)));
+   }
+   const int index=int(SendMessageW(h,CB_GETCURSEL,0,0));
+   const int length=index>=0?int(SendMessageW(h,CB_GETLBTEXTLEN,index,0)):0;
+   if(length>0){
+    std::wstring value(std::size_t(length)+1,L'\0');
+    SendMessageW(h,CB_GETLBTEXT,index,reinterpret_cast<LPARAM>(value.data()));
+    value.resize(std::size_t(length));
+    RECT label{dp(10),0,bounds.right-dp(30),bounds.bottom};
+    const int saved=SaveDC(dc);
+    a.text(dc,value,label,reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0)),
+     enabled?a.colors.foreground:a.colors.secondary,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+    RestoreDC(dc,saved);
+   }
+   EndPaint(h,&paint);return 0;
+  }
+  if(message==WM_SETFOCUS||message==WM_KILLFOCUS||message==CB_SETCURSEL||message==WM_ENABLE){
+   const LRESULT result=DefSubclassProc(h,message,w,l);InvalidateRect(h,nullptr,FALSE);return result;
+  }
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,comboFaceProc,id);
+  return DefSubclassProc(h,message,w,l);
+ }
  // ---- settings content ----------------------------------------------------------------------------------------------
  HWND control(const wchar_t*cls,const wchar_t*text,DWORD style,int id,int onPage,Kind kind=Kind::Plain,HWND parent=nullptr,const wchar_t*accessibleLabel=nullptr){
   // The settings pane controls inherit page visibility from their parent.
   HWND h=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|(wcscmp(cls,L"STATIC")==0?0:WS_TABSTOP)|style,0,0,1,1,parent?parent:main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);
   if(!h)throw std::runtime_error("Could not create native control");
-  if(wcscmp(cls,L"EDIT")==0)SetWindowSubclass(h,editProc,1,0);else if(wcscmp(cls,L"BUTTON")==0)update_accessibility::attachButton(h,accessibleLabel);
+  if(wcscmp(cls,L"EDIT")==0)SetWindowSubclass(h,editProc,1,0);else if(wcscmp(cls,L"BUTTON")==0)update_accessibility::attachButton(h,accessibleLabel);else if(wcscmp(cls,WC_COMBOBOXW)==0)SetWindowSubclass(h,comboFaceProc,1,0);
   SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(normalFont),TRUE);Control c;c.handle=h;c.id=id;c.page=onPage;c.kind=kind;c.section=buildSection;controls.push_back(c);themeControl(h);return h;
  }
  HWND label(const wchar_t*text,Kind kind=Kind::Plain,bool indent=false,int id=-1){
