@@ -29,6 +29,18 @@ $null = New-Item -ItemType Directory -Path $evidence
 $null = New-Item -ItemType Directory -Path $profile
 Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
 Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class EbrFontRenderingInfo {
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+  public static extern bool ReadSetting(uint action, uint parameter, out uint value, uint flags);
+}
+"@
+$fontSmoothingEnabled = [uint32]0
+$fontSmoothingType = [uint32]0
+$fontSmoothingKnown = [EbrFontRenderingInfo]::ReadSetting(0x004A,0,[ref]$fontSmoothingEnabled,0)
+$fontSmoothingTypeKnown = [EbrFontRenderingInfo]::ReadSetting(0x200A,0,[ref]$fontSmoothingType,0)
 $exitId = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Exit.Native.1')
 $showId = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Activate.Native.1')
 $samples = [Collections.Generic.List[object]]::new()
@@ -214,19 +226,25 @@ try {
     $oldScale = $key.GetValue('TextScaleFactor')
     $oldKind = if ($null -ne $oldScale) { $key.GetValueKind('TextScaleFactor') }
     try {
-      foreach ($scale in 125,150) {
+      foreach ($scale in 100,125,150) {
         $key.SetValue('TextScaleFactor',$scale,[Microsoft.Win32.RegistryValueKind]::DWord)
         $theme = if ($scale -eq 125) { 1 } else { 2 }
-        Open-App $theme "text-scale-$scale" 660 670
-        Capture "overview-text-scale-$scale"
-        if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview.' }
-        [EbrReminderFixture]::PressKey(0x28)
-        Wait-For { [EbrReminderFixture]::IsWindowVisible((Control 11)) -and
-          [EbrReminderFixture]::Focused($script:main) -eq (Control 11) } 'sidebar Down navigates to History'
-        Click 12
-        Click 133
-        Capture "reminders-text-scale-$scale"
-        Stop-App
+        foreach ($size in @(
+          @{ Name='narrow'; Width=660; Height=670 },
+          @{ Name='wide'; Width=1100; Height=850 }
+        )) {
+          Open-App $theme "text-scale-$scale-$($size.Name)" $size.Width $size.Height
+          $suffix = if ($size.Name -eq 'narrow') { '' } else { '-wide' }
+          Capture "overview-text-scale-$scale$suffix"
+          if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview.' }
+          [EbrReminderFixture]::PressKey(0x28)
+          Wait-For { [EbrReminderFixture]::IsWindowVisible((Control 11)) -and
+            [EbrReminderFixture]::Focused($script:main) -eq (Control 11) } 'sidebar Down navigates to History'
+          Click 12
+          Click 133
+          Capture "reminders-text-scale-$scale$suffix"
+          Stop-App
+        }
       }
     } finally {
       if ($null -eq $oldScale) { $key.DeleteValue('TextScaleFactor',$false) }
@@ -252,13 +270,15 @@ try {
     Sample 'after-theme-switches'
     Stop-App
     foreach ($accent in '3B82F6','8B5CF6','22C55E','EF4444','F97316','FFFFFF','000000') {
-      $theme = if ($accent -eq 'FFFFFF') { 1 } else { 2 }
-      Open-App $theme "accent-$accent" 900 735 ([Convert]::ToInt32($accent,16))
-      Capture "overview-accent-$accent"
-      Click 12
-      Click 134
-      if ([EbrReminderFixture]::Text((Control 125)) -cne "#$accent") { throw "Accent $accent was not restored." }
-      Stop-App
+      foreach ($theme in 1,2) {
+        $mode = if ($theme -eq 1) { 'light' } else { 'dark' }
+        Open-App $theme "accent-$accent-$mode" 900 735 ([Convert]::ToInt32($accent,16))
+        Capture "overview-accent-$accent-$mode"
+        Click 12
+        Click 134
+        if ([EbrReminderFixture]::Text((Control 125)) -cne "#$accent") { throw "Accent $accent was not restored in $mode." }
+        Stop-App
+      }
     }
   }
 } finally {
@@ -268,7 +288,10 @@ try {
   }
   $samples | Export-Csv -LiteralPath (Join-Path $evidence 'resources.csv') -NoTypeInformation
   [ordered]@{Version=$version;SHA256=$hash;ExecutableBytes=(Get-Item -LiteralPath $exe).Length;
-    Launches=$launches.ToArray();Environment=[Environment]::OSVersion.VersionString} |
+    Launches=$launches.ToArray();Environment=[Environment]::OSVersion.VersionString
+    FontSmoothingEnabled=$(if ($fontSmoothingKnown) { $fontSmoothingEnabled -ne 0 } else { $null })
+    FontSmoothingType=$(if ($fontSmoothingTypeKnown) { $fontSmoothingType } else { $null })
+    RemoteSession=([EbrReminderFixture]::GetSystemMetrics(0x1000) -ne 0)} |
     ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'startup.json') -Encoding UTF8
   # The profile was absent before this harness and only contains the synthetic fixture.
   foreach ($name in 'settings.ini','timer.dat','history.dat','settings.ini.tmp','timer.dat.tmp','history.dat.tmp') {
