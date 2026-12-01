@@ -51,6 +51,8 @@ $device = $display.DeviceName
 $records = [Collections.Generic.List[object]]::new()
 $attempts = [Collections.Generic.List[object]]::new()
 $mixedDpi = [Collections.Generic.List[object]]::new()
+$scaleTransitions = [Collections.Generic.List[object]]::new()
+$scaleAttempts = [Collections.Generic.List[object]]::new()
 $requestedModes = @('1366x768','1920x1080','2560x1440','3840x2160')
 $original = $null
 $createdProfile = $false
@@ -67,13 +69,13 @@ function Mode-Name($Mode) { "$($Mode.dmPelsWidth)x$($Mode.dmPelsHeight)" }
 function Set-Mode($Mode,[uint32]$Flags) {
   [EBR_DISPLAY_NATIVE]::ChangeDisplaySettingsExW($device,[ref]$Mode,[IntPtr]::Zero,$Flags,[IntPtr]::Zero)
 }
-function Wait-For([scriptblock]$Condition,[string]$Name) {
+function Wait-For([scriptblock]$Condition,[string]$Description) {
   $clock = [Diagnostics.Stopwatch]::StartNew()
   do {
     if (& $Condition) { return }
     Start-Sleep -Milliseconds 35
   } until ($clock.Elapsed.TotalSeconds -ge 10)
-  throw "Timed out waiting for $Name."
+  throw "Timed out waiting for $Description."
 }
 function Find-Control([IntPtr]$Window,[int]$Id) {
   $candidate = @([EbrReminderFixture]::Children($Window) | Where-Object {
@@ -95,7 +97,124 @@ function Capture([string]$Name,[Drawing.Rectangle]$Bounds) {
   } finally { $graphics.Dispose(); $bitmap.Dispose() }
 }
 
-function Compare-App([string]$Label,[string]$Executable,$CurrentMode,[bool]$CheckMonitors) {
+function Find-DisplaySettingsScale {
+  Start-Process 'ms-settings:display'
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  $lastWindow = ''
+  $comboNames = @()
+  do {
+    $window = [EbrReminderFixture]::GetForegroundWindow()
+    if ($window -ne [IntPtr]::Zero) {
+      $caption = [EBR_DISPLAY_NATIVE]::Text($window)
+      $class = [EBR_DISPLAY_NATIVE]::ClassName($window)
+      $lastWindow = "$caption / $class"
+      if ($caption -ceq 'Settings' -and $class -in @('ApplicationFrameWindow','Windows.UI.Core.CoreWindow','WinUIDesktopWin32WindowClass')) {
+        $root = [Windows.Automation.AutomationElement]::FromHandle($window)
+        $condition = [Windows.Automation.PropertyCondition]::new(
+          [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::ComboBox)
+        $combos = $root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition)
+        $comboNames = @($combos | ForEach-Object { "$($_.Current.Name) [$($_.Current.AutomationId)]" })
+        foreach ($combo in $combos) {
+          if ($combo.Current.Name -match '^(Scale(?! & layout)\b|Change the size of text, apps)' -or
+              $combo.Current.AutomationId -match 'Display.*(Scale|Dpi)') {
+            return [pscustomobject]@{Window=$window; Root=$root; Combo=$combo}
+          }
+        }
+      }
+    }
+    Start-Sleep -Milliseconds 200
+  } until ($clock.Elapsed.TotalSeconds -ge 8)
+  throw "Windows Display Settings did not expose a Scale combo. Foreground $lastWindow. Combos: $($comboNames -join '; ')."
+}
+
+function Open-ScaleOptions($Settings) {
+  $pattern = $Settings.Combo.GetCurrentPattern([Windows.Automation.ExpandCollapsePattern]::Pattern)
+  if ($pattern.Current.ExpandCollapseState -ne [Windows.Automation.ExpandCollapseState]::Expanded) { $pattern.Expand() }
+  Start-Sleep -Milliseconds 200
+  $condition = [Windows.Automation.PropertyCondition]::new(
+    [Windows.Automation.AutomationElement]::ControlTypeProperty,[Windows.Automation.ControlType]::ListItem)
+  $choices = @($Settings.Combo.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object { $_.Current.Name -match '^\d{2,3}%' })
+  if (-not $choices.Count) {
+    $choices = @($Settings.Root.FindAll([Windows.Automation.TreeScope]::Descendants,$condition) | Where-Object { $_.Current.Name -match '^\d{2,3}%' })
+  }
+  $choices
+}
+
+function Select-ScaleOption($Item) {
+  $pattern = $null
+  if ($Item.TryGetCurrentPattern([Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)) { $pattern.Select(); return }
+  if ($Item.TryGetCurrentPattern([Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)) { $pattern.Invoke(); return }
+  throw 'The Windows Scale option does not expose SelectionItem or Invoke.'
+}
+
+function Test-EffectiveScale([string]$Label,[IntPtr]$Main,[Drawing.Rectangle]$DisplayBounds) {
+  $originalDpi = [EbrReminderFixture]::GetDpiForWindow($Main)
+  $originalPercent = [Math]::Round(100*$originalDpi/96)
+  $mustRestore = $false
+  $reason = $null
+  $offered = @()
+  $verified = 0
+  try {
+    $settings = Find-DisplaySettingsScale
+    $choices = @(Open-ScaleOptions $settings)
+    $offered = @($choices | ForEach-Object { $_.Current.Name })
+    if (@($choices | Where-Object { $_.Current.Name -match "^$originalPercent%" }).Count -ne 1) {
+      throw "The original live DPI ($originalPercent%) does not have one restorable choice."
+    }
+    foreach ($percent in @(125,150)) {
+      if ($percent -eq $originalPercent) { continue }
+      # The previous transition may have rebuilt the Settings dropdown.
+      $settings = Find-DisplaySettingsScale
+      $choice = @(Open-ScaleOptions $settings | Where-Object { $_.Current.Name -match "^$percent%" })
+      if ($choice.Count -ne 1) { continue }
+      $beforeDpi = [EbrReminderFixture]::GetDpiForWindow($Main)
+      $mustRestore = $true
+      Select-ScaleOption $choice[0]
+      $expectedDpi = [Math]::Round(96*$percent/100)
+      Wait-For { [EbrReminderFixture]::GetDpiForWindow($Main) -eq $expectedDpi } "$percent% effective display scale"
+      if (-not [EBR_DISPLAY_NATIVE]::Responsive($Main)) { throw "$Label stopped responding after the live DPI transition." }
+      $null = [EbrReminderFixture]::Activate($Main)
+      Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $Main } "$Label foreground at $percent%"
+      Select-Page $Main 10
+      Start-Sleep -Milliseconds 240
+      Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-overview" $DisplayBounds
+      Select-Page $Main 12
+      Start-Sleep -Milliseconds 180
+      Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-settings" $DisplayBounds
+      ++$verified
+      $scaleTransitions.Add([pscustomobject]@{
+        Executable=$Label
+        Width=$DisplayBounds.Width
+        Height=$DisplayBounds.Height
+        BeforeDpi=$beforeDpi
+        AfterDpi=[EbrReminderFixture]::GetDpiForWindow($Main)
+        ScalePercent=$percent
+        Method='Windows Settings built-in Scale selection while the same application process was running'
+      })
+    }
+    if (-not $verified) { $reason='The hosted Settings dropdown did not offer a distinct 125% or 150% built-in choice.' }
+  } catch {
+    $reason = $_.Exception.Message
+    Write-Host ('Effective DPI probe for {0}: {1}' -f $Label,$reason)
+  } finally {
+    if ($mustRestore) {
+      try {
+        $settings = Find-DisplaySettingsScale
+        $option = @(Open-ScaleOptions $settings | Where-Object { $_.Current.Name -match "^$originalPercent%" })
+        if ($option.Count -ne 1) { throw 'The original scale option is no longer available.' }
+        Select-ScaleOption $option[0]
+        Wait-For { [EbrReminderFixture]::GetDpiForWindow($Main) -eq $originalDpi } "original $originalPercent% effective DPI"
+      } catch { throw "Could not restore the hosted display scale: $($_.Exception.Message)" }
+    }
+    $scaleAttempts.Add([pscustomobject]@{
+      Executable=$Label; OriginalDpi=$originalDpi
+      OriginalDpiRestored=([EbrReminderFixture]::GetDpiForWindow($Main) -eq $originalDpi)
+      OfferedOptions=$offered; Limitation=$reason
+    })
+  }
+}
+
+function Compare-App([string]$Label,[string]$Executable,$CurrentMode,[bool]$CheckMonitors,[bool]$CheckScale=$false) {
   $modeName = Mode-Name $CurrentMode
   $settings = @('workMinutes=20','breakSeconds=30','theme=1','alarm=0','notifications=0',
     'autoStart=0','startup=0','tray=0','restore=0','autoCheckUpdates=0','autoDownloadUpdates=0',
@@ -148,6 +267,7 @@ function Compare-App([string]$Label,[string]$Executable,$CurrentMode,[bool]$Chec
       DetailCropWidth=$crop.Width
       DetailCropHeight=$crop.Height
     })
+    if ($CheckScale) { Test-EffectiveScale $Label $main $displayBounds }
     if ($CheckMonitors) {
       foreach ($screen in [Windows.Forms.Screen]::AllScreens | Where-Object { $_.DeviceName -cne $device }) {
         $null = [EbrDpiEvidence]::ShowWindow($main,9)
@@ -198,8 +318,10 @@ try {
   $originalName = Mode-Name $original
   $null = New-Item -ItemType Directory -Path $profile
   $createdProfile = $true
-  Compare-App 'published' $published $original $true
-  Compare-App 'development' $development $original $true
+  $prefer1080pForScale = $available.ContainsKey('1920x1080')
+  $scaleAtCurrentMode = -not $prefer1080pForScale -or $originalName -ceq '1920x1080'
+  Compare-App 'published' $published $original $true $scaleAtCurrentMode
+  Compare-App 'development' $development $original $true $scaleAtCurrentMode
   $alternatives = @($requestedModes | Where-Object { $_ -cne $originalName -and $available.ContainsKey($_) })
   if (-not $alternatives.Count) {
     $alternatives = @($available.Keys | Where-Object {
@@ -220,8 +342,9 @@ try {
     Wait-For { (Mode-Name (Mode -1)) -ceq $name } "actual display mode $name"
     Start-Sleep -Milliseconds 400
     $current = Mode -1
-    Compare-App 'published' $published $current $false
-    Compare-App 'development' $development $current $false
+    $checkScale = $name -ceq '1920x1080' -and -not $scaleAtCurrentMode
+    Compare-App 'published' $published $current $false $checkScale
+    Compare-App 'development' $development $current $false $checkScale
   }
 } catch {
   $failed = $true
@@ -258,7 +381,9 @@ try {
     MeasuredWindows=$records
     MonitorCount=[Windows.Forms.Screen]::AllScreens.Count
     MonitorMoves=$mixedDpi
-    DisplayScaleMethod='Observed only. No effective DPI or text-scale preference was changed by this probe.'
+    EffectiveScaleAttempts=$scaleAttempts
+    EffectiveScaleTransitions=$scaleTransitions
+    DisplayScaleMethod='Observed HWND DPI. Built-in Windows Settings Scale options were attempted at 1080p when available or at the original mode. No simulated DPI or text-scale preference changes.'
     CaptureMethod='Direct screen pixels in PNG at each reported display mode. Countdown crops retain source pixel dimensions.'
   } | ConvertTo-Json -Depth 9 | Set-Content -LiteralPath (Join-Path $evidence 'display-dpi-results.json') -Encoding UTF8
   if ($changedDisplay -and $restored -ne 0) { throw "Could not restore the hosted desktop mode. Result: $restored" }
