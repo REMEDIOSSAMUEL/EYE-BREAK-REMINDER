@@ -93,11 +93,14 @@ try {
         ForEach-Object { [EbrReminderFixture]::Text($_) })
       throw "$expected button unavailable on $($page.Name). Visible text: $($visible -join ' | ')"
     }
-    if (-not [EbrReminderFixture]::PostMessageW($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) {
-      throw "Could not activate $expected on $($page.Name)."
+    if ($expected -eq 'Install') {
+      if (-not [EbrReminderFixture]::PostMessageW($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) {
+        throw 'Could not activate Install on the components page.'
+      }
+    } else {
+      [void][EbrReminderFixture]::Send($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
     }
   }
-} finally {
   if (-not $process.WaitForExit(20000)) { throw 'Installer did not exit after Finish.' }
   if ($process.ExitCode -ne 0) { throw "Installer exited with code $($process.ExitCode)." }
   if (-not (Test-Path -LiteralPath (Join-Path $installDirectory 'EyeBreakReminder.exe'))) {
