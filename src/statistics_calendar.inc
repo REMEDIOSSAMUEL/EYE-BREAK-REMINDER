@@ -1,7 +1,7 @@
  // The owned calendar exists only while open. Dates and detail rows share the same local projection.
  static constexpr int CAL_PREVIOUS=5100,CAL_NEXT=5101,CAL_TODAY=5102,CAL_CLOSE=5103,CAL_LIST=5104,CAL_CELL=5120;
  struct CalendarState {
-  HWND window{},previous{},next{},todayButton{},monthLabel{},legend{},details{},list{},close{};
+  HWND window{},previous{},next{},todayButton{},monthLabel{},legend{},dateTitle{},details{},list{},close{},hotCell{};
   std::array<HWND,7> weekday{};
   std::array<HWND,42> cell{};
   std::array<insights::Day,42> days{};
@@ -10,6 +10,7 @@
   std::vector<std::size_t> rows;
   insights::Day selected{},today{};
   HFONT font{},heading{};
+  RECT gridCard{},detailsCard{};
   UINT fontDpi=0;
   double fontScale=0;
   int scroll=0,preferredDay=0;
@@ -48,7 +49,7 @@
   calendar.heading=make(13,FW_SEMIBOLD);
   const HFONT fallback=reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
   for(HWND child=GetWindow(calendar.window,GW_CHILD);child;child=GetWindow(child,GW_HWNDNEXT)){
-   const HFONT font=child==calendar.monthLabel||child==calendar.details?calendar.heading:calendar.font;
+   const HFONT font=child==calendar.monthLabel||child==calendar.dateTitle?calendar.heading:calendar.font;
    SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font?font:fallback),TRUE);
   }
   if(previous)DeleteObject(previous);
@@ -57,19 +58,26 @@
  void layoutStatisticsCalendar(){
   if(!calendar.ready||calendar.layingOut)return;
   RECT client{};GetClientRect(calendar.window,&client);
-  const int pad=calendarPx(16),gap=calendarPx(7),width=std::max(7,int(client.right)-2*pad);
+  const int pad=calendarPx(16),gap=calendarPx(8),width=std::max(7,int(client.right)-2*pad);
+  const int cardPad=calendarPx(10),cardWidth=std::max(7,width-2*cardPad);
   const int line=calendarPx(std::max(23.0,23.0*textScale));
   const int buttonHeight=calendarPx(std::max(33.0,28.0*textScale));
-  const int cellHeight=2*line+calendarPx(3),cellGap=calendarPx(3);
+  const int cellHeight=2*line,cellGap=calendarPx(3);
   const int navWidth=std::min(width/3-gap,calendarPx(126*std::sqrt(textScale)));
-  const int detailsHeight=std::max(2*line,measureHeight(calendar.details,windowText(calendar.details),width));
-  const int legendHeight=std::max(line,measureHeight(calendar.legend,windowText(calendar.legend),width));
-  const int gridTop=pad+line+gap+buttonHeight+gap+line;
+  const int dateHeight=std::max(line,measureHeight(calendar.dateTitle,windowText(calendar.dateTitle),cardWidth));
+  const int detailsHeight=std::max(line,measureHeight(calendar.details,windowText(calendar.details),cardWidth));
+  const int legendHeight=std::max(line,measureHeight(calendar.legend,windowText(calendar.legend),cardWidth));
+  const int gridCardTop=pad+line+gap+buttonHeight+gap;
+  const int gridTop=gridCardTop+cardPad+line;
   const int legendTop=gridTop+6*(cellHeight+cellGap)+gap;
-  const int detailsTop=legendTop+legendHeight+gap;
+  const int gridCardBottom=legendTop+legendHeight+cardPad;
+  const int detailsCardTop=gridCardBottom+gap;
+  const int dateTop=detailsCardTop+cardPad;
+  const int detailsTop=dateTop+dateHeight;
   const int listTop=detailsTop+detailsHeight+gap;
   const int listHeight=std::max(calendarPx(150),line*5);
-  const int closeTop=listTop+listHeight+gap;
+  const int detailsCardBottom=listTop+listHeight+cardPad;
+  const int closeTop=detailsCardBottom+gap;
   const int contentHeight=closeTop+buttonHeight+pad;
   calendar.scroll=std::clamp(calendar.scroll,0,std::max(0,contentHeight-int(client.bottom)));
   SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,contentHeight-1,UINT(client.bottom),calendar.scroll,0};
@@ -78,26 +86,34 @@
   calendar.layingOut=false;
   RECT afterScroll{};GetClientRect(calendar.window,&afterScroll);
   if(afterScroll.right!=client.right){layoutStatisticsCalendar();return;}
+  calendar.gridCard={pad,gridCardTop-calendar.scroll,pad+width,gridCardBottom-calendar.scroll};
+  calendar.detailsCard={pad,detailsCardTop-calendar.scroll,pad+width,detailsCardBottom-calendar.scroll};
   auto place=[&](HWND child,int x,int y,int w,int h){MoveWindow(child,pad+x,y-calendar.scroll,std::max(1,w),h,TRUE);};
   place(calendar.monthLabel,0,pad,width,line);
   place(calendar.previous,0,pad+line+gap,navWidth,buttonHeight);
   place(calendar.todayButton,(width-navWidth)/2,pad+line+gap,navWidth,buttonHeight);
   place(calendar.next,width-navWidth,pad+line+gap,navWidth,buttonHeight);
-  for(int i=0;i<7;++i)place(calendar.weekday[i],width*i/7,gridTop-line,width*(i+1)/7-width*i/7,line);
+  for(int i=0;i<7;++i)place(calendar.weekday[i],cardPad+cardWidth*i/7,gridTop-line,cardWidth*(i+1)/7-cardWidth*i/7-cellGap,line);
   for(int i=0;i<42;++i){
    const int column=i%7;
-   place(calendar.cell[i],width*column/7,gridTop+(i/7)*(cellHeight+cellGap),
-         width*(column+1)/7-width*column/7-cellGap,cellHeight);
+   place(calendar.cell[i],cardPad+cardWidth*column/7,gridTop+(i/7)*(cellHeight+cellGap),
+         cardWidth*(column+1)/7-cardWidth*column/7-cellGap,cellHeight);
   }
-  place(calendar.legend,0,legendTop,width,legendHeight);
-  place(calendar.details,0,detailsTop,width,detailsHeight);
-  place(calendar.list,0,listTop,width,listHeight);
+  place(calendar.legend,cardPad,legendTop,cardWidth,legendHeight);
+  place(calendar.dateTitle,cardPad,dateTop,cardWidth,dateHeight);
+  place(calendar.details,cardPad,detailsTop,cardWidth,detailsHeight);
+  place(calendar.list,cardPad,listTop,cardWidth,listHeight);
   RECT listClient{};GetClientRect(calendar.list,&listClient);
   const int inner=int(listClient.right);
-  ListView_SetColumnWidth(calendar.list,0,inner*27/100);
-  ListView_SetColumnWidth(calendar.list,1,inner*44/100);
-  ListView_SetColumnWidth(calendar.list,2,inner-inner*27/100-inner*44/100);
+  const int columnPad=calendarPx(18);
+  const int localWidth=std::max(inner*27/100,measureWidth(calendar.list,L"11:59:59 PM",calendar.font)+columnPad);
+  const int outcomeWidth=std::max(inner*44/100,measureWidth(calendar.list,L"Skipped / interrupted",calendar.font)+columnPad);
+  const int durationWidth=std::max(inner-localWidth-outcomeWidth,measureWidth(calendar.list,L"Timer seconds",calendar.font)+columnPad);
+  ListView_SetColumnWidth(calendar.list,0,localWidth);
+  ListView_SetColumnWidth(calendar.list,1,outcomeWidth);
+  ListView_SetColumnWidth(calendar.list,2,durationWidth);
   place(calendar.close,width-navWidth,closeTop,navWidth,buttonHeight);
+  InvalidateRect(calendar.window,nullptr,FALSE);
  }
  void calendarScrollTo(int next){
   SCROLLINFO info{};info.cbSize=sizeof(info);info.fMask=SIF_RANGE|SIF_PAGE;
@@ -117,14 +133,14 @@
  void themeStatisticsCalendar(){
   if(!calendar.ready)return;
   const BOOL dark=colors.dark&&!colors.systemContrast;
-  DwmSetWindowAttribute(calendar.window,20,&dark,sizeof(dark));
+  fluent::windowFrame(calendar.window,colors.dark,colors.systemContrast);
   if(calendar.paneDark!=bool(dark)){
    calendar.paneDark=bool(dark);
    SetWindowTheme(calendar.window,dark?L"DarkMode_Explorer":nullptr,nullptr);
   }
   SetWindowTheme(calendar.list,dark?L"DarkMode_Explorer":nullptr,nullptr);
-  ListView_SetBkColor(calendar.list,colors.background);
-  ListView_SetTextBkColor(calendar.list,colors.background);
+  ListView_SetBkColor(calendar.list,formCardColor());
+  ListView_SetTextBkColor(calendar.list,formCardColor());
   ListView_SetTextColor(calendar.list,colors.foreground);
   if(HWND header=ListView_GetHeader(calendar.list))InvalidateRect(header,nullptr,TRUE);
   for(HWND child:{calendar.previous,calendar.todayButton,calendar.next,calendar.close})themeControl(child);
@@ -175,10 +191,11 @@
    InvalidateRect(cell,nullptr,FALSE);
   }
   const auto selectedIndex=std::size_t(calendar.selected-calendar.days.front());
-  auto summary=calendarDateText(calendar.selected)+L"\n";
-  if(historyUnavailable)summary+=L"Recorded history could not be read.";
-  else if(calendar.rows.empty())summary+=L"No break activity was recorded for this date.";
-  else summary+=std::to_wstring(calendar.completed[selectedIndex])+L" completed  \x00b7  "+
+  SetWindowTextW(calendar.dateTitle,calendarDateText(calendar.selected).c_str());
+  std::wstring summary;
+  if(historyUnavailable)summary=L"Recorded history could not be read.";
+  else if(calendar.rows.empty())summary=L"No break activity was recorded for this date.";
+  else summary=std::to_wstring(calendar.completed[selectedIndex])+L" completed  \x00b7  "+
        std::to_wstring(calendar.skipped[selectedIndex])+L" skipped or interrupted";
   SetWindowTextW(calendar.details,summary.c_str());
   ListView_SetItemState(calendar.list,-1,0,LVIS_FOCUSED|LVIS_SELECTED);
@@ -210,26 +227,56 @@
   const bool outside=date.month!=month.month||date.year!=month.year;
   const bool selected=day==calendar.selected,today=day==calendar.today;
   const bool disabled=(draw.itemState&ODS_DISABLED)!=0,pressed=(draw.itemState&ODS_SELECTED)!=0;
+  const bool focused=(draw.itemState&ODS_FOCUS)!=0,hot=draw.hwndItem==calendar.hotCell;
   RECT box=draw.rcItem;
-  FillRect(draw.hDC,&box,backgroundBrush);
-  const COLORREF candidate=today?colors.breakAccent:colors.workAccent;
-  const COLORREF accent=theme::contrastRatio(themeColor(candidate),themeColor(colors.background))>=3.0?candidate:colors.foreground;
+  FillRect(draw.hDC,&box,formCardBrush);
   const int saved=SaveDC(draw.hDC);
+  if(!saved)return TRUE;
+  COLORREF dayInk=disabled?colors.secondary:colors.foreground;
+  COLORREF countInk=colors.secondary;
   if(!disabled){
-   if(selected||pressed){
-    if(colors.systemContrast)FillRect(draw.hDC,&box,GetSysColorBrush(COLOR_HIGHLIGHT));
-    else if(const HBRUSH brush=CreateSolidBrush(colors.hover)){FillRect(draw.hDC,&box,brush);DeleteObject(brush);}
-   }else FillRect(draw.hDC,&box,surfaceBrush);
-   const HBRUSH border=CreateSolidBrush(selected||today?accent:colors.line);
-   if(border){
-    FrameRect(draw.hDC,&box,border);
-    if(selected){RECT inner=box;InflateRect(&inner,-1,-1);FrameRect(draw.hDC,&inner,border);}
-    DeleteObject(border);
+   const COLORREF fill=selected?mix(formCardColor(),colors.workAccent,colors.dark?24:12):
+    hot||pressed?colors.hover:formCardColor();
+   dayInk=outside?colors.secondary:colors.foreground;
+   countInk=colors.secondary;
+   if(colors.systemContrast){
+    if(selected||pressed){
+     FillRect(draw.hDC,&box,GetSysColorBrush(COLOR_HIGHLIGHT));
+     dayInk=countInk=GetSysColor(COLOR_HIGHLIGHTTEXT);
+    }
+    FrameRect(draw.hDC,&box,GetSysColorBrush(today?COLOR_WINDOWTEXT:COLOR_WINDOWFRAME));
+   }else{
+    auto outline=[&](COLORREF candidate){
+     const auto adjusted=theme::readableAccentText(themeColor(candidate),themeColor(formCardColor()),3.0);
+     return fluent::color(nativeColor(adjusted));
+    };
+    Gdiplus::Graphics graphics(draw.hDC);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath shape;
+    roundedRect(shape,float(box.left+1),float(box.top+1),float(box.right-box.left-2),float(box.bottom-box.top-2),float(calendarPx(11)));
+    Gdiplus::SolidBrush brush(fluent::color(fill));
+    if(selected||hot||pressed)graphics.FillPath(&brush,&shape);
+    if(selected&&!focused){
+     Gdiplus::Pen selectedEdge(outline(colors.workAccent),float(calendarPx(1)));
+     graphics.DrawPath(&selectedEdge,&shape);
+    }
+    if(today&&!selected){
+     Gdiplus::SolidBrush indicator(outline(colors.breakAccent));
+     const float dot=float(calendarPx(4));
+     graphics.FillEllipse(&indicator,float((box.left+box.right)/2)-dot/2,
+      float(box.bottom-calendarPx(5)),dot,dot);
+    }
+    if(focused){
+     RECT focus=box;
+     fluent::focusOutline(draw.hDC,focus,int(GetDpiForWindow(draw.hwndItem)),
+      colors.focus,false);
+    }
    }
   }
-  SelectObject(draw.hDC,calendar.font?calendar.font:GetStockObject(DEFAULT_GUI_FONT));
+  const HFONT body=calendar.font?calendar.font:reinterpret_cast<HFONT>(GetStockObject(DEFAULT_GUI_FONT));
+  SelectObject(draw.hDC,(selected||today)&&calendar.heading?calendar.heading:body);
   SetBkMode(draw.hDC,TRANSPARENT);
-  SetTextColor(draw.hDC,(selected||pressed)&&colors.systemContrast?GetSysColor(COLOR_HIGHLIGHTTEXT):disabled?colors.secondary:colors.foreground);
+  SetTextColor(draw.hDC,dayInk);
   auto number=std::to_wstring(date.day);
   if(outside)number=L"("+number+L")";
   if(today)number+=L"*";
@@ -241,10 +288,12 @@
    counts=std::to_wstring(calendar.completed[index])+L"/"+std::to_wstring(calendar.skipped[index]);
   if(!counts.empty()){
    RECT lower=box;lower.top=top.bottom;
+   SelectObject(draw.hDC,body);
+   SetTextColor(draw.hDC,countInk);
    DrawTextW(draw.hDC,counts.c_str(),-1,&lower,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
   }
-  if(draw.itemState&ODS_FOCUS){
-   RECT focus=box;InflateRect(&focus,-calendarPx(4),-calendarPx(4));
+  if(focused&&colors.systemContrast){
+   RECT focus=box;InflateRect(&focus,-calendarPx(2),-calendarPx(2));
    DrawFocusRect(draw.hDC,&focus);
   }
   RestoreDC(draw.hDC,saved);
@@ -266,9 +315,7 @@
   FillRect(draw.hdc,&bounds,surfaceBrush);
   const auto edge=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
   SetDCBrushColor(draw.hdc,colors.line);
-  const RECT right{bounds.right-1,bounds.top,bounds.right,bounds.bottom};
   const RECT bottom{bounds.left,bounds.bottom-1,bounds.right,bounds.bottom};
-  FillRect(draw.hdc,&right,edge);
   FillRect(draw.hdc,&bottom,edge);
   SelectObject(draw.hdc,calendar.font?calendar.font:GetStockObject(DEFAULT_GUI_FONT));
   SetTextColor(draw.hdc,colors.foreground);
@@ -281,10 +328,22 @@
  static LRESULT CALLBACK calendarControlProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR data){
   auto& owner=*reinterpret_cast<Application*>(data);
   const bool cell=id>=CAL_CELL&&id<CAL_CELL+42;
-  if(message==WM_NOTIFY&&id==CAL_LIST&&owner.colors.dark&&!owner.colors.systemContrast){
+  if(message==WM_NOTIFY&&id==CAL_LIST&&!owner.colors.systemContrast){
    auto* note=reinterpret_cast<NMHDR*>(l);
    if(note&&note->code==NM_CUSTOMDRAW&&note->hwndFrom==ListView_GetHeader(hwnd))
     return owner.paintCalendarHeader(*reinterpret_cast<NMCUSTOMDRAW*>(note));
+  }
+  if(message==WM_MOUSEMOVE&&cell&&owner.calendar.hotCell!=hwnd){
+   TRACKMOUSEEVENT track{sizeof(track),TME_LEAVE,hwnd,0};
+   if(TrackMouseEvent(&track)){
+    if(owner.calendar.hotCell)InvalidateRect(owner.calendar.hotCell,nullptr,FALSE);
+    owner.calendar.hotCell=hwnd;
+    InvalidateRect(hwnd,nullptr,FALSE);
+   }
+  }
+  if(message==WM_MOUSELEAVE&&cell&&owner.calendar.hotCell==hwnd){
+   owner.calendar.hotCell=nullptr;
+   InvalidateRect(hwnd,nullptr,FALSE);
   }
   if(message==WM_GETDLGCODE&&cell)return DefSubclassProc(hwnd,message,w,l)|DLGC_WANTARROWS;
   if(message==WM_SETFOCUS)owner.ensureCalendarVisible(hwnd);
@@ -335,15 +394,17 @@
    if(calendar.cell[i])update_accessibility::attach(calendar.cell[i],update_accessibility::Kind::Button);
   }
   calendar.legend=create(L"STATIC",L"* Today   \x00b7   ( ) Outside month   \x00b7   \x2013 Future date\nCounts show completed / skipped or interrupted",SS_LEFT|SS_NOPREFIX);
+  calendar.dateTitle=create(L"STATIC",L"",SS_LEFT|SS_NOPREFIX);
   calendar.details=create(L"STATIC",L"",SS_LEFT|SS_NOPREFIX);
   calendar.list=create(WC_LISTVIEWW,L"Recorded eye breaks for selected date",WS_TABSTOP|LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_NOSORTHEADER,CAL_LIST);
   calendar.close=button(L"&Close",CAL_CLOSE,L"Close calendar history");
   if(!calendar.monthLabel||!calendar.previous||!calendar.todayButton||!calendar.next||!calendar.legend||
-     !calendar.details||!calendar.list||!calendar.close||
+     !calendar.dateTitle||!calendar.details||!calendar.list||!calendar.close||
      std::find(calendar.weekday.begin(),calendar.weekday.end(),nullptr)!=calendar.weekday.end()||
      std::find(calendar.cell.begin(),calendar.cell.end(),nullptr)!=calendar.cell.end())return false;
   if(accessibility)accessibility->SetHwndPropStr(calendar.list,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,L"Recorded eye breaks for selected date");
   update_accessibility::attach(calendar.monthLabel,update_accessibility::Kind::Text);
+  update_accessibility::attach(calendar.dateTitle,update_accessibility::Kind::Text);
   update_accessibility::attach(calendar.details,update_accessibility::Kind::Text);
   ListView_SetExtendedListViewStyle(calendar.list,LVS_EX_FULLROWSELECT|LVS_EX_DOUBLEBUFFER);
   const wchar_t* headers[]={L"Local time",L"Outcome",L"Timer seconds"};
@@ -377,7 +438,7 @@
   if(!owner)return DefWindowProcW(hwnd,message,w,l);
   auto& state=owner->calendar;
   switch(message){
-   case WM_CLOSE:DestroyWindow(hwnd);return 0;
+   case WM_CLOSE:owner->closeStatisticsCalendar(hwnd);return 0;
    case WM_NCDESTROY:
     if(state.font)DeleteObject(state.font);
     if(state.heading)DeleteObject(state.heading);
@@ -399,8 +460,33 @@
     return 0;
    }
    case WM_TIMECHANGE:owner->refreshStatisticsCalendar();return 0;
-   case WM_ERASEBKGND:{RECT rect{};GetClientRect(hwnd,&rect);FillRect(reinterpret_cast<HDC>(w),&rect,owner->backgroundBrush);return 1;}
-   case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));
+   case WM_ERASEBKGND:return 1;
+   case WM_PAINT:{
+    PAINTSTRUCT paint{};
+    HDC dc=BeginPaint(hwnd,&paint);
+    if(dc){
+     FillRect(dc,&paint.rcPaint,owner->backgroundBrush);
+     for(const auto& bounds:{state.gridCard,state.detailsCard}){
+      RECT intersection{};
+      if(IntersectRect(&intersection,&paint.rcPaint,&bounds))owner->paintCard(dc,bounds);
+     }
+    }
+    EndPaint(hwnd,&paint);
+    return 0;
+   }
+   case WM_CTLCOLORSTATIC:{
+    const auto child=reinterpret_cast<HWND>(l);
+    const auto dc=reinterpret_cast<HDC>(w);
+    const bool weekday=std::find(state.weekday.begin(),state.weekday.end(),child)!=state.weekday.end();
+    if(weekday||child==state.legend||child==state.dateTitle||child==state.details){
+     SetTextColor(dc,child==state.dateTitle?owner->colors.foreground:owner->colors.secondary);
+     SetBkColor(dc,owner->formCardColor());
+     SetBkMode(dc,OPAQUE);
+     return reinterpret_cast<LRESULT>(owner->formCardBrush);
+    }
+    return owner->color(dc,child);
+   }
+   case WM_CTLCOLORBTN:return owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));
    case WM_NOTIFY:return owner->calendarNotification(reinterpret_cast<NMHDR*>(l));
    case WM_DRAWITEM:{
     const auto* draw=reinterpret_cast<const DRAWITEMSTRUCT*>(l);
@@ -410,7 +496,7 @@
    case WM_COMMAND:{
     const int id=LOWORD(w);
     if(HIWORD(w)!=BN_CLICKED)break;
-    if(id==CAL_CLOSE){DestroyWindow(hwnd);return 0;}
+    if(id==CAL_CLOSE){owner->closeStatisticsCalendar(hwnd);return 0;}
     if(id==CAL_TODAY)owner->selectCalendarDay(localTime(utc()).day,true);
     else if(id==CAL_PREVIOUS||id==CAL_NEXT){
      owner->moveStatisticsCalendarMonth(id==CAL_NEXT?1:-1,false);
@@ -437,11 +523,17 @@
   }
   return DefWindowProcW(hwnd,message,w,l);
  }
+ void closeStatisticsCalendar(HWND window){
+  const HWND focus=dashboardControl(StatisticsBucket);
+  DestroyWindow(window);
+  if(page==1&&focus&&IsWindowVisible(main)&&GetForegroundWindow()==main)
+   SetFocus(focus);
+ }
  bool handleStatisticsCalendarMessage(MSG& message){
   const HWND window=calendar.window;
   if(!window||(message.hwnd!=window&&!IsChild(window,message.hwnd)))return false;
   const int id=GetDlgCtrlID(message.hwnd);
-  if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)DestroyWindow(window);
+  if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)closeStatisticsCalendar(window);
   else if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&
           ((id>=CAL_CELL&&id<CAL_CELL+42)||message.hwnd==calendar.previous||
            message.hwnd==calendar.todayButton||message.hwnd==calendar.next||message.hwnd==calendar.close))

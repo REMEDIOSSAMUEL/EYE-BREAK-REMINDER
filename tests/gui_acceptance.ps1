@@ -409,6 +409,10 @@ function Wait-Status([string]$Expected,[int]$TimeoutSeconds=5) {
   throw "Timer status did not contain '$Expected'; last value: '$last'."
 }
 function Switch-Settings([int]$Section) {
+  if ($Section -eq 5 -and [EBR_GUI_NATIVE]::GetDlgItem($script:mainWindow,13) -ne [IntPtr]::Zero) {
+    Click-Control $script:mainWindow 13 'About navigation'
+    return
+  }
   Click-Control $script:mainWindow 12 'Settings navigation'
   Click-Control $script:mainWindow (130+$Section) "Settings section $Section"
 }
@@ -597,6 +601,9 @@ function Get-FocusContrastEvidence([string]$BeforePath,[string]$AfterPath,[IntPt
 }
 function Get-ThemePalette([int]$Theme) {
   if($Theme-eq0){$light=$true;try{$light=[int](Get-ItemPropertyValue -LiteralPath 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize' -Name AppsUseLightTheme -ErrorAction Stop)-ne0}catch{};$Theme=if($light){1}else{2}}
+  $fluent=[EBR_GUI_NATIVE]::GetDlgItem($script:mainWindow,13)-ne[IntPtr]::Zero
+  if($fluent-and$Theme-eq1){return [pscustomobject]@{Surface='#FFFFFF';Hover='#E8EBF0';Foreground='#1B1D22';Secondary='#4C525D'}}
+  if($fluent-and$Theme-eq2){return [pscustomobject]@{Surface='#27292D';Hover='#34373D';Foreground='#F2F3F6';Secondary='#BCC1CA'}}
   switch($Theme){
     1 {return [pscustomobject]@{Surface='#FFFFFF';Hover='#EBF0F7';Foreground='#181E2A';Secondary='#4C5767'}}
     2 {return [pscustomobject]@{Surface='#272C35';Hover='#333B48';Foreground='#EFF3F9';Secondary='#BCC7D6'}}
@@ -757,7 +764,8 @@ try {
   if ([IO.Path]::GetFullPath((Get-Process -Id $script:testPid).Path) -ine $exePath) { throw 'Launched process path did not match the isolated GUI test executable.' }
   $script:mainWindow=Wait-MainWindow
   $uiNames=Get-UiaNames $script:mainWindow
-  Assert-That ($uiNames -contains 'Timer' -and $uiNames -contains 'History' -and $uiNames -contains 'Settings') 'UI Automation exposes main navigation' ($uiNames -join ' | ')
+  $expectedNavigation=if([EBR_GUI_NATIVE]::GetDlgItem($script:mainWindow,13)-ne[IntPtr]::Zero){@('Overview','History and insights','Settings','About')}else{@('Timer','History','Settings')}
+  Assert-That (@($expectedNavigation | Where-Object { $uiNames -notcontains $_ }).Count -eq 0) 'UI Automation exposes main navigation' ($uiNames -join ' | ')
   Switch-Settings 4
   Assert-That ((Get-Combo $script:mainWindow 106 'Theme') -eq 2) 'New installation defaults to Dark'
   Switch-Timer
@@ -917,6 +925,13 @@ try {
     if($theme -eq 4){$contrastWorkShot=Save-Screenshot $script:mainWindow 'custom-high-contrast-light-work.png';Assert-TimerRingPixel $contrastWorkShot '#0000B3' 'High Contrast Light overrides custom Work Mode colour'}
     Click-Control $script:mainWindow 11 'History navigation'
     Save-Screenshot $script:mainWindow ("history-{0}.png" -f $themeNames[$theme]) | Out-Null
+    if ($theme -eq 1 -or $theme -eq 2) {
+      $settingsScreens=@('intervals','schedule','alarm','reminders','general','about')
+      foreach($section in 0..5){
+        Switch-Settings $section
+        Save-Screenshot $script:mainWindow ("settings-{0}-{1}.png" -f $settingsScreens[$section],$themeNames[$theme]) | Out-Null
+      }
+    }
     Switch-Settings 4
     $selectedShot=Save-Screenshot $script:mainWindow ("settings-{0}.png" -f $themeNames[$theme])
     $selectedTab=Get-Control $script:mainWindow 134 'Selected Appearance section tab'
@@ -925,8 +940,9 @@ try {
     $selectedTabPixel=Get-ScreenshotPixel $selectedShot $script:mainWindow $selectedTabX $selectedTabY
     $selectedAccent=@('#22C55E','#22C55E','#22C55E','#FFFF00','#0000B3')[$theme]
     $palette=Get-ThemePalette $theme
-    $expectedSelectedFill=Get-MixedColorHex $palette.Surface $selectedAccent 22
-    Assert-That ($selectedTabPixel-ceq$expectedSelectedFill) "$($themeNames[$theme]) selected Appearance tab uses a tint of its active Work accent" ([pscustomobject]@{ExpectedFill=$expectedSelectedFill;Accent=$selectedAccent;TintPercent=22;Actual=$selectedTabPixel;ControlId=134;Screenshot=$selectedShot})
+    $tint=if([EBR_GUI_NATIVE]::GetDlgItem($script:mainWindow,13)-ne[IntPtr]::Zero){10}else{22}
+    $expectedSelectedFill=Get-MixedColorHex $palette.Surface $selectedAccent $tint
+    Assert-That ($selectedTabPixel-ceq$expectedSelectedFill) "$($themeNames[$theme]) selected Appearance tab uses a tint of its active Work accent" ([pscustomobject]@{ExpectedFill=$expectedSelectedFill;Accent=$selectedAccent;TintPercent=$tint;Actual=$selectedTabPixel;ControlId=134;Screenshot=$selectedShot})
     $workPicker=Get-Control $script:mainWindow 127 'Work colour picker for keyboard focus and hover matrix'
     Set-AppFocus $workPicker.Handle
     $actualFocus=Get-AppFocusedControl $script:mainWindow

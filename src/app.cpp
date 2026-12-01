@@ -8,6 +8,8 @@
 #include "update_accessibility.hpp"
 #include "update_presentation.hpp"
 #include "statistics.hpp"
+#include "fluent.hpp"
+#include "direct_text.hpp"
 #include <array>
 #include <atomic>
 #include <commdlg.h>
@@ -26,11 +28,14 @@ constexpr wchar_t TRAY_MENU_CLASS[]=L"EyeBreakReminder.TrayMenu";
 constexpr UINT TRAY_MESSAGE=WM_APP+1, ENGINE_MESSAGE=WM_APP+2, PREVIEW_REFRESH=WM_APP+5, RESIZE_REFRESH=WM_APP+6;
 constexpr UINT UPDATE_RESULT=WM_APP+7, DEFERRED_UPDATE=WM_APP+8, HISTORY_SAVE_FAILED=WM_APP+9;
 constexpr int NAV_TIMER=10,NAV_HISTORY=11,NAV_SETTINGS=12,PAUSE=20,RESET=21,TAKE_BREAK=22,COMPLETE=23,SKIP=24,SNOOZE1=25,SNOOZE3=26,SNOOZE5=27;
+constexpr int NAV_ABOUT=13,OVERVIEW_TITLE=46,OVERVIEW_TODAY=47,OVERVIEW_TOTAL=48,OVERVIEW_RATE=49;
+constexpr int OVERVIEW_REMINDERS=50,OVERVIEW_REMINDER_STATUS=51,OVERVIEW_HISTORY=52,OVERVIEW_SETTINGS=53,OVERVIEW_TOTAL_LABEL=54;
 constexpr int COUNTDOWN=40,TIMER_STATE=41,COUNT_CAPTION=42,BREAK_TITLE=43,BREAK_INSTRUCTION=44,BREAK_GUIDANCE=45,HISTORY_TOGGLE=30,CLEAR_HISTORY=31,ALARM_TOGGLE=32,WORK=100,BREAK_SECONDS=101,SOUND=102,VOLUME=103,MODE=104,MONITOR=105,THEME=106,REPEAT=107,NOTIFY=108,SNOOZE=109,AUTO_START=110,STARTUP=111,TRAY=112,RESTORE=113,PAUSE_LOCK=114,SELECT_MONITOR=115,PREVIEW=116,STOP_AUDIO=117,RESET_SETTINGS=118,VOLUME_VALUE=119;
 constexpr int SCHEDULE_TOGGLE=120,PRESET_WEEKDAYS=121,PRESET_EVERYDAY=122,SCHEDULE_STATUS=123,BREAK_COLORS=124;
 constexpr int WORK_ACCENT_SWATCH=125,BREAK_ACCENT_SWATCH=126,CHOOSE_WORK_ACCENT=127,CHOOSE_BREAK_ACCENT=128,RESET_ACCENT_COLORS=129;
 constexpr int IDLE_DETECTION=140,IDLE_THRESHOLD=141,FULLSCREEN_DETECTION=142;
 constexpr int UPDATE_CHECK=160,UPDATE_OPEN=161,UPDATE_STATUS=162,UPDATE_LATEST=163,UPDATE_INSTALLED=164,UPDATE_AUTO_CHECK=165,UPDATE_AUTO_DOWNLOAD=166,UPDATE_LAST_CHECK=167;
+constexpr int ABOUT_ICON=168,ABOUT_REPOSITORY=169,ABOUT_RELEASE_NOTES=170,ABOUT_LICENSES=171;
 constexpr int UPDATE_MODAL_TEMPLATE=200;
 constexpr int UPDATE_MODAL_HEADING=12320,UPDATE_MODAL_BODY=12321,UPDATE_MODAL_OPTIONS=12322,UPDATE_MODAL_NOTES_LABEL=12323,UPDATE_MODAL_NOTES_TEXT=12324,UPDATE_MODAL_HISTORY=12325,UPDATE_CONFIRM_BUTTON=12326,UPDATE_CONFIRM_CANCEL=12327,UPDATE_MODAL_PROGRESS=12328;
 constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23;
@@ -46,7 +51,8 @@ using Kind=geometry::FormKind;
 struct Control {HWND handle{};int id=0;int page=0;Kind kind=Kind::Plain;HWND buddySpin{};int x=0,y=0,w=0,h=0,spinWidth=0,rowHeight=0,section=0,group=-1;bool sameRow=false,indent=false,keep=false;};
 struct Placement {HWND handle{};int x=0,y=0,w=0,h=0;};
 struct TimerGeometry {int left=0,top=0,diameter=0,ringX=0,ringY=0,ringDiameter=0;};
-struct TimerPresentation {std::wstring countdown,caption,status;double progress=0;};
+enum class TimerStatus { Running, Paused, Idle, Deferred, Break, Schedule, Snooze };
+struct TimerPresentation {std::wstring countdown,caption,status;double progress=0;TimerStatus kind=TimerStatus::Running;};
 struct Colors {
  COLORREF background{},surface{},hover{},foreground{},secondary{},line{};
  COLORREF defaultWorkAccent{},defaultBreakAccent{},workAccent{},breakAccent{},focus{},workButtonText{},breakButtonText{};
@@ -57,7 +63,7 @@ struct UpdateMessage {updates::CheckResult result;updates::ReleaseDetails releas
 struct DownloadDialogState {std::atomic_bool cancelled{false},done{false};mutable std::mutex mutex;updates::DownloadProgress progress;updates::DownloadResult result;std::wstring phase=L"Downloading";};
 struct UpdateChoiceResult {bool install=false,clean=false,deferred=false;};
 class Application;
-enum class UpdateModalKind {Choice,CleanInstall,Download};
+enum class UpdateModalKind {Choice,CleanInstall,Download,Notice,Confirm};
 struct UpdateModalState {
  Application* owner=nullptr;UpdateModalKind kind=UpdateModalKind::Choice;DownloadDialogState* download=nullptr;HWND window{},heading{},body{},options{},preserve{},clean{},notesLabel{},notesText{},deleteHistory{},primary{},secondary{},notesButton{},progressBar{};
  std::wstring headingText,bodyText,releaseNotes,releaseUrl,primaryText;HFONT normalFont{},headingFont{};UINT dpi=96;bool ready=false,install=false,cleanInstall=false,removeHistory=false,finished=false,deferred=false,breakHidden=false;int result=IDCANCEL;
@@ -72,11 +78,11 @@ void testUpdateDiagnostic(const char*event){
 }
 class Application {
 public:
- HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
+ HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{},pageHeading{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},numberFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
  Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
- std::vector<Control> controls;std::array<HWND,3> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,buildSection=0;HWND settingsPane{};std::vector<Monitor> displays;
- Colors colors;std::wstring directory;UINT dpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
+ std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{};std::vector<Monitor> displays;
+ Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
  int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};
  ScrollModel settingsScroller,breakScroller;std::vector<Placement> breakItems;bool scrollTimer=false,previewRefreshPosted=false;double scrollClock=0;
  HANDLE dueEvent{},stopEvent{};HANDLE worker{};volatile LONG interactiveResize=0,resizeRefreshPosted=0,resizeVisualInterval=250;UINT activateMessage=RegisterWindowMessageW(L"EyeBreakReminder.Activate.Native.1");UINT quitMessage=RegisterWindowMessageW(L"EyeBreakReminder.Exit.Native.1");UINT explorerMessage=RegisterWindowMessageW(L"TaskbarCreated");
@@ -105,10 +111,24 @@ public:
    if(HWND h=find(item.first)){SetWindowTextW(h,wide(theme::formatHexColor(themeColor(accentSwatch(item.second)))).c_str());InvalidateRect(h,nullptr,TRUE);}
   }
  }
- void paintUpdateProgress(HWND bar,UpdateModalState&modal){PAINTSTRUCT paint{};HDC dc=BeginPaint(bar,&paint);if(!dc)return;RECT rect{};GetClientRect(bar,&rect);FillRect(dc,&rect,backgroundBrush);InflateRect(&rect,-1,-1);const int width=rect.right-rect.left,height=rect.bottom-rect.top;if(width>0&&height>0){PBRANGE range{};SendMessageW(bar,PBM_GETRANGE,TRUE,reinterpret_cast<LPARAM>(&range));const int maximum=std::max(1,range.iHigh-range.iLow),position=std::clamp(int(SendMessageW(bar,PBM_GETPOS,0,0))-range.iLow,0,maximum);bool complete=false;if(modal.download){std::lock_guard<std::mutex>lock(modal.download->mutex);complete=modal.download->done.load()&&modal.download->result.ok;}auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);const float x=float(rect.left),y=float(rect.top),w=float(width),h=float(height);Gdiplus::GraphicsPath track;roundedRect(track,x,y,w,h,std::min(w,h));Gdiplus::SolidBrush trackBrush(rgba(colors.surface));Gdiplus::Pen border(rgba(colors.line),1.0f);graphics.FillPath(&trackBrush,&track);const float fillWidth=w*float(position)/float(maximum);if(fillWidth>0){Gdiplus::GraphicsPath fill;roundedRect(fill,x,y,fillWidth,h,std::min(fillWidth,h));Gdiplus::SolidBrush fillBrush(rgba(complete?RGB(34,197,94):activeAccent()));graphics.FillPath(&fillBrush,&fill);}graphics.DrawPath(&border,&track);}EndPaint(bar,&paint);}
+ void paintUpdateProgress(HWND bar,UpdateModalState&modal){PAINTSTRUCT paint{};HDC dc=BeginPaint(bar,&paint);if(!dc)return;RECT rect{};GetClientRect(bar,&rect);FillRect(dc,&rect,formCardBrush);InflateRect(&rect,-1,-1);const int width=rect.right-rect.left,height=rect.bottom-rect.top;if(width>0&&height>0){PBRANGE range{};SendMessageW(bar,PBM_GETRANGE,TRUE,reinterpret_cast<LPARAM>(&range));const int maximum=std::max(1,range.iHigh-range.iLow),position=std::clamp(int(SendMessageW(bar,PBM_GETPOS,0,0))-range.iLow,0,maximum);bool complete=false;if(modal.download){std::lock_guard<std::mutex>lock(modal.download->mutex);complete=modal.download->done.load()&&modal.download->result.ok;}auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);const float x=float(rect.left),y=float(rect.top),w=float(width),h=float(height);Gdiplus::GraphicsPath track;roundedRect(track,x,y,w,h,std::min(w,h));Gdiplus::SolidBrush trackBrush(rgba(colors.hover));Gdiplus::Pen border(rgba(colors.line),1.0f);graphics.FillPath(&trackBrush,&track);const float fillWidth=w*float(position)/float(maximum);if(fillWidth>0){Gdiplus::GraphicsPath fill;roundedRect(fill,x,y,fillWidth,h,std::min(fillWidth,h));Gdiplus::SolidBrush fillBrush(rgba(complete?(colors.dark?RGB(100,211,148):RGB(32,126,69)):activeAccent()));graphics.FillPath(&fillBrush,&fill);}graphics.DrawPath(&border,&track);}EndPaint(bar,&paint);}
  static LRESULT CALLBACK updateProgressProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR subclass,DWORD_PTR reference){auto*modal=reinterpret_cast<UpdateModalState*>(reference);const bool themed=modal&&modal->owner&&!modal->owner->colors.systemContrast;if(message==WM_ERASEBKGND&&themed)return 1;if(message==WM_PAINT&&themed){modal->owner->paintUpdateProgress(hwnd,*modal);return 0;}if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,updateProgressProc,subclass);return DefSubclassProc(hwnd,message,w,l);}
- void error(const wchar_t* message){inform(main,L"Eye Break Reminder",message,colors.dark,colors.systemContrast);}
- LRESULT drawButton(NMHDR* notification){
+ bool messageDialog(const wchar_t* heading,const wchar_t* body,bool confirmation=false){
+  if(colors.systemContrast||!main||!IsWindowEnabled(main)){
+   if(confirmation)return confirm(main,heading,body,colors.dark,colors.systemContrast);
+   inform(main,heading,body,colors.dark,colors.systemContrast);
+   return false;
+  }
+  UpdateModalState state;
+  state.owner=this;
+  state.kind=confirmation?UpdateModalKind::Confirm:UpdateModalKind::Notice;
+  state.headingText=heading;
+  state.bodyText=body;
+  runUpdateModal(state);
+  return state.result==IDYES;
+ }
+ void error(const wchar_t* message){messageDialog(L"Eye Break Reminder",message);}
+ LRESULT drawButton(NMHDR* notification,HBRUSH backdrop=nullptr,std::optional<fluent::Icon> glyph={}){
   if(!notification||notification->code!=NM_CUSTOMDRAW||colors.systemContrast)return CDRF_DODEFAULT;
   HWND button=notification->hwndFrom;wchar_t name[32]{};GetClassNameW(button,name,32);if(wcscmp(name,TRACKBAR_CLASSW)==0)return drawTrackbar(reinterpret_cast<NMCUSTOMDRAW*>(notification));if(wcscmp(name,L"Button")!=0)return CDRF_DODEFAULT;
   auto draw=reinterpret_cast<NMCUSTOMDRAW*>(notification);if(draw->dwDrawStage!=CDDS_PREPAINT)return CDRF_DODEFAULT;
@@ -118,20 +138,45 @@ public:
   int id=GetDlgCtrlID(button),scale=int(GetDpiForWindow(button));auto bpx=[&](int n){return std::max(1,n*scale/96);};
   bool enabled=IsWindowEnabled(button)!=FALSE,pressed=(draw->uItemState&CDIS_SELECTED)!=0;
   bool selected=SendMessageW(button,BM_GETCHECK,0,0)==BST_CHECKED,hot=(draw->uItemState&CDIS_HOT)!=0;
-  if((id>=NAV_TIMER&&id<=NAV_SETTINGS)||(id>=SECTION_BASE&&id<SECTION_BASE+SECTION_COUNT))return drawTab(draw,button,id,selected,hot,pressed);
-  bool primary=id==TAKE_BREAK||id==COMPLETE||id==PREVIEW||id==UPDATE_INSTALL_BUTTON||id==UPDATE_CONFIRM_BUTTON;
-  const bool disabledUpdateInstall=id==UPDATE_INSTALL_BUTTON&&!enabled;
+  if((id>=NAV_TIMER&&id<=NAV_ABOUT)||(id>=SECTION_BASE&&id<SECTION_BASE+SECTION_COUNT))return drawTab(draw,button,id,selected,hot,pressed);
+  const HWND parent=GetParent(button);
+  const bool switchStyle=checkbox&&parent==settingsPane&&!colors.contrast&&id!=UPDATE_MODAL_HISTORY;
+  const bool onCard=parent==settingsPane||parent==breakWindow||(parent==main&&page==0);
+  const bool manualPause=parent==main&&page==0&&engine->snapshot().paused;
+  bool primary=(id==TAKE_BREAK&&!manualPause)||(id==PAUSE&&manualPause)||id==COMPLETE||id==PREVIEW||id==UPDATE_INSTALL_BUTTON||id==UPDATE_CONFIRM_BUTTON||id==IDYES||id==IDOK;
   COLORREF accent=activeAccent();
-  COLORREF fill=(checkbox||radio)?colors.background:(primary?(disabledUpdateInstall?colors.surface:accent):(selected||hot?colors.hover:colors.surface));
-  COLORREF ink=enabled?colors.foreground:colors.secondary;if(primary&&!disabledUpdateInstall)ink=activeButtonText();
-  COLORREF buttonBorder=(primary&&!disabledUpdateInstall)||selected?accent:colors.line;
-  if(primary&&!disabledUpdateInstall&&theme::contrastRatio(themeColor(accent),themeColor(colors.background))<3.0)buttonBorder=colors.foreground;
+  COLORREF fill=(checkbox||radio)?colors.background:(primary&&enabled?accent:(selected||hot?colors.hover:colors.surface));
+  COLORREF ink=enabled?colors.foreground:colors.secondary;if(primary&&enabled)ink=activeButtonText();
+  COLORREF buttonBorder=(primary&&enabled)||selected?accent:cardBorderColor();
+  if(primary&&enabled&&theme::contrastRatio(themeColor(accent),themeColor(colors.background))<3.0)buttonBorder=colors.foreground;
   if(pressed&&!checkbox)fill=colors.hover;
   if(pressed&&primary)ink=colors.foreground;
-  RECT rect=draw->rc;FillRect(draw->hdc,&rect,backgroundBrush);
+  RECT rect=draw->rc;FillRect(draw->hdc,&rect,backdrop?backdrop:onCard?formCardBrush:backgroundBrush);
   auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};
   {Gdiplus::Graphics graphics(draw->hdc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-   if(checkbox||radio){int side=bpx(18),x=rect.left+bpx(2),y=rect.top+(rect.bottom-rect.top-side)/2;Gdiplus::SolidBrush brush(rgba(selected?accent:colors.surface));Gdiplus::Pen border(rgba(selected?accent:colors.line),float(bpx(colors.contrast?2:1)));
+   if(switchStyle){
+    const int width=bpx(39),height=bpx(20),x=rect.right-width-bpx(3),y=(rect.bottom-height)/2;
+    const auto trackColor=!enabled?colors.hover:selected?accent:hot?colors.hover:colors.background;
+    Gdiplus::GraphicsPath track;
+    roundedRect(track,float(x),float(y),float(width),float(height),float(height));
+    Gdiplus::SolidBrush trackFill(rgba(trackColor));
+    Gdiplus::Pen trackEdge(rgba(selected&&enabled?accentText():colors.line));
+    graphics.FillPath(&trackFill,&track);
+    graphics.DrawPath(&trackEdge,&track);
+    const int dot=bpx(12),offset=bpx(4),knobX=selected?x+width-offset-dot:x+offset;
+    Gdiplus::SolidBrush knob(rgba(!enabled?colors.secondary:selected?activeButtonText():colors.secondary));
+    graphics.FillEllipse(&knob,knobX,y+offset,dot,dot);
+   }else if(checkbox||radio){
+    const bool updateChoice=radio&&(id==UPDATE_PRESERVE_RADIO||id==UPDATE_CLEAN_RADIO);
+    if(updateChoice){
+     Gdiplus::GraphicsPath choice;
+     roundedRect(choice,float(rect.left+1),float(rect.top+1),
+      float(rect.right-rect.left-2),float(rect.bottom-rect.top-2),float(bpx(12)));
+     Gdiplus::SolidBrush choiceFill(rgba(selected?mix(colors.surface,accent,8):colors.surface));
+     Gdiplus::Pen choiceBorder(rgba(selected?accentText():cardBorderColor()));
+     graphics.FillPath(&choiceFill,&choice);graphics.DrawPath(&choiceBorder,&choice);
+    }
+    int side=bpx(18),x=rect.left+bpx(updateChoice?10:2),y=rect.top+(rect.bottom-rect.top-side)/2;Gdiplus::SolidBrush brush(rgba(selected?accent:colors.surface));Gdiplus::Pen border(rgba(selected?accent:colors.line),float(bpx(colors.contrast?2:1)));
     if(radio){graphics.FillEllipse(&brush,x,y,side,side);graphics.DrawEllipse(&border,x,y,side,side);if(selected){Gdiplus::SolidBrush dot(rgba(activeButtonText()));graphics.FillEllipse(&dot,x+bpx(5),y+bpx(5),side-bpx(10),side-bpx(10));}}
     else{graphics.FillRectangle(&brush,x,y,side,side);graphics.DrawRectangle(&border,x,y,side,side);if(selected){Gdiplus::Pen tick(rgba(activeButtonText()),float(bpx(2)));graphics.DrawLine(&tick,x+bpx(4),y+bpx(9),x+bpx(8),y+bpx(13));graphics.DrawLine(&tick,x+bpx(8),y+bpx(13),x+bpx(15),y+bpx(5));}}
    }else{
@@ -141,21 +186,39 @@ public:
      else {float corner=float(std::min(bpx(14),int(h)));Gdiplus::GraphicsPath path;path.AddArc(x,y,corner,corner,180,90);path.AddArc(x+w-corner,y,corner,corner,270,90);path.AddArc(x+w-corner,y+h-corner,corner,corner,0,90);path.AddArc(x,y+h-corner,corner,corner,90,90);path.CloseFigure();graphics.FillPath(&brush,&path);graphics.DrawPath(&border,&path);}}
    }
   }
-  wchar_t caption[512]{};GetWindowTextW(button,caption,512);RECT textRect=rect;InflateRect(&textRect,-bpx(12),-bpx(4));if(checkbox||radio)textRect.left=rect.left+bpx(32);
-  int saved=SaveDC(draw->hdc);SelectObject(draw->hdc,reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0)));
-  UINT flags=(checkbox||radio)?DT_LEFT|DT_WORDBREAK|DT_VCENTER:DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS;LRESULT cues=SendMessageW(button,WM_QUERYUISTATE,0,0);if(cues&UISF_HIDEACCEL)flags|=DT_HIDEPREFIX;
-  if(checkbox||radio){RECT measured=textRect;DrawTextW(draw->hdc,caption,-1,&measured,flags|DT_CALCRECT);int height=measured.bottom-measured.top;textRect.top=rect.top+std::max(0,(int(rect.bottom-rect.top)-height)/2);}
+  if(glyph&&!checkbox&&!radio){
+   Gdiplus::Graphics graphics(draw->hdc);
+   graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+   fluent::icon(graphics,*glyph,float(rect.left+bpx(11)),float((rect.bottom-bpx(17))/2),float(bpx(17)),ink);
+  }
+  wchar_t caption[512]{};GetWindowTextW(button,caption,512);RECT textRect=rect;InflateRect(&textRect,-bpx(12),-bpx(4));if(switchStyle){textRect.left=rect.left;textRect.right=rect.right-bpx(52);}else if(checkbox||radio)textRect.left=rect.left+bpx(radio&&(id==UPDATE_PRESERVE_RADIO||id==UPDATE_CLEAN_RADIO)?40:32);
+  if(glyph&&!checkbox&&!radio)textRect.left+=bpx(19);
+  int saved=SaveDC(draw->hdc);
+  const auto buttonFont=primary&&parent==main&&tabFont?tabFont:
+   reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0));
+  SelectObject(draw->hdc,buttonFont);
+  const bool wraps=checkbox||radio||(style&BS_MULTILINE)!=0;
+  UINT flags=wraps?DT_WORDBREAK|(checkbox||radio?DT_LEFT:DT_CENTER):DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS;LRESULT cues=SendMessageW(button,WM_QUERYUISTATE,0,0);if(cues&UISF_HIDEACCEL)flags|=DT_HIDEPREFIX;
+  if(wraps){RECT measured=textRect;DrawTextW(draw->hdc,caption,-1,&measured,flags|DT_CALCRECT);int height=measured.bottom-measured.top;textRect.top=rect.top+std::max(0,(int(rect.bottom-rect.top)-height)/2);}
   SetTextColor(draw->hdc,ink);SetBkMode(draw->hdc,TRANSPARENT);DrawTextW(draw->hdc,caption,-1,&textRect,flags);
-  if((draw->uItemState&CDIS_FOCUS)&&!(cues&UISF_HIDEFOCUS)){RECT focus=rect;InflateRect(&focus,-bpx(4),-bpx(4));if(colors.contrast){HPEN pen=CreatePen(PS_SOLID,bpx(2),colors.focus);HGDIOBJ oldPen=SelectObject(draw->hdc,pen),oldBrush=SelectObject(draw->hdc,GetStockObject(NULL_BRUSH));Rectangle(draw->hdc,focus.left,focus.top,focus.right,focus.bottom);SelectObject(draw->hdc,oldBrush);SelectObject(draw->hdc,oldPen);DeleteObject(pen);}else DrawFocusRect(draw->hdc,&focus);}RestoreDC(draw->hdc,saved);
+  if((draw->uItemState&CDIS_FOCUS)&&!(cues&UISF_HIDEFOCUS))
+   fluent::focusOutline(draw->hdc,rect,scale,primary&&enabled&&!pressed?ink:colors.focus,colors.contrast);
+  RestoreDC(draw->hdc,saved);
   return CDRF_SKIPDEFAULT;
  }
  bool drawAccentSwatch(DRAWITEMSTRUCT*draw){
   if(!draw||draw->CtlType!=ODT_STATIC||(draw->CtlID!=WORK_ACCENT_SWATCH&&draw->CtlID!=BREAK_ACCENT_SWATCH))return false;
-  const bool work=draw->CtlID==WORK_ACCENT_SWATCH;RECT rect=draw->rcItem;FillRect(draw->hDC,&rect,backgroundBrush);
-  const int side=std::max(1,std::min(px(36),int(rect.bottom-rect.top)-px(8)));
+  const bool work=draw->CtlID==WORK_ACCENT_SWATCH;RECT rect=draw->rcItem;FillRect(draw->hDC,&rect,formCardBrush);
+  const int side=std::max(1,std::min(px(22),int(rect.bottom-rect.top)-px(8)));
   RECT sample{rect.left+px(2),rect.top+(int(rect.bottom-rect.top)-side)/2,rect.left+px(2)+side,rect.top+(int(rect.bottom-rect.top)+side)/2};
-  HBRUSH fill=CreateSolidBrush(accentSwatch(work));if(fill){FillRect(draw->hDC,&sample,fill);DeleteObject(fill);}
-  HBRUSH border=CreateSolidBrush(colors.line);if(border){FrameRect(draw->hDC,&sample,border);DeleteObject(border);}
+  {
+   Gdiplus::Graphics graphics(draw->hDC);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+   const auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};
+   Gdiplus::GraphicsPath path;
+   roundedRect(path,float(sample.left),float(sample.top),float(side),float(side),float(px(8)));
+   Gdiplus::SolidBrush fill(rgba(accentSwatch(work)));Gdiplus::Pen border(rgba(colors.line));
+   graphics.FillPath(&fill,&path);graphics.DrawPath(&border,&path);
+  }
   RECT text{sample.right+px(8),rect.top,rect.right-px(2),rect.bottom};
   int saved=SaveDC(draw->hDC);SelectObject(draw->hDC,normalFont);SetTextColor(draw->hDC,colors.foreground);SetBkMode(draw->hDC,TRANSPARENT);
   const std::wstring value=wide(theme::formatHexColor(themeColor(accentSwatch(work))));DrawTextW(draw->hDC,value.c_str(),-1,&text,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
@@ -175,7 +238,7 @@ public:
   if(notify)PostMessageW(main,HISTORY_SAVE_FAILED,0,0);
  }
  void clearHistory(){
-  if(!confirm(main,L"Clear all history?",L"This removes every eye break recorded on this device.",colors.dark,colors.systemContrast))return;
+  if(!messageDialog(L"Clear all history?",L"This removes every eye break recorded on this device.",true))return;
   if(!writeAtomic(directory+L"\\history.dat",{})){
    error(L"History couldn't be cleared. Your recorded history is still available if the file can be read.");
    return;
@@ -217,6 +280,7 @@ public:
  }
  #include "statistics_dashboard.inc"
  #include "statistics_calendar.inc"
+ #include "fluent_overview.inc"
  void load(){
   directory=dataDirectory();std::string text;bool damaged=false;
   auto path=directory+L"\\settings.ini";if(exists(path)&&(!read(path,text,65536)||!decodeSettings(text,settings))){quarantine(path);settings={};damaged=true;}settings.validate();for(std::size_t i=0;i<pickerCustomColors.size();++i){auto color=settings.pickerCustomColors[i];pickerCustomColors[i]=RGB((color>>16)&0xff,(color>>8)&0xff,color&0xff);}settings.startup=startupEnabled();
@@ -239,12 +303,17 @@ public:
   if(tabFont)DeleteObject(tabFont);
   if(smallFont)DeleteObject(smallFont);
   if(titleFont)DeleteObject(titleFont);
+  if(numberFont)DeleteObject(numberFont);
   normalFont=CreateFontW(fontHeight(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   headingFont=CreateFontW(fontHeight(13),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  tabFont=CreateFontW(fontHeight(12),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
+  tabFont=CreateFontW(fontHeight(11),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   smallFont=CreateFontW(fontHeight(10),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  titleFont=CreateFontW(fontHeight(19),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  for(auto&c:controls)SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(c.kind==Kind::Heading?headingFont:normalFont),TRUE);
+  titleFont=CreateFontW(fontHeight(24),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
+  numberFont=CreateFontW(fontHeight(25),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+  for(auto& c:controls){
+   const HFONT font=c.id==COUNTDOWN&&countFont?countFont:c.kind==Kind::Heading?headingFont:normalFont;
+   SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+  }
   for(auto h:nav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);
   for(auto h:sectionNav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);
   dashboardTheme();
@@ -261,8 +330,16 @@ public:
   colors.workAccent=colors.defaultWorkAccent;colors.breakAccent=colors.defaultBreakAccent;colors.focus=nativeColor(palette.focus);
   colors.workButtonText=nativeColor(palette.workButtonText);colors.breakButtonText=nativeColor(palette.breakButtonText);
   if(!colors.contrast){
-   if(settings.customWorkAccent){colors.workAccent=nativeColor(settings.workAccentColor);colors.workButtonText=nativeColor(theme::readableButtonText(settings.workAccentColor));}
-   if(settings.customBreakAccent){colors.breakAccent=nativeColor(settings.breakAccentColor);colors.breakButtonText=nativeColor(theme::readableButtonText(settings.breakAccentColor));}
+   if(settings.customWorkAccent){
+    const auto display=theme::readableAccentText(settings.workAccentColor,palette.surface,theme::accentDisplayContrast(settings.workAccentColor));
+    colors.workAccent=nativeColor(display);
+    colors.workButtonText=nativeColor(theme::readableButtonText(display));
+   }
+   if(settings.customBreakAccent){
+    const auto display=theme::readableAccentText(settings.breakAccentColor,palette.surface,theme::accentDisplayContrast(settings.breakAccentColor));
+    colors.breakAccent=nativeColor(display);
+    colors.breakButtonText=nativeColor(theme::readableButtonText(display));
+   }
   }
   if(colors.systemContrast){
    colors.background=colors.surface=GetSysColor(COLOR_WINDOW);colors.hover=GetSysColor(COLOR_BTNFACE);colors.foreground=GetSysColor(COLOR_WINDOWTEXT);
@@ -274,10 +351,11 @@ public:
   backgroundBrush=CreateSolidBrush(colors.background);
   if(surfaceBrush)DeleteObject(surfaceBrush);
   surfaceBrush=CreateSolidBrush(colors.surface);
-  BOOL dark=colors.dark&&!colors.systemContrast;DwmSetWindowAttribute(main,20,&dark,sizeof(dark));int rounded=2;DwmSetWindowAttribute(main,33,&rounded,sizeof(rounded));int backdrop=colors.contrast?1:2;DwmSetWindowAttribute(main,38,&backdrop,sizeof(backdrop));
-  if(breakWindow){DwmSetWindowAttribute(breakWindow,20,&dark,sizeof(dark));DwmSetWindowAttribute(breakWindow,33,&rounded,sizeof(rounded));}
+  formCardBrush=surfaceBrush;
+  fluent::windowFrame(main,colors.dark,colors.systemContrast);
+  fluent::windowFrame(breakWindow,colors.dark,colors.systemContrast);
   for(auto&c:controls){themeControl(c.handle);if(c.buddySpin)themeControl(c.buddySpin);InvalidateRect(c.handle,nullptr,TRUE);}
-  {bool darkUi=colors.dark&&!colors.systemContrast;if(settingsPane)SetWindowTheme(settingsPane,darkUi?L"DarkMode_Explorer":nullptr,nullptr);}
+  {bool darkUi=colors.dark&&!colors.systemContrast;if(settingsPane)SetWindowTheme(settingsPane,darkUi?L"DarkMode_Explorer":nullptr,nullptr);if(overviewBar)SetWindowTheme(overviewBar,darkUi?L"DarkMode_Explorer":nullptr,nullptr);}
   for(auto h:nav)if(h)InvalidateRect(h,nullptr,TRUE);
   for(auto h:sectionNav)if(h)InvalidateRect(h,nullptr,TRUE);
   dashboardTheme();
@@ -291,64 +369,84 @@ public:
  int measureHeight(HWND h,const std::wstring&text,int width){HDC dc=GetDC(h);auto previous=SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0)));RECT r{0,0,std::max(1,width),0};DrawTextW(dc,text.c_str(),-1,&r,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);SelectObject(dc,previous);ReleaseDC(h,dc);return int(r.bottom-r.top);}
  int tabHeight()const{return px(std::max(40.0,31.0*textScale));}
  int pillHeight()const{return px(std::max(28.0,21.0*textScale));}
- int fieldHeight()const{return px(std::max(32.0,21.0*textScale));}
- int navBottom()const{return px(16)+tabHeight();}
- TimerGeometry timerGeometry(int width,int buttonTop)const{
-  int timerTop=navBottom()+px(22),statusBottom=timerTop+px(88);
-  int diameter=std::min({px(272),width-px(100),buttonTop-statusBottom-px(18)});diameter=std::max(1,diameter);
-  int left=(width-diameter)/2,top=statusBottom+px(8);
-  return {left,top,diameter,left+px(4),top+px(4),diameter-px(8)};
- }
+ int fieldHeight()const{return px(std::max(32.0,25.0*textScale));}
  int timerLabelWidth(const TimerGeometry&ring,int top,int height)const{return geometry::circleLabelWidth(ring.ringDiameter,px(4),top-ring.ringY,height);}
  void drawTimerRing(Gdiplus::Graphics&graphics,const TimerGeometry&ring,double progress)const{
   auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};
-  Gdiplus::Pen track(rgba(colors.line),float(px(4))),accent(rgba(activeAccent()),float(px(4)));
+  const auto trackColor=colors.contrast?colors.line:mix(colors.surface,colors.line,27);
+  const float weight=float(px(9));
+  Gdiplus::Pen track(rgba(trackColor),weight),accent(rgba(activeAccent()),weight);
+  accent.SetStartCap(Gdiplus::LineCapRound);accent.SetEndCap(Gdiplus::LineCapRound);
   graphics.DrawEllipse(&track,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter);
   progress=std::clamp(progress,0.0,1.0);
-  const bool needsOutline=theme::contrastRatio(themeColor(activeAccent()),themeColor(colors.background))<3.0;
-  Gdiplus::Pen outline(rgba(colors.foreground),float(px(6)));
+  const bool needsOutline=theme::contrastRatio(themeColor(activeAccent()),themeColor(colors.surface))<3.0;
+  Gdiplus::Pen outline(rgba(colors.foreground),weight+float(px(2)));
+  outline.SetStartCap(Gdiplus::LineCapRound);outline.SetEndCap(Gdiplus::LineCapRound);
   auto stroke=[&](Gdiplus::Pen&pen){
    if(progress>=1.0)graphics.DrawEllipse(&pen,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter);
    else if(progress>0.0)graphics.DrawArc(&pen,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter,float(geometry::timerProgressStartDegrees),float(geometry::timerProgressSweep(progress)));
   };
   if(needsOutline)stroke(outline);
   stroke(accent);
+  if(progress==0&&!colors.contrast){
+   Gdiplus::SolidBrush start(rgba(activeAccent()));
+   graphics.FillEllipse(&start,float(ring.ringX)+float(ring.ringDiameter)/2.f-weight/2.f,
+    float(ring.ringY)-weight/2.f,weight,weight);
+  }
  }
  // One content column (the Settings shell) shared by the tab bar, the section row, the page heading, the scroll viewport and the
  // History list. The settings scroll bar lives inside this column, at its right edge.
  using Column=geometry::Column;
  Column column(int clientWidth)const{return geometry::contentColumn(clientWidth,int(dpi));}
  static COLORREF mix(COLORREF base,COLORREF tint,int tintPercent){auto channel=[&](int b,int t){return (b*(100-tintPercent)+t*tintPercent)/100;};return RGB(channel(GetRValue(base),GetRValue(tint)),channel(GetGValue(base),GetGValue(tint)),channel(GetBValue(base),GetBValue(tint)));}
- static void roundedRect(Gdiplus::GraphicsPath&path,float x,float y,float w,float h,float d){d=std::min(d,std::min(w,h));path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();}
- // Primary navigation is a compact tab strip (accent underline on the selected tab); section navigation is a segmented row.
- LRESULT drawTab(NMCUSTOMDRAW*draw,HWND button,int id,bool selected,bool hot,bool pressed){
-  int scale=int(GetDpiForWindow(button));auto bpx=[&](int n){return std::max(1,n*scale/96);};bool tab=id<SECTION_BASE;
-  RECT rect=draw->rc;FillRect(draw->hdc,&rect,backgroundBrush);auto rgba=[](COLORREF c){return Gdiplus::Color(255,GetRValue(c),GetGValue(c),GetBValue(c));};COLORREF ink;
-  {Gdiplus::Graphics g(draw->hdc);g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-   if(tab){
-    // Primary navigation: a tab bar that spans the content column. The selected tab is filled, set in the strongest text
-    // colour and underlined with a full-width accent bar sitting on the bar's baseline.
-    float x=float(rect.left),y=float(rect.top+bpx(2)),w=float(rect.right-rect.left),h=float(rect.bottom-rect.top-bpx(2)),d=float(bpx(16));
-    if(selected||hot||pressed){Gdiplus::GraphicsPath path;path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);path.AddLine(x+w,y+h,x,y+h);path.CloseFigure();Gdiplus::SolidBrush brush(rgba(selected?colors.surface:colors.hover));g.FillPath(&brush,&path);}
-    {RECT rule{rect.left,rect.bottom-bpx(1),rect.right,rect.bottom};HBRUSH lineBrush=CreateSolidBrush(colors.line);FillRect(draw->hdc,&rule,lineBrush);DeleteObject(lineBrush);}
-    if(selected){bool outline=theme::contrastRatio(themeColor(activeAccent()),themeColor(colors.background))<3.0;
-     if(outline){RECT edge{rect.left,rect.bottom-bpx(5),rect.right,rect.bottom};HBRUSH focusBrush=CreateSolidBrush(colors.foreground);FillRect(draw->hdc,&edge,focusBrush);DeleteObject(focusBrush);}
-     RECT bar{rect.left,rect.bottom-bpx(3),rect.right,rect.bottom};HBRUSH accentBrush=CreateSolidBrush(activeAccent());FillRect(draw->hdc,&bar,accentBrush);DeleteObject(accentBrush);}
-    ink=selected||hot?colors.foreground:colors.secondary;
-   }else{
-    // Secondary navigation: shorter, smaller text, quiet inactive segments, a tinted (never solid) selection.
-    COLORREF quiet=mix(colors.background,colors.surface,55),quietBorder=mix(colors.background,colors.line,65);
-    COLORREF fill=selected?mix(colors.surface,activeAccent(),22):(hot||pressed?colors.hover:quiet);ink=selected||hot?colors.foreground:colors.secondary;
-    Gdiplus::GraphicsPath path;roundedRect(path,float(rect.left+1),float(rect.top+1),float(rect.right-rect.left-2),float(rect.bottom-rect.top-2),float(bpx(10)));Gdiplus::SolidBrush brush(rgba(fill));Gdiplus::Pen border(rgba(selected?activeAccent():quietBorder),float(bpx(colors.contrast?2:1)));g.FillPath(&brush,&path);g.DrawPath(&border,&path);
+ static void roundedRect(Gdiplus::GraphicsPath&path,float x,float y,float w,float h,float d){fluent::roundedPath(path,x,y,w,h,d);}
+ LRESULT drawTab(NMCUSTOMDRAW* draw,HWND button,int id,bool selected,bool hot,bool pressed){
+  const int scale=int(GetDpiForWindow(button));
+  const auto dp=[&](int distance){return std::max(1,MulDiv(distance,scale,96));};
+  const bool primary=id<=NAV_ABOUT;
+  RECT bounds=draw->rc;
+  HBRUSH backdrop=primary?CreateSolidBrush(sidebarColor()):backgroundBrush;
+  FillRect(draw->hdc,&bounds,backdrop);
+  if(primary)DeleteObject(backdrop);
+  const auto ink=selected||hot?colors.foreground:colors.secondary;
+  const bool compact=primary&&bounds.right-bounds.left<=dp(52);
+  const bool focused=(draw->uItemState&CDIS_FOCUS)&&!(SendMessageW(button,WM_QUERYUISTATE,0,0)&UISF_HIDEFOCUS);
+  {
+   Gdiplus::Graphics graphics(draw->hdc);
+   graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+   if(selected||hot||pressed||!primary){
+    Gdiplus::GraphicsPath path;
+    roundedRect(path,float(bounds.left+1),float(bounds.top+1),
+     float(bounds.right-bounds.left-2),float(bounds.bottom-bounds.top-2),float(dp(12)));
+    Gdiplus::SolidBrush fill(fluent::color(selected?mix(colors.surface,activeAccent(),10):
+     pressed||hot?colors.hover:colors.surface));
+    graphics.FillPath(&fill,&path);
+    if(!primary||colors.contrast){
+     Gdiplus::Pen border(fluent::color(selected?accentText():cardBorderColor()));
+     graphics.DrawPath(&border,&path);
+    }
+   }
+   if(primary){
+    if(selected){
+     Gdiplus::SolidBrush rail(fluent::color(accentText()));
+     graphics.FillRectangle(&rail,dp(3),(bounds.bottom-dp(18))/2,dp(3),dp(18));
+    }
+    fluent::icon(graphics,static_cast<fluent::Icon>(id-NAV_TIMER),
+     float(compact?(bounds.right-dp(20))/2:dp(13)),float((bounds.bottom-dp(20))/2),float(dp(20)),ink);
    }
   }
-  wchar_t caption[64]{};GetWindowTextW(button,caption,64);int saved=SaveDC(draw->hdc);
-  SelectObject(draw->hdc,reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0)));
-  UINT flags=DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS;LRESULT cues=SendMessageW(button,WM_QUERYUISTATE,0,0);if(cues&UISF_HIDEACCEL)flags|=DT_HIDEPREFIX;
-  RECT text=rect;InflateRect(&text,-bpx(tab?8:5),0);if(tab)text.bottom-=bpx(3);
-  SetTextColor(draw->hdc,ink);SetBkMode(draw->hdc,TRANSPARENT);DrawTextW(draw->hdc,caption,-1,&text,flags);
-  if((draw->uItemState&CDIS_FOCUS)&&!(cues&UISF_HIDEFOCUS)){RECT focus=rect;InflateRect(&focus,-bpx(4),-bpx(4));if(colors.contrast){HPEN pen=CreatePen(PS_SOLID,bpx(2),colors.focus);HGDIOBJ oldPen=SelectObject(draw->hdc,pen),oldBrush=SelectObject(draw->hdc,GetStockObject(NULL_BRUSH));Rectangle(draw->hdc,focus.left,focus.top,focus.right,focus.bottom);SelectObject(draw->hdc,oldBrush);SelectObject(draw->hdc,oldPen);DeleteObject(pen);}else DrawFocusRect(draw->hdc,&focus);}
-  RestoreDC(draw->hdc,saved);return CDRF_SKIPDEFAULT;
+  if(!compact){
+   auto area=bounds;
+   area.left+=dp(primary?42:8);
+   area.right-=dp(6);
+   UINT flags=DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|(primary?DT_LEFT:DT_CENTER);
+   if(SendMessageW(button,WM_QUERYUISTATE,0,0)&UISF_HIDEACCEL)flags|=DT_HIDEPREFIX;
+   const int saved=SaveDC(draw->hdc);
+   text(draw->hdc,windowText(button),area,reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0)),ink,flags);
+   RestoreDC(draw->hdc,saved);
+  }
+  if(focused)fluent::focusOutline(draw->hdc,bounds,scale,colors.focus,colors.contrast);
+  return CDRF_SKIPDEFAULT;
  }
  // The volume slider is custom drawn so it matches the rest of the page: a thin track with an accent fill and a round thumb.
  LRESULT drawTrackbar(NMCUSTOMDRAW*draw){
@@ -356,15 +454,36 @@ public:
   if(draw->dwDrawStage!=CDDS_ITEMPREPAINT)return CDRF_DODEFAULT;
   HWND bar=draw->hdr.hwndFrom;int scale=int(GetDpiForWindow(bar));auto bpx=[&](int n){return std::max(1,n*scale/96);};
   RECT thumb{};SendMessageW(bar,TBM_GETTHUMBRECT,0,reinterpret_cast<LPARAM>(&thumb));int thumbX=(thumb.left+thumb.right)/2;
-  auto rgba=[](COLORREF c){return Gdiplus::Color(255,GetRValue(c),GetGValue(c),GetBValue(c));};
+  const COLORREF accent=colors.contrast?activeAccent():nativeColor(theme::readableAccentText(themeColor(activeAccent()),themeColor(formCardColor()),3.0));
   Gdiplus::Graphics g(draw->hdc);g.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-  if(draw->dwItemSpec==TBCD_CHANNEL){RECT channel=draw->rc,whole{};GetClientRect(bar,&whole);float t=float(bpx(4)),y=float((channel.top+channel.bottom)/2)-t/2,x0=float(whole.left),x1=float(whole.right);
-   Gdiplus::GraphicsPath track;roundedRect(track,x0,y,x1-x0,t,t);Gdiplus::SolidBrush line(rgba(colors.line));g.FillPath(&line,&track);
-   if(thumbX>x0){Gdiplus::GraphicsPath filled;roundedRect(filled,x0,y,float(thumbX)-x0,t,t);Gdiplus::SolidBrush accent(rgba(activeAccent()));g.FillPath(&accent,&filled);}
-   return CDRF_SKIPDEFAULT;}
-  if(draw->dwItemSpec==TBCD_THUMB){float d=float(bpx(16)),cx=float((thumb.left+thumb.right)/2),cy=float((thumb.top+thumb.bottom)/2);
-   Gdiplus::SolidBrush ring(rgba(colors.background));g.FillEllipse(&ring,cx-d/2-float(bpx(2)),cy-d/2-float(bpx(2)),d+float(bpx(4)),d+float(bpx(4)));
-   Gdiplus::SolidBrush accent(rgba(activeAccent()));g.FillEllipse(&accent,cx-d/2,cy-d/2,d,d);return CDRF_SKIPDEFAULT;}
+  if(draw->dwItemSpec==TBCD_CHANNEL){
+   RECT channel=draw->rc;
+   const float thickness=float(bpx(4)),y=float((channel.top+channel.bottom)/2)-thickness/2;
+   const float start=float(channel.left),end=float(channel.right);
+   if(end>start){
+    const float filledWidth=std::clamp(float(thumbX),start,end)-start;
+    Gdiplus::GraphicsPath track;
+    roundedRect(track,start,y,end-start,thickness,thickness);
+    Gdiplus::SolidBrush line(fluent::color(cardBorderColor()));
+    g.FillPath(&line,&track);
+    if(filledWidth>0){
+     Gdiplus::GraphicsPath filled;
+     roundedRect(filled,start,y,filledWidth,thickness,thickness);
+     Gdiplus::SolidBrush selected(fluent::color(accent));
+     g.FillPath(&selected,&filled);
+    }
+   }
+  }
+  if(draw->dwItemSpec==TBCD_THUMB){
+   const float diameter=float(bpx(18)),x=float(thumbX)-diameter/2,y=float((thumb.top+thumb.bottom)/2)-diameter/2;
+   const bool focused=GetFocus()==bar;
+   const float inset=float(bpx((draw->uItemState&(CDIS_HOT|CDIS_SELECTED))?3:5));
+   Gdiplus::SolidBrush outer(fluent::color(colors.background)),inner(fluent::color(accent));
+   Gdiplus::Pen outline(fluent::color(focused?colors.focus:cardBorderColor()),float(bpx(focused?2:1)));
+   g.FillEllipse(&outer,x,y,diameter,diameter);
+   g.DrawEllipse(&outline,x,y,diameter,diameter);
+   g.FillEllipse(&inner,x+inset,y+inset,diameter-2*inset,diameter-2*inset);
+  }
   return CDRF_SKIPDEFAULT;
  }
  void themeControl(HWND h){
@@ -395,33 +514,152 @@ public:
      RECT client{};GetClientRect(h,&client);MapWindowPoints(h,nullptr,reinterpret_cast<POINT*>(&client),2);OffsetRect(&client,-window.left,-window.top);
      OffsetRect(&window,-window.left,-window.top);ExcludeClipRect(dc,client.left,client.top,client.right,client.bottom);
      FillRect(dc,&window,a.surfaceBrush);HPEN pen=CreatePen(PS_SOLID,focused?a.px(2):border,focused?a.colors.focus:a.colors.line);auto oldPen=SelectObject(dc,pen);auto oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
-     Rectangle(dc,window.left,window.top,window.right,window.bottom);SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(pen);ReleaseDC(h,dc);return 0;}
+     if(a.colors.contrast)Rectangle(dc,window.left,window.top,window.right,window.bottom);
+     else RoundRect(dc,window.left,window.top,window.right,window.bottom,a.px(8),a.px(8));
+     SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(pen);ReleaseDC(h,dc);return 0;}
    case WM_SETFOCUS:case WM_KILLFOCUS:{LRESULT result=DefSubclassProc(h,msg,w,l);RedrawWindow(h,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);return result;}
    case WM_NCDESTROY:RemoveWindowSubclass(h,editProc,1);break;
   }
   return DefSubclassProc(h,msg,w,l);
+ }
+ // Keep the native up-down control and its keyboard and accessibility behavior.
+ // Its client paint follows the same surface and line colours as the adjacent edit.
+ static LRESULT CALLBACK spinProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+  auto& a=*app;
+  if(message==WM_PAINT&&!a.colors.contrast){
+   PAINTSTRUCT paint{};
+   HDC dc=BeginPaint(h,&paint);
+   RECT bounds{};GetClientRect(h,&bounds);
+   FillRect(dc,&bounds,a.surfaceBrush);
+   const int scale=int(GetDpiForWindow(h));
+   const int unit=std::max(1,MulDiv(1,scale,96));
+   const int middle=(bounds.top+bounds.bottom)/2;
+   if(bounds.right>2&&bounds.bottom>2){
+    Gdiplus::Graphics graphics(dc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath shape;
+    roundedRect(shape,.5f,.5f,float(bounds.right-1),float(bounds.bottom-1),float(6*unit));
+    Gdiplus::Pen outline(fluent::color(a.cardBorderColor()),float(unit));
+    graphics.DrawPath(&outline,&shape);
+   }
+   HPEN line=CreatePen(PS_SOLID,unit,a.cardBorderColor());
+   HPEN arrow=CreatePen(PS_SOLID,std::max(1,2*unit),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
+   const int saved=SaveDC(dc);
+   SelectObject(dc,line);
+   MoveToEx(dc,bounds.left,middle,nullptr);LineTo(dc,bounds.right,middle);
+   SelectObject(dc,arrow);
+   const int x=(bounds.left+bounds.right)/2;
+   const int top=(bounds.top+middle)/2,bottom=(middle+bounds.bottom)/2;
+   MoveToEx(dc,x-3*unit,top+unit,nullptr);LineTo(dc,x,top-2*unit);LineTo(dc,x+3*unit,top+unit);
+   MoveToEx(dc,x-3*unit,bottom-unit,nullptr);LineTo(dc,x,bottom+2*unit);LineTo(dc,x+3*unit,bottom-unit);
+   RestoreDC(dc,saved);DeleteObject(line);DeleteObject(arrow);
+   EndPaint(h,&paint);return 0;
+  }
+  if(message==WM_ERASEBKGND&&!a.colors.contrast)return 1;
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,spinProc,id);
+  return DefSubclassProc(h,message,w,l);
+ }
+ // Draw the closed face while retaining the standard native drop-down list.
+ static LRESULT CALLBACK comboFaceProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+  auto& a=*app;
+  if(message==WM_PAINT&&!a.colors.contrast){
+   PAINTSTRUCT paint{};HDC dc=BeginPaint(h,&paint);
+   RECT bounds{};GetClientRect(h,&bounds);
+   const int scale=int(GetDpiForWindow(h));
+   const auto dp=[&](int value){return std::max(1,MulDiv(value,scale,96));};
+   FillRect(dc,&bounds,a.surfaceBrush);
+   const bool enabled=IsWindowEnabled(h)!=FALSE,focused=GetFocus()==h;
+   {
+    Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath shape;
+    roundedRect(shape,0.5f,0.5f,float(bounds.right-1),float(bounds.bottom-1),float(dp(10)));
+    Gdiplus::SolidBrush fill(fluent::color(enabled?a.colors.surface:a.colors.hover));
+    Gdiplus::Pen border(fluent::color(focused?a.colors.focus:a.cardBorderColor()),float(dp(1)));
+    graphics.FillPath(&fill,&shape);graphics.DrawPath(&border,&shape);
+    Gdiplus::Pen arrow(fluent::color(enabled?a.colors.foreground:a.colors.secondary),float(dp(1)));
+    const float x=float(bounds.right-dp(16)),y=float(bounds.bottom)/2.f;
+    graphics.DrawLine(&arrow,x-float(dp(4)),y-float(dp(2)),x,y+float(dp(2)));
+    graphics.DrawLine(&arrow,x,y+float(dp(2)),x+float(dp(4)),y-float(dp(2)));
+   }
+   const int index=int(SendMessageW(h,CB_GETCURSEL,0,0));
+   const int length=index>=0?int(SendMessageW(h,CB_GETLBTEXTLEN,index,0)):0;
+   if(length>0){
+    std::wstring value(std::size_t(length)+1,L'\0');
+    SendMessageW(h,CB_GETLBTEXT,index,reinterpret_cast<LPARAM>(value.data()));
+    value.resize(std::size_t(length));
+    RECT label{dp(10),0,bounds.right-dp(30),bounds.bottom};
+    const int saved=SaveDC(dc);
+    a.text(dc,value,label,reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0)),
+     enabled?a.colors.foreground:a.colors.secondary,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+    RestoreDC(dc,saved);
+   }
+   EndPaint(h,&paint);return 0;
+  }
+  if(message==WM_SETFOCUS||message==WM_KILLFOCUS||message==CB_SETCURSEL||message==WM_ENABLE){
+   const LRESULT result=DefSubclassProc(h,message,w,l);InvalidateRect(h,nullptr,FALSE);return result;
+  }
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,comboFaceProc,id);
+  return DefSubclassProc(h,message,w,l);
+ }
+ static LRESULT CALLBACK headingTextProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+  auto& a=*app;
+  if((message==WM_PAINT||message==WM_PRINTCLIENT)&&!a.colors.systemContrast){
+   PAINTSTRUCT paint{};
+   HDC dc=message==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
+   if(dc){
+    RECT bounds{};GetClientRect(h,&bounds);FillRect(dc,&bounds,a.backgroundBrush);
+    const auto label=windowText(h);
+    const auto font=reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0));
+    if(!direct_text::drawHeading(dc,bounds,label,font,a.colors.foreground)){
+     const int saved=SaveDC(dc);
+     a.text(dc,label,bounds,font,a.colors.foreground,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
+     RestoreDC(dc,saved);
+    }
+   }
+   if(message==WM_PAINT)EndPaint(h,&paint);
+   return 0;
+  }
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,headingTextProc,id);
+  return DefSubclassProc(h,message,w,l);
  }
  // ---- settings content ----------------------------------------------------------------------------------------------
  HWND control(const wchar_t*cls,const wchar_t*text,DWORD style,int id,int onPage,Kind kind=Kind::Plain,HWND parent=nullptr,const wchar_t*accessibleLabel=nullptr){
   // The settings pane controls inherit page visibility from their parent.
   HWND h=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|(wcscmp(cls,L"STATIC")==0?0:WS_TABSTOP)|style,0,0,1,1,parent?parent:main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);
   if(!h)throw std::runtime_error("Could not create native control");
-  if(wcscmp(cls,L"EDIT")==0)SetWindowSubclass(h,editProc,1,0);else if(wcscmp(cls,L"BUTTON")==0)update_accessibility::attachButton(h,accessibleLabel);
+  if(wcscmp(cls,L"EDIT")==0)SetWindowSubclass(h,editProc,1,0);else if(wcscmp(cls,L"BUTTON")==0)update_accessibility::attachButton(h,accessibleLabel);else if(wcscmp(cls,WC_COMBOBOXW)==0)SetWindowSubclass(h,comboFaceProc,1,0);
   SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(normalFont),TRUE);Control c;c.handle=h;c.id=id;c.page=onPage;c.kind=kind;c.section=buildSection;controls.push_back(c);themeControl(h);return h;
  }
- HWND label(const wchar_t*text,Kind kind=Kind::Plain,bool indent=false){
+ HWND label(const wchar_t*text,Kind kind=Kind::Plain,bool indent=false,int id=-1){
   DWORD style=(kind==Kind::Value?SS_RIGHT:SS_LEFT)|SS_NOPREFIX|(kind==Kind::Caption||kind==Kind::Value||kind==Kind::Inline?SS_CENTERIMAGE:0); // the value readout is right-aligned so it ends on the column edge
-  HWND h=control(L"STATIC",text,style,-1,2,kind,settingsPane);controls.back().indent=indent;if(kind==Kind::Hint)SetWindowLongPtrW(h,GWLP_USERDATA,1);
+  HWND h=control(L"STATIC",text,style,id,2,kind,settingsPane);controls.back().indent=indent;if(kind==Kind::Hint)SetWindowLongPtrW(h,GWLP_USERDATA,1);
   SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(kind==Kind::Heading?headingFont:normalFont),TRUE);return h;
  }
  void hint(const wchar_t*text,bool indent=false){label(text,Kind::Hint,indent);}
  void checkbox(const wchar_t*text,int id,int onPage,bool checked,HWND parent){HWND h=control(L"BUTTON",text,BS_AUTOCHECKBOX|BS_MULTILINE,id,onPage,Kind::Check,parent);SendMessageW(h,BM_SETCHECK,checked?BST_CHECKED:BST_UNCHECKED,0);}
  void combo(const wchar_t*labelText,int id,const std::vector<std::wstring>&items,int selected){
   label(labelText,Kind::Caption);HWND h=control(WC_COMBOBOXW,L"",CBS_DROPDOWNLIST|WS_VSCROLL,id,2,Kind::Field,settingsPane);for(auto&s:items)SendMessageW(h,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(s.c_str()));
-  SendMessageW(h,CB_SETMINVISIBLE,8,0);SendMessageW(h,CB_SETITEMHEIGHT,WPARAM(-1),LPARAM(fieldHeight()-px(6)));SendMessageW(h,CB_SETCURSEL,selected,0);
+  SendMessageW(h,CB_SETMINVISIBLE,8,0);SendMessageW(h,CB_SETCURSEL,selected,0);
+  accessibleName(h,labelText);
+ }
+ void sizeSettingsCombo(HWND combo){
+  const int height=fieldHeight()-px(6);
+  if(SendMessageW(combo,CB_GETITEMHEIGHT,WPARAM(-1),0)!=height)SendMessageW(combo,CB_SETITEMHEIGHT,WPARAM(-1),height);
+  int widest=0;
+  const int count=int(SendMessageW(combo,CB_GETCOUNT,0,0));
+  for(int index=0;index<count;++index){
+   const int length=int(SendMessageW(combo,CB_GETLBTEXTLEN,index,0));
+   if(length<=0)continue;
+   std::wstring text(std::size_t(length)+1,L'\0');
+   SendMessageW(combo,CB_GETLBTEXT,index,reinterpret_cast<LPARAM>(text.data()));
+   text.resize(std::size_t(length));
+   widest=std::max(widest,measureWidth(combo,text));
+  }
+  SendMessageW(combo,CB_SETDROPPEDWIDTH,widest+px(36),0);
  }
  void number(const wchar_t*labelText,int id,int value,int low,int high){label(labelText,Kind::Caption);HWND h=control(L"EDIT",std::to_wstring(value).c_str(),ES_NUMBER|ES_AUTOHSCROLL,id,2,Kind::Field,settingsPane);SendMessageW(h,EM_SETLIMITTEXT,3,0);SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(10),px(10)));
-  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
+  accessibleName(h,labelText);
+  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SetWindowSubclass(spin,spinProc,1,0);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
  void accessibleName(HWND h,const std::wstring&name){
   if(!accessibility&&FAILED(CoCreateInstance(CLSID_AccPropServices,nullptr,CLSCTX_INPROC_SERVER,IID_IAccPropServices,reinterpret_cast<void**>(&accessibility))))accessibility=nullptr;
   if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,name.c_str())))annotated.push_back(h);
@@ -508,22 +746,26 @@ public:
   static constexpr int DOWNLOAD_INSTALL_BUTTON=12201,DOWNLOAD_CANCEL_BUTTON=12202;
   static int modalDpiPx(const UpdateModalState&state,int value){return std::max(1,MulDiv(value,int(state.dpi),96));}
   static int modalMeasureText(const UpdateModalState&state,HFONT font,const std::wstring&value,int width){if(value.empty())return 0;HDC dc=GetDC(state.owner->main);if(!dc)return modalDpiPx(state,24);HGDIOBJ previous=SelectObject(dc,font);RECT bounds{0,0,width,0};DrawTextW(dc,value.c_str(),-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX|DT_EDITCONTROL);SelectObject(dc,previous);ReleaseDC(state.owner->main,dc);return std::max(modalDpiPx(state,20),int(bounds.bottom-bounds.top)+modalDpiPx(state,5));}
-  static void modalCreateFonts(UpdateModalState&state){if(state.normalFont)DeleteObject(state.normalFont);if(state.headingFont)DeleteObject(state.headingFont);const double scale=state.owner->textScale;auto height=[&](double points){return -std::max(1,int(std::lround(points*double(state.dpi)/72.0*scale)));};state.normalFont=CreateFontW(height(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");state.headingFont=CreateFontW(height(15),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");}
+  static void modalCreateFonts(UpdateModalState&state){if(state.normalFont)DeleteObject(state.normalFont);if(state.headingFont)DeleteObject(state.headingFont);const double scale=state.owner->textScale;auto height=[&](double points){return -std::max(1,int(std::lround(points*double(state.dpi)/72.0*scale)));};state.normalFont=CreateFontW(height(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");state.headingFont=CreateFontW(height(18),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");}
   static HWND modalControl(UpdateModalState&state,const wchar_t*cls,const wchar_t*text,DWORD style,int id,HFONT font){HWND h=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,0,0,1,1,state.window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),state.owner->instance,nullptr);if(!h)return nullptr;if(font)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);bool accessible=true;if(_wcsicmp(cls,L"BUTTON")==0){state.owner->themeControl(h);accessible=update_accessibility::attachButton(h);}else if(_wcsicmp(cls,L"STATIC")==0||_wcsicmp(cls,L"EDIT")==0)accessible=update_accessibility::attach(h,update_accessibility::Kind::Text);else if(_wcsicmp(cls,PROGRESS_CLASSW)==0)accessible=update_accessibility::attach(h,update_accessibility::Kind::Progress,false,text);if(!accessible){DestroyWindow(h);return nullptr;}return h;}
   struct ModalMetrics {int width=0,height=0,pad=0,gap=0,headingHeight=0,bodyHeight=0,sectionHeight=0,preserveHeight=0,cleanHeight=0,notesLabelHeight=0,notesHeight=0,progressHeight=0,buttonHeight=0;};
   static ModalMetrics modalMetrics(UpdateModalState&state,int width,int maxHeight){ModalMetrics m;m.width=width;m.pad=modalDpiPx(state,24);m.gap=modalDpiPx(state,9);const int inner=std::max(100,width-2*m.pad);m.headingHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.headingFont,state.headingText,inner));m.bodyHeight=modalMeasureText(state,state.normalFont,state.bodyText,inner);m.buttonHeight=std::max(modalDpiPx(state,36),int(std::lround(modalDpiPx(state,30)*state.owner->textScale)));int fixed=m.pad+m.headingHeight+m.gap+m.bodyHeight+m.gap+m.buttonHeight+m.pad;
-   if(state.kind==UpdateModalKind::Choice){m.sectionHeight=modalDpiPx(state,22);const int radioWidth=std::max(80,inner-modalDpiPx(state,34));m.preserveHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Preserve my settings (Recommended)",radioWidth)+modalDpiPx(state,8));m.cleanHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Clean install — reset previous settings",radioWidth)+modalDpiPx(state,8));fixed+=m.sectionHeight+m.preserveHeight+m.cleanHeight+m.gap;
-    if(!state.releaseNotes.empty()){m.notesLabelHeight=modalDpiPx(state,22);fixed+=m.notesLabelHeight+m.gap;int room=std::max(0,maxHeight-fixed);m.notesHeight=std::min(modalDpiPx(state,170),room);if(room>=modalDpiPx(state,50))m.notesHeight=std::max(modalDpiPx(state,50),m.notesHeight);fixed+=m.notesHeight;}
+   if(state.kind==UpdateModalKind::Choice){m.sectionHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Installation options",inner)+modalDpiPx(state,4));const int radioWidth=std::max(80,inner-modalDpiPx(state,34));m.preserveHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Preserve my settings (Recommended)",radioWidth)+modalDpiPx(state,8));m.cleanHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Clean install — reset previous settings",radioWidth)+modalDpiPx(state,8));fixed+=m.sectionHeight+m.preserveHeight+m.cleanHeight+m.gap;
+    if(!state.releaseNotes.empty()){m.notesLabelHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Release notes",inner)+modalDpiPx(state,4));fixed+=m.notesLabelHeight+m.gap;int room=std::max(0,maxHeight-fixed);m.notesHeight=std::min(modalDpiPx(state,170),room);if(room>=modalDpiPx(state,50))m.notesHeight=std::max(modalDpiPx(state,50),m.notesHeight);fixed+=m.notesHeight;}
     }else if(state.kind==UpdateModalKind::CleanInstall){const int checkboxWidth=std::max(80,inner-modalDpiPx(state,34));m.cleanHeight=std::max(modalDpiPx(state,36),modalMeasureText(state,state.normalFont,L"Also delete existing history and statistics",checkboxWidth)+modalDpiPx(state,10));fixed+=m.cleanHeight+m.gap;
-    }else{const std::wstring readyLayoutSample=L"Ready to install. The download is complete and its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,20);fixed+=m.progressHeight+m.gap;}
+    }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"Ready to install. The download is complete and its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,20);fixed+=m.progressHeight+m.gap;}
    m.height=std::clamp(fixed,modalDpiPx(state,180),std::max(modalDpiPx(state,180),maxHeight));return m;
   }
   static void layoutModal(UpdateModalState&state){if(!state.window)return;RECT client{};GetClientRect(state.window,&client);const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);RECT work{};MONITORINFO info{};info.cbSize=sizeof(info);if(GetMonitorInfoW(MonitorFromWindow(state.window,MONITOR_DEFAULTTONEAREST),&info))work=info.rcWork;const int maxHeight=std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,80));ModalMetrics m=modalMetrics(state,width,maxHeight);int y=pad;MoveWindow(state.heading,pad,y,inner,m.headingHeight,TRUE);y+=m.headingHeight+gap;MoveWindow(state.body,pad,y,inner,m.bodyHeight,TRUE);y+=m.bodyHeight+gap;
    if(state.kind==UpdateModalKind::Choice){MoveWindow(state.options,pad,y,inner,m.sectionHeight,TRUE);y+=m.sectionHeight;MoveWindow(state.preserve,pad,y,inner,m.preserveHeight,TRUE);y+=m.preserveHeight;MoveWindow(state.clean,pad,y,inner,m.cleanHeight,TRUE);y+=m.cleanHeight+gap;if(state.notesLabel){MoveWindow(state.notesLabel,pad,y,inner,m.notesLabelHeight,TRUE);y+=m.notesLabelHeight;MoveWindow(state.notesText,pad,y,inner,m.notesHeight,TRUE);}}
     else if(state.kind==UpdateModalKind::CleanInstall){MoveWindow(state.deleteHistory,pad,y,inner,m.cleanHeight,TRUE);}
-    else{MoveWindow(state.progressBar,pad,y,inner,m.progressHeight,TRUE);}
+    else if(state.kind==UpdateModalKind::Download){MoveWindow(state.progressBar,pad,y,inner,m.progressHeight,TRUE);}
    const int buttonY=client.bottom-pad-m.buttonHeight;if(state.kind==UpdateModalKind::Choice){const int gap2=modalDpiPx(state,10),buttonWidth=(inner-2*gap2)/3;MoveWindow(state.primary,pad,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.secondary,pad+buttonWidth+gap2,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.notesButton,pad+2*(buttonWidth+gap2),buttonY,inner-2*(buttonWidth+gap2),m.buttonHeight,TRUE);}
-   else{const int gap2=modalDpiPx(state,12),buttonWidth=(inner-gap2)/2;MoveWindow(state.primary,pad,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.secondary,pad+buttonWidth+gap2,buttonY,inner-buttonWidth-gap2,m.buttonHeight,TRUE);}
+   else if(state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm){
+    const int buttonWidth=std::min(inner/3,modalDpiPx(state,124)),gap2=modalDpiPx(state,10);
+    MoveWindow(state.primary,pad+inner-buttonWidth-(state.secondary?buttonWidth+gap2:0),buttonY,buttonWidth,m.buttonHeight,TRUE);
+    if(state.secondary)MoveWindow(state.secondary,pad+inner-buttonWidth,buttonY,buttonWidth,m.buttonHeight,TRUE);
+   }else{const int gap2=modalDpiPx(state,12),buttonWidth=(inner-gap2)/2;MoveWindow(state.primary,pad,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.secondary,pad+buttonWidth+gap2,buttonY,inner-buttonWidth-gap2,m.buttonHeight,TRUE);}
   }
   static void finishModal(UpdateModalState&state,int result){state.result=result;state.finished=true;if(state.window)DestroyWindow(state.window);}
   static bool createModalControls(UpdateModalState&state){state.headingText=updates::presentation::nativeLines(state.headingText);state.bodyText=updates::presentation::nativeLines(state.bodyText);state.releaseNotes=updates::presentation::nativeLines(state.releaseNotes);modalCreateFonts(state);auto make=[&](const wchar_t*cls,const wchar_t*text,DWORD style,int id,HFONT font){return modalControl(state,cls,text,style,id,font);};state.heading=make(L"STATIC",state.headingText.c_str(),SS_LEFT|SS_NOPREFIX,UPDATE_MODAL_HEADING,state.headingFont);state.body=make(L"STATIC",state.bodyText.c_str(),SS_LEFT|SS_NOPREFIX|SS_EDITCONTROL,UPDATE_MODAL_BODY,state.normalFont);
@@ -531,24 +773,44 @@ public:
    else if(state.kind==UpdateModalKind::CleanInstall)state.deleteHistory=make(L"BUTTON",L"Also delete existing history and statistics",BS_AUTOCHECKBOX|BS_MULTILINE|WS_TABSTOP,UPDATE_MODAL_HISTORY,state.normalFont);
    if(state.kind==UpdateModalKind::Choice){state.primary=make(L"BUTTON",state.primaryText.c_str(),BS_DEFPUSHBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Remind Me Later",BS_PUSHBUTTON|WS_TABSTOP|WS_GROUP,UPDATE_LATER_BUTTON,state.normalFont);state.notesButton=make(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON|WS_TABSTOP,UPDATE_NOTES_BUTTON,state.normalFont);}
    else if(state.kind==UpdateModalKind::CleanInstall){state.primary=make(L"BUTTON",L"Confirm Clean Install",BS_PUSHBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_CONFIRM_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Cancel",BS_DEFPUSHBUTTON|WS_TABSTOP|WS_GROUP,UPDATE_CONFIRM_CANCEL,state.normalFont);}
-   else{state.progressBar=make(PROGRESS_CLASSW,L"Download progress",PBS_SMOOTH,UPDATE_MODAL_PROGRESS,state.normalFont);if(state.progressBar&&!state.owner->colors.systemContrast)SetWindowSubclass(state.progressBar,updateProgressProc,0xEB1421,reinterpret_cast<DWORD_PTR>(&state));state.primary=make(L"BUTTON",L"Install Update",BS_DEFPUSHBUTTON|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Cancel",BS_PUSHBUTTON|WS_TABSTOP|WS_GROUP,DOWNLOAD_CANCEL_BUTTON,state.normalFont);SendMessageW(state.progressBar,PBM_SETRANGE32,0,1000);EnableWindow(state.primary,FALSE);}
-   if(!state.heading||!state.body||!state.primary||!state.secondary||(state.kind==UpdateModalKind::Choice&&(!state.options||!state.preserve||!state.clean||!state.notesButton||(!state.releaseNotes.empty()&&(!state.notesLabel||!state.notesText))))||(state.kind==UpdateModalKind::CleanInstall&&!state.deleteHistory)||(state.kind==UpdateModalKind::Download&&(!state.download||!state.progressBar)))return false;
+   else if(state.kind==UpdateModalKind::Notice){
+    state.primary=make(L"BUTTON",L"OK",BS_DEFPUSHBUTTON|WS_TABSTOP,IDOK,state.normalFont);
+   }else if(state.kind==UpdateModalKind::Confirm){
+    state.primary=make(L"BUTTON",L"Yes",BS_PUSHBUTTON|WS_TABSTOP,IDYES,state.normalFont);
+    state.secondary=make(L"BUTTON",L"Cancel",BS_DEFPUSHBUTTON|WS_TABSTOP,IDCANCEL,state.normalFont);
+   }else{state.progressBar=make(PROGRESS_CLASSW,L"Download progress",PBS_SMOOTH,UPDATE_MODAL_PROGRESS,state.normalFont);if(state.progressBar&&!state.owner->colors.systemContrast)SetWindowSubclass(state.progressBar,updateProgressProc,0xEB1421,reinterpret_cast<DWORD_PTR>(&state));state.primary=make(L"BUTTON",L"Install Update",BS_DEFPUSHBUTTON|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Cancel",BS_PUSHBUTTON|WS_TABSTOP|WS_GROUP,DOWNLOAD_CANCEL_BUTTON,state.normalFont);SendMessageW(state.progressBar,PBM_SETRANGE32,0,1000);EnableWindow(state.primary,FALSE);}
+   if(!state.heading||!state.body||!state.primary||(state.kind!=UpdateModalKind::Notice&&!state.secondary)||(state.kind==UpdateModalKind::Choice&&(!state.options||!state.preserve||!state.clean||!state.notesButton||(!state.releaseNotes.empty()&&(!state.notesLabel||!state.notesText))))||(state.kind==UpdateModalKind::CleanInstall&&!state.deleteHistory)||(state.kind==UpdateModalKind::Download&&(!state.download||!state.progressBar)))return false;
    {const bool dark=state.owner->colors.dark&&!state.owner->colors.systemContrast;if(state.notesText)SetWindowTheme(state.notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);}
    if(state.notesText)SendMessageW(state.notesText,EM_SETSEL,0,0);
-   SetTimer(state.window,UPDATE_MODAL_BREAK_TIMER,250,nullptr);return true;
+   if(state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::CleanInstall||state.kind==UpdateModalKind::Download)
+    SetTimer(state.window,UPDATE_MODAL_BREAK_TIMER,250,nullptr);
+   return true;
   }
   static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}return TRUE;}if(!state)return FALSE;
    switch(message){case WM_SIZE:layoutModal(*state);return TRUE;
     case WM_DPICHANGED:{state->dpi=HIWORD(w);modalCreateFonts(*state);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(child==state->heading?state->headingFont:state->normalFont),TRUE);auto*r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(*state);return TRUE;}
-    case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));SetWindowTextW(state->body,status.c_str());layoutModal(*state);if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);}return TRUE;}return FALSE;
-    case WM_NOTIFY:SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,state->owner->drawButton(reinterpret_cast<NMHDR*>(l)));return TRUE;
-    case WM_ERASEBKGND:{RECT r{};GetClientRect(hwnd,&r);FillRect(reinterpret_cast<HDC>(w),&r,state->owner->backgroundBrush);SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,1);return TRUE;}
+    case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
+     if(done){
+      const wchar_t* heading=ok?L"Ready to install":state->download->cancelled?L"Download cancelled":L"Download failed";
+      if(state->headingText!=heading){state->headingText=heading;SetWindowTextW(state->heading,heading);}
+     }
+     if(state->bodyText!=status){state->bodyText=std::move(status);SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);}
+     if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);}return TRUE;}return FALSE;
+    case WM_NOTIFY:SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,state->owner->drawButton(reinterpret_cast<NMHDR*>(l),state->owner->formCardBrush));return TRUE;
+    case WM_ERASEBKGND:{RECT r{};GetClientRect(hwnd,&r);HDC dc=reinterpret_cast<HDC>(w);FillRect(dc,&r,state->owner->backgroundBrush);
+     InflateRect(&r,-modalDpiPx(*state,9),-modalDpiPx(*state,9));
+     state->owner->paintCard(dc,r);SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,1);return TRUE;}
     // Dialog procedures must return the control-color brush directly. Setting
     // DWLP_MSGRESULT is ignored for WM_CTLCOLOR* and leaves default grey fills.
-    case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),false,true);
-    case WM_CTLCOLOREDIT:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true,true);
-     case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:{state->owner->applyTheme();BOOL dark=state->owner->colors.dark&&!state->owner->colors.systemContrast;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));if(state->notesText)SetWindowTheme(state->notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);InvalidateRect(hwnd,nullptr,TRUE);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)InvalidateRect(child,nullptr,TRUE);return TRUE;}
-    case WM_COMMAND:{const int id=LOWORD(w);if(id==IDCANCEL){if(state->kind==UpdateModalKind::Download&&state->download&&!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);return TRUE;}finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Choice){if(id==UPDATE_NOTES_BUTTON){if(!state->releaseUrl.empty())ShellExecuteW(hwnd,L"open",state->releaseUrl.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;}if(id==UPDATE_INSTALL_BUTTON){if(state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}state->install=true;state->cleanInstall=SendMessageW(state->clean,BM_GETCHECK,0,0)==BST_CHECKED;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;}if(id==UPDATE_LATER_BUTTON){finishModal(*state,UPDATE_LATER_BUTTON);return TRUE;}}
+    case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),false,true,true);
+    case WM_CTLCOLOREDIT:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true,false);
+     case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:{state->owner->applyTheme();BOOL dark=state->owner->colors.dark&&!state->owner->colors.systemContrast;fluent::windowFrame(hwnd,state->owner->colors.dark,state->owner->colors.systemContrast);if(state->notesText)SetWindowTheme(state->notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);InvalidateRect(hwnd,nullptr,TRUE);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)InvalidateRect(child,nullptr,TRUE);return TRUE;}
+    case WM_COMMAND:{const int id=LOWORD(w);
+     if((state->kind==UpdateModalKind::Notice&&id==IDOK)||(state->kind==UpdateModalKind::Confirm&&id==IDYES)){
+      finishModal(*state,id);
+      return TRUE;
+     }
+     if(id==IDCANCEL){if(state->kind==UpdateModalKind::Download&&state->download&&!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);return TRUE;}finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Choice){if(id==UPDATE_NOTES_BUTTON){if(!state->releaseUrl.empty())ShellExecuteW(hwnd,L"open",state->releaseUrl.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;}if(id==UPDATE_INSTALL_BUTTON){if(state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}state->install=true;state->cleanInstall=SendMessageW(state->clean,BM_GETCHECK,0,0)==BST_CHECKED;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;}if(id==UPDATE_LATER_BUTTON){finishModal(*state,UPDATE_LATER_BUTTON);return TRUE;}}
      else if(state->kind==UpdateModalKind::CleanInstall&&id==UPDATE_MODAL_HISTORY){const bool remove=SendMessageW(state->deleteHistory,BM_GETCHECK,0,0)==BST_CHECKED;state->bodyText=remove?L"This will reset your previous Eye Break Reminder settings. Existing history and statistics will also be deleted from this Windows profile. The previous settings remain recoverable until the new version starts successfully.":L"This will reset your previous Eye Break Reminder settings. Your history and statistics will be preserved unless you select their removal. The previous settings remain recoverable until the new version starts successfully.";SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);return TRUE;}
      else if(id==UPDATE_CONFIRM_BUTTON){if(state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}state->removeHistory=SendMessageW(state->deleteHistory,BM_GETCHECK,0,0)==BST_CHECKED;finishModal(*state,UPDATE_CONFIRM_BUTTON);return TRUE;}
      else if(id==UPDATE_CONFIRM_CANCEL){finishModal(*state,IDCANCEL);return TRUE;}
@@ -562,7 +824,11 @@ public:
    return FALSE;
   }
   static bool runUpdateModal(UpdateModalState&state){HWND owner=state.owner->main;const bool ownerEnabled=owner&&IsWindowEnabled(owner);if(ownerEnabled)EnableWindow(owner,FALSE);HWND dialog=CreateDialogParamW(state.owner->instance,MAKEINTRESOURCEW(UPDATE_MODAL_TEMPLATE),owner,updateModalProc,reinterpret_cast<LPARAM>(&state));if(!dialog||state.finished){testUpdateDiagnostic(dialog?"modal-initialization-failed\n":"modal-creation-failed\n");if(dialog&&IsWindow(dialog))DestroyWindow(dialog);if(ownerEnabled)EnableWindow(owner,TRUE);return false;}
-   SendMessageW(dialog,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(state.owner->icon));BOOL dark=state.owner->colors.dark&&!state.owner->colors.systemContrast;DwmSetWindowAttribute(dialog,20,&dark,sizeof(dark));RECT work{};MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;state.dpi=GetDpiForWindow(dialog);DWORD style=DWORD(GetWindowLongPtrW(dialog,GWL_STYLE)),exstyle=DWORD(GetWindowLongPtrW(dialog,GWL_EXSTYLE));const int desiredWidth=std::min(modalDpiPx(state,int(std::round(620*std::sqrt(state.owner->textScale)))),int(work.right-work.left)-modalDpiPx(state,40));ModalMetrics metrics=modalMetrics(state,desiredWidth,std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,100)));RECT outer{0,0,metrics.width,metrics.height};AdjustWindowRectExForDpi(&outer,style,FALSE,exstyle,state.dpi);const int outerWidth=outer.right-outer.left,outerHeight=outer.bottom-outer.top;RECT parent{};GetWindowRect(owner,&parent);int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;x=std::clamp(x,int(work.left),int(work.right)-outerWidth);y=std::clamp(y,int(work.top),int(work.bottom)-outerHeight);SetWindowPos(dialog,nullptr,x,y,outerWidth,outerHeight,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(state);ShowWindow(dialog,SW_SHOWNORMAL);UpdateWindow(dialog);SetForegroundWindow(dialog);SetActiveWindow(dialog);HWND focus=state.kind==UpdateModalKind::Choice?state.primary:state.secondary;SetFocus(focus);
+   SendMessageW(dialog,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(state.owner->icon));
+   const int corners=2;DwmSetWindowAttribute(dialog,33,&corners,sizeof(corners));
+   const bool simple=state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm;
+   if(simple)SetWindowTextW(dialog,L"Eye Break Reminder");
+   fluent::windowFrame(dialog,state.owner->colors.dark,state.owner->colors.systemContrast);RECT work{};MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;state.dpi=GetDpiForWindow(dialog);DWORD style=DWORD(GetWindowLongPtrW(dialog,GWL_STYLE)),exstyle=DWORD(GetWindowLongPtrW(dialog,GWL_EXSTYLE));const int desiredWidth=std::min(modalDpiPx(state,int(std::round((simple?490:620)*std::sqrt(state.owner->textScale)))),int(work.right-work.left)-modalDpiPx(state,40));ModalMetrics metrics=modalMetrics(state,desiredWidth,std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,100)));RECT outer{0,0,metrics.width,metrics.height};AdjustWindowRectExForDpi(&outer,style,FALSE,exstyle,state.dpi);const int outerWidth=outer.right-outer.left,outerHeight=outer.bottom-outer.top;RECT parent{};GetWindowRect(owner,&parent);int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;x=std::clamp(x,int(work.left),int(work.right)-outerWidth);y=std::clamp(y,int(work.top),int(work.bottom)-outerHeight);SetWindowPos(dialog,nullptr,x,y,outerWidth,outerHeight,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(state);ShowWindow(dialog,SW_SHOWNORMAL);UpdateWindow(dialog);SetForegroundWindow(dialog);SetActiveWindow(dialog);HWND focus=state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::Notice?state.primary:state.secondary;SetFocus(focus);
    MSG message{};while(!state.finished){BOOL received=GetMessageW(&message,nullptr,0,0);if(received<=0){if(received==0)PostQuitMessage(int(message.wParam));finishModal(state,IDCANCEL);break;}if(!IsDialogMessageW(dialog,&message)){TranslateMessage(&message);DispatchMessageW(&message);}if(owner&&!IsWindow(owner)&&!state.finished)finishModal(state,IDCANCEL);}
    if(state.window)DestroyWindow(state.window);
    if(state.result==IDCANCEL)testUpdateDiagnostic("modal-ended-cancelled\n");
@@ -743,9 +1009,18 @@ public:
 // GCC 15 reports a false "free-nonheap-object" for the temporary string vectors passed to combo() below.
 #pragma GCC diagnostic ignored "-Wfree-nonheap-object"
  void buildSettings(){
-  loading=true;buildSection=0;clearAccessibleNames();for(auto it=controls.begin();it!=controls.end();){if(it->page==2){DestroyWindow(it->handle);it=controls.erase(it);}else ++it;}
-  // Buddy spin controls are recreated with their edits.
-  EnumChildWindows(settingsPane,[](HWND child,LPARAM)->BOOL{wchar_t name[64]{};GetClassNameW(child,name,64);if(wcscmp(name,UPDOWN_CLASSW)==0)DestroyWindow(child);return TRUE;},0);
+  auto existingText=[this](int id,const std::wstring& initial){HWND h=find(id);return h?windowText(h):initial;};
+  const auto latest=existingText(UPDATE_LATEST,L"Latest stable version: not checked");
+  const auto updateStatus=existingText(UPDATE_STATUS,L"Check for Updates queries the official public GitHub Releases API.");
+  loading=true;
+  buildSection=0;
+  clearAccessibleNames();
+  for(auto it=controls.begin();it!=controls.end();){
+   if(it->page!=2){++it;continue;}
+   if(it->buddySpin)DestroyWindow(it->buddySpin);
+   DestroyWindow(it->handle);
+   it=controls.erase(it);
+  }
   label(L"Work and break intervals",Kind::Heading);number(L"Work interval (minutes)",WORK,settings.workMinutes,1,180);number(L"Break duration (seconds)",BREAK_SECONDS,settings.breakSeconds,5,300);
   hint(L"Changes apply to the next cycle. Reset starts a fresh work interval.");
   buildSection=SCHEDULE_SECTION;label(L"Operating schedule",Kind::Heading);checkbox(L"Enable operating schedule",SCHEDULE_TOGGLE,2,settings.schedule.enabled,settingsPane);
@@ -755,12 +1030,12 @@ public:
   label(L"Weekly hours",Kind::Heading);
   hint(L"24-hour local time, up to three periods a day. A period that ends earlier than it starts continues past midnight, even into a day that is off. Use 00:00 to 24:00 for a whole day. Overlapping or touching periods count as one.");
   for(int d=0;d<7;++d)scheduleDay(d);
-  label(L"Status",Kind::Heading);label(scheduleStatus().c_str());controls.back().id=SCHEDULE_STATUS;
+  label(L"Status",Kind::Heading);label(scheduleStatus().c_str(),Kind::Plain,false,SCHEDULE_STATUS);
   hint(L"Eye Break Reminder must be running, in a window or in the tray, for the schedule to apply. It does not start the app; use Start with Windows for that.");
   buildSection=2;label(L"Alarm",Kind::Heading);checkbox(L"Alarm enabled",ALARM_TOGGLE,2,settings.alarm,settingsPane);
   combo(L"Alarm sound",SOUND,{L"Gentle",L"Bell",L"Chime",L"Clear",L"Soft"},settings.sound);
   label(L"Alarm volume",Kind::Caption);HWND volume=control(TRACKBAR_CLASSW,L"",TBS_NOTICKS|TBS_BOTH,VOLUME,2,Kind::Slider,settingsPane);SendMessageW(volume,TBM_SETRANGE,TRUE,MAKELONG(0,100));SendMessageW(volume,TBM_SETPOS,TRUE,settings.volume);SetWindowTextW(volume,L"Alarm volume, percent");
-  label((std::to_wstring(settings.volume)+L"%").c_str(),Kind::Value);controls.back().id=VOLUME_VALUE;controls.back().sameRow=true;
+  label((std::to_wstring(settings.volume)+L"%").c_str(),Kind::Value,false,VOLUME_VALUE);controls.back().sameRow=true;
   checkbox(L"Repeat until the break ends or is acknowledged",REPEAT,2,settings.repeat,settingsPane);
   control(L"BUTTON",L"Preview alarm",BS_PUSHBUTTON,PREVIEW,2,Kind::Button,settingsPane);control(L"BUTTON",L"Stop preview",BS_PUSHBUTTON,STOP_AUDIO,2,Kind::Button,settingsPane);controls.back().sameRow=true;
   buildSection=3;label(L"Break reminders",Kind::Heading);checkbox(L"Windows notifications",NOTIFY,2,settings.notifications,settingsPane);checkbox(L"Allow snooze (1, 3 or 5 minutes)",SNOOZE,2,settings.snooze,settingsPane);
@@ -773,7 +1048,6 @@ public:
   constexpr wchar_t idleThresholdLabel[]=L"Pause after inactivity";
   combo(idleThresholdLabel,IDLE_THRESHOLD,idleThresholdLabels,int(idleThreshold-idleThresholdChoices.begin()));
   HWND idleThresholdControl=find(IDLE_THRESHOLD);
-  accessibleName(idleThresholdControl,idleThresholdLabel);
   update_accessibility::attach(idleThresholdControl,update_accessibility::Kind::NamedComboBox,false,idleThresholdLabel);
   checkbox(L"Full-screen application detection",FULLSCREEN_DETECTION,2,settings.fullscreenDetection,settingsPane);
   hint(L"The work timer continues during full-screen use. A due reminder waits until you leave full-screen mode and can receive it.",true);
@@ -782,7 +1056,7 @@ public:
   displays=monitors();std::vector<std::wstring> names;int chosen=0;for(std::size_t i=0;i<displays.size();++i){names.push_back(L"Display "+std::to_wstring(i+1)+(displays[i].primary?L" (primary)":L""));if(utf8(displays[i].device)==settings.selectedMonitor)chosen=int(i);}combo(L"Selected display",SELECT_MONITOR,names,chosen);
   buildSection=4;label(L"Appearance",Kind::Heading);combo(L"Theme",THEME,{L"Follow Windows Theme",L"Light",L"Dark",L"High Contrast Dark",L"High Contrast Light"},settings.theme);
   checkbox(L"Use a distinct accent during eye breaks",BREAK_COLORS,2,settings.breakModeColors,settingsPane);
-  label(L"CUSTOM ACCENT COLOURS",Kind::Heading);
+  label(L"Custom accent colours",Kind::Heading);
   accentRow(L"Work Mode colour",WORK_ACCENT_SWATCH,CHOOSE_WORK_ACCENT,L"Choose Work Mode colour");
   accentRow(L"Break Mode colour",BREAK_ACCENT_SWATCH,CHOOSE_BREAK_ACCENT,L"Choose Break Mode colour");
   control(L"BUTTON",L"Reset to Default Colours",BS_PUSHBUTTON,RESET_ACCENT_COLORS,2,Kind::Button,settingsPane);
@@ -791,104 +1065,202 @@ public:
   hint(L"Open Eye Break Reminder automatically when you sign in.",true);checkbox(L"Minimize to system tray",TRAY,2,settings.tray,settingsPane);hint(L"Closing keeps reminders active. Choose Exit in the tray menu to quit.",true);
   checkbox(L"Resume countdown when reopening the app",RESTORE,2,settings.restore,settingsPane);hint(L"Reinstalling after uninstall starts a fresh work interval. Preferences and history are kept.",true);checkbox(L"Pause while workstation is locked",PAUSE_LOCK,2,settings.pauseLocked,settingsPane);
   hint(L"Sleep counts as elapsed work time. Wake shows at most one reminder. Paused timers stay paused.",true);
-  buildSection=5;label(L"About",Kind::Heading);label(L"Eye Break Reminder");hint((L"Installed version: "+installedVersion()).c_str());controls.back().id=UPDATE_INSTALLED;
-  hint(L"Latest stable version: not checked");controls.back().id=UPDATE_LATEST;
-   hint(L"Check for Updates queries the official public GitHub Releases API.");controls.back().id=UPDATE_STATUS;
-   const std::wstring lastCheck=settings.updateLastCheck?L"Last successful check: "+formatDate(settings.updateLastCheck):L"Last successful check: Never";hint(lastCheck.c_str());controls.back().id=UPDATE_LAST_CHECK;
-  control(L"BUTTON",L"Check for Updates",BS_PUSHBUTTON,UPDATE_CHECK,2,Kind::Button,settingsPane);
-   control(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON,UPDATE_OPEN,2,Kind::Button,settingsPane);EnableWindow(find(UPDATE_OPEN),FALSE);
-   checkbox(L"Automatically check for updates",UPDATE_AUTO_CHECK,2,settings.autoCheckUpdates,settingsPane);
-   checkbox(L"Automatically download updates (installation always asks first)",UPDATE_AUTO_DOWNLOAD,2,settings.autoDownloadUpdates,settingsPane);EnableWindow(find(UPDATE_AUTO_DOWNLOAD),settings.autoCheckUpdates?TRUE:FALSE);
-   hint(L"Automatic checks run at most once a day. Downloads use HTTPS and GitHub SHA-256 metadata; installation always requires your confirmation.",true);
-  hint(L"All data stays on this device. No internet, telemetry, account, camera or microphone.");
+  buildSection=5;
+  label(L"Eye Break Reminder",Kind::Heading);
+  control(L"STATIC",L"",SS_OWNERDRAW,ABOUT_ICON,2,Kind::Inline,settingsPane);
+  label((L"Installed version: "+installedVersion()).c_str(),Kind::Inline,false,UPDATE_INSTALLED);controls.back().sameRow=true;
+  control(L"BUTTON",L"Project on GitHub",BS_PUSHBUTTON,ABOUT_REPOSITORY,2,Kind::Button,settingsPane);
+  control(L"BUTTON",L"Published releases",BS_PUSHBUTTON,ABOUT_RELEASE_NOTES,2,Kind::Button,settingsPane);controls.back().sameRow=true;
+  label(L"Software updates",Kind::Heading);
+  label(latest.c_str(),Kind::Plain,false,UPDATE_LATEST);
+  label(updateStatus.c_str(),Kind::Hint,false,UPDATE_STATUS);
+  const std::wstring lastCheck=settings.updateLastCheck?L"Last successful check: "+formatDate(settings.updateLastCheck):L"Last successful check: Never";
+  label(lastCheck.c_str(),Kind::Hint,false,UPDATE_LAST_CHECK);
+  const bool checking=updateCheckActive.load();
+  EnableWindow(control(L"BUTTON",checking?L"Checking…":L"Check for Updates",BS_PUSHBUTTON,UPDATE_CHECK,2,Kind::Button,settingsPane),!checking);
+  control(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON,UPDATE_OPEN,2,Kind::Button,settingsPane);controls.back().sameRow=true;EnableWindow(find(UPDATE_OPEN),!updateReleaseUrl.empty());
+  checkbox(L"Automatically check for updates",UPDATE_AUTO_CHECK,2,settings.autoCheckUpdates,settingsPane);
+  checkbox(L"Automatically download updates (installation always asks first)",UPDATE_AUTO_DOWNLOAD,2,settings.autoDownloadUpdates,settingsPane);EnableWindow(find(UPDATE_AUTO_DOWNLOAD),settings.autoCheckUpdates?TRUE:FALSE);
+  hint(L"Automatic checks run at most once a day. Updates are authenticated before installation. You'll always be asked before an update is installed.",true);
+  label(L"Privacy",Kind::Heading);
+  hint(L"Settings and history stay on this device. Eye Break Reminder runs offline and connects to GitHub for updates. It does not require an account or collect telemetry.");
   label(L"Accessibility",Kind::Heading);hint(L"Uses Windows text scaling, high contrast and keyboard focus.");
   hint(L"Ctrl+R: Reset · Ctrl+Shift+B: Take break · Ctrl+comma: Settings");
+  label(L"Third-party licences",Kind::Heading);
+  control(L"BUTTON",L"View third-party notices",BS_PUSHBUTTON,ABOUT_LICENSES,2,Kind::Button,settingsPane);
+  label(L"Restore defaults",Kind::Heading);
   control(L"BUTTON",L"Reset all settings",BS_PUSHBUTTON,RESET_SETTINGS,2,Kind::Button,settingsPane);loading=false;refreshPreview();layout();
  }
 #pragma GCC diagnostic pop
  void createControls(){
   dpi=GetDpiForWindow(main);createFonts();
-  for(int i=0;i<3;++i){nav[i]=CreateWindowExW(0,L"BUTTON",i==0?L"&Timer":i==1?L"&History":L"&Settings",WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
-  control(L"STATIC",L"Running",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,TIMER_STATE,0);control(L"STATIC",L"Next eye break",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNT_CAPTION,0);control(L"STATIC",L"20:00",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNTDOWN,0);
+  static constexpr const wchar_t* navNames[]={L"&Overview",L"&History and insights",L"&Settings",L"&About"};
+  static constexpr const wchar_t* toolNames[]={L"Overview",L"History and insights",L"Settings",L"About"};
+  navTooltip=CreateWindowExW(WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
+    CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,main,nullptr,instance,nullptr);
+  for(int i=0;i<int(nav.size());++i){nav[i]=CreateWindowExW(0,L"BUTTON",navNames[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
+  if(navTooltip)for(int i=0;i<int(nav.size());++i){
+   TOOLINFOW tool{};
+   tool.cbSize=sizeof(tool);tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tool.hwnd=main;
+   tool.uId=reinterpret_cast<UINT_PTR>(nav[i]);tool.lpszText=const_cast<LPWSTR>(toolNames[i]);
+   SendMessageW(navTooltip,TTM_ADDTOOLW,0,reinterpret_cast<LPARAM>(&tool));
+  }
+  control(L"STATIC",L"",SS_CENTER|SS_NOPREFIX,TIMER_STATE,0);control(L"STATIC",L"Next eye break",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNT_CAPTION,0);control(L"STATIC",L"20:00",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNTDOWN,0);
   control(L"BUTTON",L"Take a break now",BS_DEFPUSHBUTTON,TAKE_BREAK,0);control(L"BUTTON",L"Pause",BS_PUSHBUTTON,PAUSE,0);control(L"BUTTON",L"Reset",BS_PUSHBUTTON,RESET,0);
+  SetWindowSubclass(find(COUNTDOWN),timerLabelProc,1,0);
+  SetWindowSubclass(find(TIMER_STATE),timerLabelProc,1,0);
+  createOverview();
+  SetWindowSubclass(find(OVERVIEW_TITLE),headingTextProc,1,0);
+  pageHeading=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_LEFT|SS_NOPREFIX|SS_CENTERIMAGE,
+    0,0,1,1,main,nullptr,instance,nullptr);
+  if(!pageHeading)throw std::runtime_error("Page heading unavailable");
+  SetWindowSubclass(pageHeading,headingTextProc,1,0);
+  refreshOverviewToday();
   checkbox(L"Save history on this device",HISTORY_TOGGLE,1,settings.history,main);control(L"BUTTON",L"Clear history",BS_PUSHBUTTON,CLEAR_HISTORY,1);
   {const wchar_t*names[SECTION_COUNT]={L"Intervals",L"Schedule",L"Alarm",L"Reminders",L"General",L"About"};
    for(int i=0;i<SECTION_COUNT;++i){sectionNav[i]=CreateWindowExW(0,L"BUTTON",names[i],WS_CHILD|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(SECTION_BASE+i)),instance,nullptr);update_accessibility::attachButton(sectionNav[i]);SendMessageW(sectionNav[i],WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);}}
   settingsPane=CreateWindowExW(WS_EX_CONTROLPARENT,L"EyeBreakReminder.Settings",L"Settings",WS_CHILD|WS_VSCROLL|WS_CLIPCHILDREN|WS_GROUP,0,0,1,1,main,nullptr,instance,nullptr);buildSettings();selectSection(0);switchPage(0);
  }
  // Settings show one section at a time; each section's controls are laid out and scrolled on their own.
+ void updateNavigationSelection(){
+  const int selected=page==2&&settingsSection==SECTION_COUNT-1?3:page;
+  for(int i=0;i<int(nav.size());++i){
+   SendMessageW(nav[i],BM_SETCHECK,i==selected?BST_CHECKED:BST_UNCHECKED,0);
+   InvalidateRect(nav[i],nullptr,TRUE);
+  }
+ }
  void selectSection(int index){
   settingsSection=std::clamp(index,0,SECTION_COUNT-1);
+  if(settingsSection!=SECTION_COUNT-1)previousSettingsSection=settingsSection;
   for(int i=0;i<SECTION_COUNT;++i){SendMessageW(sectionNav[i],BM_SETCHECK,i==settingsSection?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(sectionNav[i],nullptr,TRUE);}
-  settingsScroller.jump(0);layoutSettings();
+  updateNavigationSelection();
+  settingsScroller.jump(0);
+  if(page==2)layout();
  }
- void switchPage(int next){page=next;if(page==1&&!dashboardWindow){dashboardCreate();SetWindowPos(dashboardWindow,nav[2],0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);}settleScroll();for(auto h:sectionNav)ShowWindow(h,page==2?SW_SHOW:SW_HIDE);for(int i=0;i<3;++i){SendMessageW(nav[i],BM_SETCHECK,i==page?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(nav[i],nullptr,TRUE);}
+ void switchPage(int next){
+  page=next;
+  if(page==1&&!dashboardWindow){
+   dashboardCreate();
+   SetWindowPos(dashboardWindow,nav.back(),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
+  }
+  settleScroll();
+  const bool settingsVisible=page==2&&settingsSection!=SECTION_COUNT-1;
+  for(int i=0;i<SECTION_COUNT;++i)ShowWindow(sectionNav[i],settingsVisible&&i<SECTION_COUNT-1?SW_SHOW:SW_HIDE);
+  updateNavigationSelection();
   for(auto&c:controls)if(c.page!=2)ShowWindow(c.handle,c.page==page?SW_SHOW:SW_HIDE);
-  if(page==0)updateAccessibleTimer();
-  ShowWindow(settingsPane,page==2?SW_SHOW:SW_HIDE);if(dashboardWindow)ShowWindow(dashboardWindow,page==1?SW_SHOW:SW_HIDE);if(page==1)dashboardRefresh();layout();updateRenderTimer();InvalidateRect(main,nullptr,TRUE);}
+  if(page==0){
+   if(overviewDay!=localTime(utc()).day)refreshOverviewToday();
+   updateAccessibleTimer();
+  }
+  ShowWindow(settingsPane,page==2?SW_SHOW:SW_HIDE);
+  if(dashboardWindow)ShowWindow(dashboardWindow,page==1?SW_SHOW:SW_HIDE);
+  if(page==1)dashboardRefresh();
+  layout();
+  updateRenderTimer();
+ }
  void layout(){
   if(!main||!settingsPane)return;
-  std::vector<Placement> moves;auto move=[&](HWND window,int x,int y,int w,int h){if(window)moves.push_back({window,x,y,w,h});};
-  RECT client{};GetClientRect(main,&client);int w=client.right,h=client.bottom,pad=px(28),gap=px(12),bh=px(std::max(36.0,30.0*textScale));
-  Column col=column(w);int tabTop=px(16),tabHeightNow=tabHeight();
-  {std::vector<int> natural;for(int i=0;i<3;++i){std::wstring text=windowText(nav[i]);text.erase(std::remove(text.begin(),text.end(),L'&'),text.end());natural.push_back(measureWidth(nav[i],text)+px(40));}
-   for(auto&segment:geometry::segmentRows(natural,col.x,col.width,0,px(60),false))move(nav[segment.index],segment.x,tabTop,segment.width,tabHeightNow);}
-  int top=navBottom()+px(28);
-  if(page==0){int footer=timerFooterTextHeight(col.width),bottomReserve=std::max(px(120),footer+px(28));int y=std::max(top+px(285),h-bottomReserve-2*bh-gap);int buttonWidth=std::min(w-2*pad,px(280*std::sqrt(textScale)));move(find(TAKE_BREAK),(w-buttonWidth)/2,y,buttonWidth,bh);int secondWidth=(buttonWidth-gap)/2;move(find(PAUSE),(w-buttonWidth)/2,y+bh+gap,secondWidth,bh);move(find(RESET),(w-buttonWidth)/2+secondWidth+gap,y+bh+gap,secondWidth,bh);
-    int timerTop=navBottom()+px(22);TimerGeometry ring=timerGeometry(w,y);
-    int headingHeight=geometry::timerHeaderHeight(int(dpi),textScale),headingTop=timerTop+px(geometry::timerHeaderTopInset);
-    auto status=geometry::timerStatusBounds(ring.left,ring.diameter);
-    if(settings.idleDetection||settings.fullscreenDetection)move(find(TIMER_STATE),col.x,headingTop,col.width,headingHeight);
-    else move(find(TIMER_STATE),status.left,headingTop,status.width,headingHeight);
-    move(find(COUNT_CAPTION),col.x,timerTop+geometry::timerHeaderCaptionOffset(int(dpi),textScale),col.width,headingHeight);
-    int countTop=ring.top+ring.diameter/3,countHeight=ring.diameter/3,countWidth=timerLabelWidth(ring,countTop,ring.diameter/3);
-    move(find(COUNTDOWN),ring.left+(ring.diameter-countWidth)/2,countTop,countWidth,countHeight);
-   int size=std::min(px(56*std::sqrt(textScale)),ring.diameter/4);if(size!=countSize){HFONT previous=countFont;countSize=size;countFont=CreateFontW(-size,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI Variable");SendMessageW(find(COUNTDOWN),WM_SETFONT,reinterpret_cast<WPARAM>(countFont),TRUE);if(previous)DeleteObject(previous);}
+  std::vector<Placement> moves;
+  auto move=[&](HWND window,int x,int y,int w,int h){if(window)moves.push_back({window,x,y,std::max(1,w),std::max(1,h)});};
+  RECT client{};
+  GetClientRect(main,&client);
+  const int w=client.right,h=client.bottom,gap=px(12),bh=px(std::max(36.0,25.0*textScale));
+  const Column col=pageColumn(w);
+  const int rail=railWidth(w),row=tabHeight(),navTop=px(62);
+  for(int i=0;i<int(nav.size());++i)
+   move(nav[i],px(8),i==3?std::max(navTop+3*(row+px(5)),h-row-px(12)):navTop+i*(row+px(5)),rail-px(16),row);
+  if(navTooltip)SendMessageW(navTooltip,TTM_ACTIVATE,rail<=px(62),0);
+  if(page==0)layoutOverview(w,h,bh,move);
+  else{
+   ShowWindow(overviewBar,SW_HIDE);
+   const wchar_t* heading=page==1?L"History and insights":settingsSection==SECTION_COUNT-1?L"About":L"Settings";
+   if(windowText(pageHeading)!=heading)SetWindowTextW(pageHeading,heading);
+   SendMessageW(pageHeading,WM_SETFONT,reinterpret_cast<WPARAM>(titleFont),FALSE);
+   move(pageHeading,col.x,px(12),col.width,pageContentTop()-px(18));
   }
+  ShowWindow(pageHeading,page==0?SW_HIDE:SW_SHOW);
   if(page==1){
    const int footerTop=h-px(12)-bh;
    const int clearWidth=std::max(px(116),measureWidth(find(CLEAR_HISTORY),L"Clear history")+px(32));
    const int saveWidth=measureWidth(find(HISTORY_TOGGLE),L"Save history on this device")+px(36);
    const bool stack=clearWidth+saveWidth+gap>col.width;
    const int controlsTop=stack?footerTop-bh-px(4):footerTop;
-   dashboardLayout(col.x,navBottom()+px(12),col.width,std::max(px(40),controlsTop-navBottom()-px(20)));
+   dashboardLayout(col.x,pageContentTop(),col.width,std::max(px(40),controlsTop-pageContentTop()-px(8)));
    move(find(HISTORY_TOGGLE),col.x,controlsTop,stack?col.width:col.width-clearWidth-gap,bh);
    move(find(CLEAR_HISTORY),col.x+col.width-clearWidth,footerTop,clearWidth,bh);
   }
-  int pillTop=navBottom()+px(22),pillHeightNow=pillHeight(),pillGap=px(4);
+  const bool about=settingsSection==SECTION_COUNT-1;
+  for(int i=0;i<SECTION_COUNT;++i)ShowWindow(sectionNav[i],page==2&&!about&&i<SECTION_COUNT-1?SW_SHOW:SW_HIDE);
+  int pillTop=pageContentTop(),pillHeightNow=pillHeight(),pillGap=px(4);
   int pillRows=1;
-  {std::vector<int> natural;for(int i=0;i<SECTION_COUNT;++i)natural.push_back(measureWidth(sectionNav[i],windowText(sectionNav[i]))+px(22));
+  {std::vector<int> natural;for(int i=0;i<SECTION_COUNT-1;++i)natural.push_back(measureWidth(sectionNav[i],windowText(sectionNav[i]))+px(22));
    for(auto&segment:geometry::segmentRows(natural,col.x,col.width,pillGap,px(40))){pillRows=std::max(pillRows,segment.row+1);move(sectionNav[segment.index],segment.x,pillTop+segment.row*(pillHeightNow+pillGap),segment.width,pillHeightNow);}}
-  int paneTop=pillTop+pillRows*pillHeightNow+(pillRows-1)*pillGap+px(8);move(settingsPane,col.x,paneTop,col.width,std::max(px(40),h-paneTop-px(12)));
+  int paneTop=about?pillTop:pillTop+pillRows*pillHeightNow+(pillRows-1)*pillGap+px(8);move(settingsPane,col.x,paneTop,col.width,std::max(px(40),h-paneTop-px(12)));
   moveAll(moves,true);layoutSettings();
   // Everything the parent paints itself (ring, headings, hint text, divider) depends on the size, so the whole client area is repainted.
   RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
  }
  // Computes content-space geometry once per layout; scrolling only re-applies the offset (positionSettings).
- // Rows: headings and hints span the content width; a caption and its field sit side by side when the column is wide
- // enough for every caption in the section, otherwise the caption stacks above its field.
+ std::vector<RECT> settingsCards;
+ RECT settingsHeadingIcon{};
+ geometry::Form layoutSettingsCards(const std::vector<geometry::FormItem>& form,int width){
+  geometry::Form result;
+  result.boxes.resize(form.size());
+  settingsCards.clear();
+  settingsHeadingIcon={};
+  const int outer=px(4),inner=px(16),cardWidth=width-outer*2;
+  int top=px(4);
+  for(std::size_t first=0;first<form.size();){
+   if(form[first].kind==Kind::Heading){
+    const bool leading=first==0&&settingsSection!=SECTION_COUNT-1;
+    const int offset=px(leading?32:4),iconSize=px(20);
+    const int height=std::max(leading?iconSize:0,form[first].textHeight(cardWidth-offset)+px(4));
+    if(leading)settingsHeadingIcon={outer+px(4),top+(height-iconSize)/2,outer+px(4)+iconSize,top+(height+iconSize)/2};
+    result.boxes[first++]={outer+offset,top,cardWidth-offset,height,0};
+    top+=height+px(8);
+   }
+   std::size_t end=first;
+   while(end<form.size()&&form[end].kind!=Kind::Heading)++end;
+   if(first==end)continue;
+   const std::vector<geometry::FormItem> group(form.begin()+first,form.begin()+end);
+   auto card=geometry::layoutForm(group,cardWidth-inner*2,outer+inner,int(dpi),textScale);
+   for(std::size_t i=0;i<card.boxes.size();++i){
+    auto box=card.boxes[i];
+    box.y+=top+px(10);
+    result.boxes[first+i]=box;
+   }
+   const int bottom=top+card.height+px(26);
+   settingsCards.push_back({outer,top,width-outer,bottom});
+   top=bottom+px(20);
+   first=end;
+  }
+  result.height=top;
+  return result;
+ }
  void layoutSettings(){
   if(!settingsPane)return;
   RECT paneWindow{},pane{};GetWindowRect(settingsPane,&paneWindow);GetClientRect(settingsPane,&pane);
-  const int inset=0,shellWidth=int(paneWindow.right-paneWindow.left);
+  const int shellWidth=int(paneWindow.right-paneWindow.left);
   std::vector<Control*> items;
   for(auto&c:controls)if(c.page==2){bool inSection=c.section==settingsSection;ShowWindow(c.handle,inSection?SW_SHOW:SW_HIDE);if(c.buddySpin)ShowWindow(c.buddySpin,inSection?SW_SHOW:SW_HIDE);if(inSection)items.push_back(&c);}
   std::vector<geometry::FormItem> form;
   for(auto*item:items){geometry::FormItem f;f.kind=item->kind;std::wstring text=windowText(item->handle);bool accentSwatch=item->id==WORK_ACCENT_SWATCH||item->id==BREAK_ACCENT_SWATCH;f.textWidth=measureWidth(accentSwatch?settingsPane:item->handle,text,accentSwatch?normalFont:nullptr);
-   f.textHeight=[this,handle=item->handle,text](int width){return measureHeight(handle,text,width);};f.sameRow=item->sameRow;f.indent=item->indent;f.spin=item->buddySpin!=nullptr;f.keep=item->keep;
+   const int switchPadding=item->kind==Kind::Check&&!colors.contrast?px(18):0;
+   f.textHeight=[this,handle=item->handle,text,switchPadding](int width){return measureHeight(handle,text,width-switchPadding);};f.sameRow=item->sameRow;f.indent=item->indent;f.spin=item->buddySpin!=nullptr;f.keep=item->keep;
    // Inline rows: time fields fit "00:00" plus their margins and frame, buttons fit their caption, labels their text.
-   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(116),int(std::ceil(f.textWidth*textScale))+px(52));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
+   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(32);else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
+   if(f.kind==Kind::Field&&!f.spin){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(_wcsicmp(cls,L"ComboBox")==0)sizeSettingsCombo(item->handle);}
    form.push_back(std::move(f));}
   // Pass 1 lays the form out across the whole shell. Only if it is taller than the viewport does a scroll bar appear (inside the
   // shell, at its right edge) and the form is laid out again in the narrower client area. A taller form can never need less, so
   // there is no flip-flop.
-  auto placed=geometry::layoutForm(form,std::max(px(200),shellWidth),inset,int(dpi),textScale);
+  auto placed=layoutSettingsCards(form,std::max(px(200),shellWidth));
   int y=placed.height;
-  {SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE,0,std::max(0,y+px(16)-1),UINT(std::max(1L,pane.bottom)),0,0};SetScrollInfo(settingsPane,SB_VERT,&info,TRUE);}
+  {SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE,0,std::max(0,y-1),UINT(std::max(1L,pane.bottom)),0,0};SetScrollInfo(settingsPane,SB_VERT,&info,TRUE);}
   RECT afterBar{};GetClientRect(settingsPane,&afterBar);
-  if(afterBar.right!=shellWidth){placed=geometry::layoutForm(form,std::max(px(200),int(afterBar.right)),inset,int(dpi),textScale);y=placed.height;}
+  if(afterBar.right!=shellWidth){placed=layoutSettingsCards(form,std::max(px(200),int(afterBar.right)));y=placed.height;}
   for(std::size_t i=0;i<items.size();++i){auto&c=*items[i];auto&b=placed.boxes[i];c.x=b.x;c.y=b.y;c.w=b.w;c.h=b.h;c.rowHeight=b.h;c.spinWidth=b.spinWidth;}
-  settingsHeight=y+px(16);settingsScroller.setRange(std::max(0,settingsHeight-int(pane.bottom)));positionSettings(true);
+  settingsHeight=y;settingsScroller.setRange(std::max(0,settingsHeight-int(pane.bottom)));positionSettings(true);
  }
  // Moves every settings control to its cached position minus the scroll offset in one batch and syncs the scroll bar.
  void positionSettings(bool force=false){
@@ -897,6 +1269,7 @@ public:
   std::vector<Placement> items;for(auto&c:controls)if(c.page==2&&c.section==settingsSection){items.push_back({c.handle,c.x,c.y-offset,c.w,c.h});if(c.buddySpin)items.push_back({c.buddySpin,c.x+c.w,c.y-offset,c.spinWidth,c.rowHeight});}
   moveAll(items,force);RECT pane{};GetClientRect(settingsPane,&pane);
   SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,settingsHeight-1),UINT(std::max(1L,pane.bottom)),offset,0};SetScrollInfo(settingsPane,SB_VERT,&info,TRUE);
+  InvalidateRect(settingsPane,nullptr,FALSE);
  }
  // `fresh` = a real layout change (size or position changed): the windows are repainted completely at their new places. Scrolling passes
  // keep the cheaper copy-bits behaviour.
@@ -943,10 +1316,15 @@ public:
   auto over=[&](HWND window){RECT r{};return window&&IsWindowVisible(window)&&GetWindowRect(window,&r)&&PtInRect(&r,point);};
   if(page==2&&over(settingsPane)){wheelSettings(delta);return true;}
   if(page==1&&over(dashboardWindow)){dashboardWheel(delta);return true;}
+  if(page==0&&overviewMaximum>0&&over(main)){
+   overviewScroll.wheel(delta,wheelAmount(overviewViewport*.9,px(22)),false);
+   positionOverviewScroll();return true;
+  }
   return false;
  }
  // Keyboard focus changes bring the focused control into view, relative to the scroll target.
  void ensureFocused(HWND h){
+  if(page==0){ensureOverviewVisible(h);return;}
   if(page!=2||!h||!settingsPane)return;
   RECT client{};GetClientRect(settingsPane,&client);
   for(auto&c:controls)if(c.page==2&&(c.handle==h||c.buddySpin==h||IsChild(c.handle,h))){
@@ -963,34 +1341,124 @@ public:
    breakMoved();return;}
  }
  void text(HDC dc,const std::wstring&str,RECT area,HFONT font,COLORREF color,UINT flags=DT_LEFT|DT_WORDBREAK){SelectObject(dc,font);SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);DrawTextW(dc,str.c_str(),int(str.size()),&area,flags);}
- std::wstring timerFooterText()const{return L"20 min · Work      20 ft · Look away      20 sec · Rest\nYour schedule: "+std::to_wstring(settings.workMinutes)+L" min work, "+std::to_wstring(settings.breakSeconds)+L" sec rest.";}
- int timerFooterTextHeight(int width){
-  if(!main||!normalFont)return px(40*textScale);
-  HDC dc=GetDC(main);if(!dc)return px(40*textScale);
-  auto previous=SelectObject(dc,normalFont);const auto value=timerFooterText();RECT bounds{0,0,std::max(1,width),0};
-  DrawTextW(dc,value.c_str(),int(value.size()),&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
-  SelectObject(dc,previous);ReleaseDC(main,dc);return std::max(px(40*textScale),int(bounds.bottom-bounds.top));
+ std::wstring overviewSchedule() const {
+  return L"Your schedule · "+std::to_wstring(settings.workMinutes)+L" min work · "+
+   std::to_wstring(settings.breakSeconds)+L" sec rest";
  }
- int minimumTimerClientHeight(){
-  const int timerTop=navBottom()+px(22),minimumRing=px(150),buttonGap=px(12);
-  const int buttonHeight=px(std::max(36.0,30.0*textScale)),buttonGroup=2*buttonHeight+buttonGap;
-  const int footer=timerFooterTextHeight(px(460)),bottomReserve=std::max(px(120),footer+px(28));
-  const int actionTop=std::max(navBottom()+px(28)+px(285),timerTop+px(88)+px(18)+minimumRing);
-  return actionTop+buttonGroup+bottomReserve;
+ static constexpr auto overviewAdvice=L"20-20-20 · Every 20 min, look 20 ft away for 20 sec.";
+ int minimumTimerClientHeight() const {
+  return px(365+91*std::min(textScale,1.5));
+ }
+ RECT ringBounds() const {
+  const auto& ring=overview.ring;
+  return {ring.left,ring.top,ring.left+ring.diameter,ring.top+ring.diameter};
+ }
+ void paintOverviewRing(HDC dc,const TimerGeometry& ring) const {
+  Gdiplus::Graphics graphics(dc);
+  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  drawTimerRing(graphics,ring,timerPresentation.progress);
+ }
+ bool paintRingUpdate(HDC target,const RECT& invalid){
+  const RECT ringRect=ringBounds();
+  RECT overlap{};
+  if(!IntersectRect(&overlap,&invalid,&ringRect)||!EqualRect(&overlap,&invalid))return false;
+  const int width=invalid.right-invalid.left,height=invalid.bottom-invalid.top;
+  HDC buffer=CreateCompatibleDC(target);
+  HBITMAP bitmap=buffer?CreateCompatibleBitmap(target,width,height):nullptr;
+  if(!bitmap){
+   if(buffer)DeleteDC(buffer);
+   FillRect(target,&invalid,formCardBrush);
+   paintOverviewRing(target,overview.ring);
+   return true;
+  }
+  HGDIOBJ previous=SelectObject(buffer,bitmap);
+  RECT local{0,0,width,height};
+  FillRect(buffer,&local,formCardBrush);
+  auto ring=overview.ring;
+  ring.ringX-=invalid.left;
+  ring.ringY-=invalid.top;
+  paintOverviewRing(buffer,ring);
+  BitBlt(target,invalid.left,invalid.top,width,height,buffer,0,0,SRCCOPY);
+  SelectObject(buffer,previous);
+  DeleteObject(bitmap);
+  DeleteDC(buffer);
+  return true;
+ }
+ void paintBreakPresentation(HDC dc,RECT client){
+  if(breakItems.empty())return;
+  const int dpiNow=int(GetDpiForWindow(breakWindow));
+  const auto dp=[&](int n){return MulDiv(n,dpiNow,96);};
+  const int scroll=breakScroller.pixel();
+  const auto& first=breakItems.front();
+  const int cardWidth=settings.mode==2?std::min(int(client.right)-2*dp(12),first.w+2*dp(28)):int(client.right)-2*dp(12);
+  const int cardX=(client.right-cardWidth)/2;
+  RECT card{cardX,first.y-dp(16)-scroll,cardX+cardWidth,breakHeight-dp(12)-scroll};
+  paintCard(dc,card);
+  const auto& countdown=breakItems[2];
+  const int width=std::min(countdown.w,dp(196));
+  RECT track{(client.right-width)/2,countdown.y+countdown.h+dp(1)-scroll,
+   (client.right+width)/2,countdown.y+countdown.h+dp(8)-scroll};
+  Gdiplus::Graphics graphics(dc);
+  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  const auto progress=std::clamp(timerPresentation.progress,0.0,1.0);
+  Gdiplus::SolidBrush base(fluent::color(cardBorderColor()));
+  Gdiplus::SolidBrush fill(fluent::color(colors.contrast?activeAccent():
+   nativeColor(theme::readableAccentText(themeColor(activeAccent()),themeColor(formCardColor()),3.0))));
+  const float x=float(track.left),y=float(track.top),h=float(track.bottom-track.top);
+  Gdiplus::GraphicsPath background;
+  roundedRect(background,x,y,float(width),h,h);
+  graphics.FillPath(&base,&background);
+  if(progress>0){
+   Gdiplus::GraphicsPath active;
+   roundedRect(active,x,y,float(width*progress),h,h);
+   graphics.FillPath(&fill,&active);
+  }
  }
  void paint(HWND hwnd,bool isBreak){
-  PAINTSTRUCT ps{};HDC target=BeginPaint(hwnd,&ps);RECT r{};GetClientRect(hwnd,&r);HDC dc=CreateCompatibleDC(target);HBITMAP bitmap=CreateCompatibleBitmap(target,std::max(1L,r.right),std::max(1L,r.bottom));auto previous=SelectObject(dc,bitmap);FillRect(dc,&r,backgroundBrush);
-  if(!isBreak){Column col=column(r.right);int rule=std::max(1,px(1));RECT line{col.x,navBottom()-rule,col.x+col.width,navBottom()};HBRUSH lineBrush=CreateSolidBrush(colors.line);FillRect(dc,&line,lineBrush);DeleteObject(lineBrush);}
-  if(isBreak){ // Native STATIC controls render all break content.
-  }else if(page==0){
-    int top=navBottom()+px(22);Column col=column(r.right);RECT title{col.x,top+px(geometry::timerHeaderTopInset),col.x+px(geometry::timerHeaderTitleWidth),top+px(geometry::timerHeaderTopInset)+geometry::timerHeaderHeight(int(dpi),textScale)};text(dc,L"Timer",title,headingFont,colors.foreground,DT_LEFT|DT_VCENTER|DT_SINGLELINE);
-   RECT button{};GetWindowRect(find(TAKE_BREAK),&button);MapWindowPoints(nullptr,main,reinterpret_cast<POINT*>(&button),2);TimerGeometry ring=timerGeometry(int(r.right),button.top);
-    Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);drawTimerRing(graphics,ring,timerPresentation.progress);
-   RECT reset{};GetWindowRect(find(RESET),&reset);MapWindowPoints(nullptr,main,reinterpret_cast<POINT*>(&reset),2);
-   const int infoTop=reset.bottom+px(8);RECT rule{col.x,infoTop,col.x+col.width,infoTop+timerFooterTextHeight(col.width)};
-   text(dc,timerFooterText(),rule,normalFont,colors.secondary,DT_CENTER|DT_WORDBREAK);
+  PAINTSTRUCT ps{};
+  HDC target=BeginPaint(hwnd,&ps);
+  RECT client{};
+  GetClientRect(hwnd,&client);
+  const int width=ps.rcPaint.right-ps.rcPaint.left,height=ps.rcPaint.bottom-ps.rcPaint.top;
+  if(width<=0||height<=0){EndPaint(hwnd,&ps);return;}
+  if(!isBreak&&page==0&&paintRingUpdate(target,ps.rcPaint)){EndPaint(hwnd,&ps);return;}
+  HDC dc=CreateCompatibleDC(target);
+  HBITMAP bitmap=dc?CreateCompatibleBitmap(target,client.right,client.bottom):nullptr;
+  HGDIOBJ previous=bitmap?SelectObject(dc,bitmap):nullptr;
+  if(!bitmap){if(dc)DeleteDC(dc);dc=target;}
+  if(bitmap)IntersectClipRect(dc,ps.rcPaint.left,ps.rcPaint.top,ps.rcPaint.right,ps.rcPaint.bottom);
+  FillRect(dc,&ps.rcPaint,backgroundBrush);
+  if(isBreak){
+   paintBreakPresentation(dc,client);
+  }else{
+   RECT rail{0,0,railWidth(client.right),client.bottom};
+   HBRUSH railBrush=CreateSolidBrush(sidebarColor());
+   FillRect(dc,&rail,railBrush);
+   DeleteObject(railBrush);
+   RECT divider{rail.right-1,0,rail.right,rail.bottom};
+   HBRUSH edge=CreateSolidBrush(cardBorderColor());
+   FillRect(dc,&divider,edge);
+   DeleteObject(edge);
+   DrawIconEx(dc,px(17),px(16),icon,px(26),px(26),0,nullptr,DI_NORMAL);
+   if(rail.right>px(76)){
+    RECT brand{px(51),px(13),rail.right-px(8),px(50)};
+    text(dc,L"Eye Break\nReminder",brand,smallFont,colors.foreground);
+   }
+   if(page==0){
+    paintCard(dc,overview.timer);
+    paintCard(dc,overview.today);
+    paintCard(dc,overview.reminders);
+    paintOverviewRing(dc,overview.ring);
+    paintOverviewDetails(dc);
+   }
   }
-  BitBlt(target,0,0,r.right,r.bottom,dc,0,0,SRCCOPY);SelectObject(dc,previous);DeleteObject(bitmap);DeleteDC(dc);EndPaint(hwnd,&ps);
+  if(bitmap){
+   BitBlt(target,ps.rcPaint.left,ps.rcPaint.top,width,height,dc,ps.rcPaint.left,ps.rcPaint.top,SRCCOPY);
+   SelectObject(dc,previous);
+   DeleteObject(bitmap);
+   DeleteDC(dc);
+  }
+  EndPaint(hwnd,&ps);
  }
  // "today at 17:00", "tomorrow at 09:00" or "Monday at 09:00", in the Windows local calendar.
  std::wstring scheduleTime(std::int64_t stamp){auto at=localTime(stamp),today=localTime(utc());std::wstring day=at.day==today.day?L"today":at.day==today.day+1?L"tomorrow":DAY_NAMES[at.weekday()];return day+L" at "+wide(formatClock(at.minute));}
@@ -1002,7 +1470,7 @@ public:
   return change?L"Outside operating hours. Next operating period: "+scheduleTime(change)+L".":std::wstring(L"Outside operating hours.");
  }
  const wchar_t* environmentalStatus(const Snapshot&s,bool tray=false)const{
-  if(s.pending&&s.fullscreen)return tray?L"Reminder deferred — full-screen application":L"Deferred — full screen";
+  if(s.pending&&s.fullscreen)return tray?L"Reminder deferred — full-screen application":L"Deferred — full screen · Reminder pending";
   if(s.pending&&s.idle)return tray?L"Reminder pending — computer inactive":L"Pending — computer inactive";
   if(s.pending)return L"Break reminder pending";
   return s.idle?L"Paused — computer inactive":nullptr;
@@ -1016,7 +1484,12 @@ public:
   return engine->scheduled()?L"Running — within scheduled hours":L"Running";
  }
  static const wchar_t* captionText(const Snapshot&s){return s.phase==Phase::Break?L"Break time remaining":s.held?L"On hold":L"Next eye break";}
-  bool updateAccessibleTimer(){auto snap=engine->snapshot();TimerPresentation next{timeText(snap.remaining),captionText(snap),stateText(snap),snap.progress()};
+  bool updateAccessibleTimer(){auto snap=engine->snapshot();refreshOverviewReminders(snap);
+   const auto progress=snap.pending?std::min(0.985,snap.progress()):snap.progress();
+   const auto kind=snap.paused?TimerStatus::Paused:snap.phase==Phase::Break?TimerStatus::Break:
+    snap.held?TimerStatus::Schedule:snap.pending?TimerStatus::Deferred:snap.idle?TimerStatus::Idle:
+    snap.phase==Phase::Snooze?TimerStatus::Snooze:TimerStatus::Running;
+   TimerPresentation next{timeText(snap.remaining),captionText(snap),stateText(snap),progress,kind};
    bool changed=next.countdown!=timerPresentation.countdown||next.caption!=timerPresentation.caption||next.status!=timerPresentation.status||next.progress!=timerPresentation.progress;timerPresentation=std::move(next);
    auto set=[&](int id,const std::wstring&value){HWND h=find(id);if(!h)return;wchar_t old[160]{};GetWindowTextW(h,old,160);if(value!=old){SetWindowTextW(h,value.c_str());InvalidateRect(h,nullptr,FALSE);}};
    set(COUNTDOWN,timerPresentation.countdown);set(COUNT_CAPTION,timerPresentation.caption);set(TIMER_STATE,timerPresentation.status);return changed;}
@@ -1024,19 +1497,21 @@ public:
    if(!engine||quitting)return;
    if(tickEngine)tickTimer();
    bool changed=updateAccessibleTimer();
-   if(changed&&!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);
-   if(breakWindow){HWND count=GetDlgItem(breakWindow,COUNTDOWN);if(count){wchar_t previous[32]{};GetWindowTextW(count,previous,32);if(timerPresentation.countdown!=previous){SetWindowTextW(count,timerPresentation.countdown.c_str());InvalidateRect(breakWindow,nullptr,FALSE);}}}
+   if(changed&&!hidden&&page==0){const RECT ring=ringBounds();InvalidateRect(main,&ring,FALSE);}
+   if(breakWindow){HWND count=GetDlgItem(breakWindow,COUNTDOWN);if(count){wchar_t previous[32]{};GetWindowTextW(count,previous,32);if(timerPresentation.countdown!=previous)SetWindowTextW(count,timerPresentation.countdown.c_str());InvalidateRect(breakWindow,nullptr,FALSE);}}
   }
  void updateScheduleStatus(){HWND h=find(SCHEDULE_STATUS);if(!h)return;auto text=scheduleStatus();if(text==windowText(h))return;SetWindowTextW(h,text.c_str());if(page==2&&settingsSection==SCHEDULE_SECTION)layoutSettings();}
  // Wall-clock or time-zone change (announced by Windows, or found by the once-a-minute check): re-evaluate the schedule.
  void timeChanged(){if(!engine||quitting)return;tickTimer();schedule();updateAccessibleTimer();updateScheduleStatus();updateTray();updateHistory();if(!hidden&&page==0)InvalidateRect(main,nullptr,FALSE);}
  void updateHistory(){
+  refreshOverviewToday();
   dashboardRefresh();
   refreshStatisticsCalendar();
  }
  void refreshHistoryDate(){
   const bool dashboardOpen=page==1&&!hidden;
-  if(!dashboardOpen&&!statisticsCalendarWindow())return;
+  const bool overviewOpen=page==0&&!hidden;
+  if(!dashboardOpen&&!overviewOpen&&!statisticsCalendarWindow())return;
   const auto now=localTime(utc());
   const int hour=now.minute/60;
   if(historyRefreshDay!=now.day){
@@ -1075,7 +1550,7 @@ public:
   SetWindowPos(trayMenuOwner,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
   // Return focus to the tray only when the command doesn't open an app window.
   if(chosen!=1&&chosen!=3&&chosen!=5&&chosen!=6)Shell_NotifyIconW(NIM_SETFOCUS,&trayData);
-  switch(chosen){case 1:showMain();break;case 2:togglePause();break;case 3:engine->takeBreak();break;case 4:settings.alarm=!settings.alarm;if(!settings.alarm)audio->stop();settingsChanged();if(page==2)buildSettings();break;case 5:switchPage(2);buildSettings();showMain(false);SetFocus(nav[2]);break;case 6:exit();break;}
+  switch(chosen){case 1:showMain();break;case 2:togglePause();break;case 3:engine->takeBreak();break;case 4:settings.alarm=!settings.alarm;if(!settings.alarm)audio->stop();settingsChanged();if(page==2)buildSettings();break;case 5:selectSection(previousSettingsSection);switchPage(2);buildSettings();showMain(false);SetFocus(nav[2]);break;case 6:exit();break;}
  }
  void togglePause(){if(engine->snapshot().paused){observeEnvironment(true);engine->resume();}else {engine->pause();audio->stop();}}
  void settingsChanged(){settings.validate();if(engine->configure(settings)){observeEnvironment(true,false);tickTimer();schedule();}dirtySettings=true;applyTheme();updateTray();updateScheduleStatus();InvalidateRect(main,nullptr,TRUE);}
@@ -1136,11 +1611,25 @@ public:
  void command(int id,int code){
   if(loading)return;
   if(code==EN_SETFOCUS||code==CBN_SETFOCUS||code==BN_SETFOCUS)ensureFocused(find(id));
-  if(id>=NAV_TIMER&&id<=NAV_SETTINGS&&code==BN_CLICKED){switchPage(id-NAV_TIMER);return;}
+  if(code==BN_CLICKED){
+   if(id==NAV_ABOUT){selectSection(SECTION_COUNT-1);switchPage(2);return;}
+   if(id==NAV_SETTINGS&&settingsSection==SECTION_COUNT-1)selectSection(previousSettingsSection);
+   if(id>=NAV_TIMER&&id<=NAV_SETTINGS){switchPage(id-NAV_TIMER);return;}
+   if(id==OVERVIEW_HISTORY){switchPage(1);SetFocus(nav[1]);return;}
+   if(id==OVERVIEW_SETTINGS){selectSection(3);switchPage(2);SetFocus(nav[2]);return;}
+  }
   if(id>=SECTION_BASE&&id<SECTION_BASE+SECTION_COUNT&&code==BN_CLICKED){selectSection(id-SECTION_BASE);return;}
   if(scheduleCommand(id,code))return;
   if(code==BN_CLICKED){switch(id){
    case UPDATE_CHECK:startUpdateCheck();return;case UPDATE_OPEN:openOfficialRelease();return;
+   case ABOUT_REPOSITORY:case ABOUT_RELEASE_NOTES:case ABOUT_LICENSES:{
+    const wchar_t* url=id==ABOUT_REPOSITORY?L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER":
+     id==ABOUT_RELEASE_NOTES?L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases":
+     L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/blob/main/docs/THIRD-PARTY-LICENSES.txt";
+    const auto result=reinterpret_cast<INT_PTR>(ShellExecuteW(main,L"open",url,nullptr,nullptr,SW_SHOWNORMAL));
+    if(result<=32)error(L"The GitHub page couldn't be opened. Check your default browser settings.");
+    return;
+   }
    case CHOOSE_WORK_ACCENT:chooseAccentColor(true);return;case CHOOSE_BREAK_ACCENT:chooseAccentColor(false);return;case RESET_ACCENT_COLORS:resetAccentColors();return;
    case PRESET_WEEKDAYS:applyPreset(false);return;case PRESET_EVERYDAY:applyPreset(true);return;
    case IDLE_DETECTION:settings.idleDetection=checked(id);break;
@@ -1158,11 +1647,12 @@ public:
   else if(code==EN_KILLFOCUS&&(id==WORK||id==BREAK_SECONDS)){if(id==WORK)settings.workMinutes=integer(id,settings.workMinutes);else settings.breakSeconds=integer(id,settings.breakSeconds);settings.validate();SetWindowTextW(find(id),std::to_wstring(id==WORK?settings.workMinutes:settings.breakSeconds).c_str());}
   else return;
   settingsChanged();saveSettings();
+  if(id==THEME)layoutSettings();
  }
  void captureBounds(){if(!main||IsIconic(main)||IsZoomed(main)||hidden)return;RECT r{};GetWindowRect(main,&r);settings.x=r.left;settings.y=r.top;settings.width=int((r.right-r.left)*96/dpi);settings.height=int((r.bottom-r.top)*96/dpi);settings.validate();normalBounds=r;haveNormalBounds=true;}
  void showMain(bool focusBreak=true){hidden=false;ShowWindow(main,IsIconic(main)?SW_RESTORE:SW_SHOW);dashboardRefresh();updateAccessibleTimer();InvalidateRect(main,nullptr,FALSE);SetForegroundWindow(main);updateRenderTimer();if(focusBreak&&engine->snapshot().phase==Phase::Break){if(!breakWindow)showBreak();else SetForegroundWindow(breakWindow);}}
  void hideMain(){if(!trayAdded){error(L"The tray icon isn't available. The window will stay open so you can control the timer.");ShowWindow(main,SW_RESTORE);return;}captureBounds();hidden=true;ShowWindow(main,SW_HIDE);saveSettings();saveTimer();updateRenderTimer();}
- void closeMain(){if(!settings.tray){exit();return;}if(!settings.trayExplained){settings.trayExplained=true;saveSettings();inform(main,L"The timer keeps running in the system tray",L"Closing keeps your reminders active. To quit, right-click the tray icon and choose Exit. You can change this in Settings.",colors.dark,colors.systemContrast);}hideMain();}
+ void closeMain(){if(!settings.tray){exit();return;}if(!settings.trayExplained){settings.trayExplained=true;saveSettings();messageDialog(L"The timer keeps running in the system tray",L"Closing keeps your reminders active. To quit, right-click the tray icon and choose Exit. You can change this in Settings.");}hideMain();}
   void updateRenderTimer(){
    if(!main)return;
    UINT interval=0;
@@ -1259,6 +1749,31 @@ public:
  // finished break, so repeated timer messages, repaints, window restores and recovery cannot play it twice.
  void breakCompleted(std::uint64_t cycle,bool alarm){if(!alarm||locked||sleeping||engine->isSuspended()||alarmedCycle==cycle)return;alarmedCycle=cycle;if(!audio->play(settings))error(L"The alarm couldn't play. Check your Windows audio output.");}
  void dismissBreak(){audio->stop();clearNotification();if(breakWindow){quietBreak=true;HWND old=breakWindow;breakWindow=nullptr;DestroyWindow(old);breakItems.clear();quietBreak=false;if(breakFont){DeleteObject(breakFont);breakFont=nullptr;}if(breakTitleFont){DeleteObject(breakTitleFont);breakTitleFont=nullptr;}if(breakCountFont){DeleteObject(breakCountFont);breakCountFont=nullptr;}}updateRenderTimer();}
+ void createBreakFonts(UINT displayDpi){
+  breakDpi=displayDpi?displayDpi:96;
+  const auto make=[&](double height,int weight,const wchar_t* family){
+   return CreateFontW(-int(std::lround(height*breakDpi/96)),0,0,0,weight,FALSE,FALSE,FALSE,
+    DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,family);
+  };
+  const auto normal=make(14*textScale,FW_NORMAL,L"Segoe UI Variable");
+  const auto title=make(25*textScale,FW_SEMIBOLD,L"Segoe UI Variable");
+  const auto countdown=CreateFontW(-int(std::lround(66*std::sqrt(textScale)*breakDpi/96)),0,0,0,
+   FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+  if(!normal||!title||!countdown){
+   for(const auto font:{normal,title,countdown})if(font)DeleteObject(font);
+   return;
+  }
+  const auto previous=std::array<HFONT,3>{breakFont,breakTitleFont,breakCountFont};
+  breakFont=normal;
+  breakTitleFont=title;
+  breakCountFont=countdown;
+  for(int id:{BREAK_TITLE,BREAK_INSTRUCTION,COUNTDOWN,BREAK_GUIDANCE,COMPLETE,SKIP,SNOOZE1,SNOOZE3,SNOOZE5}){
+   const HWND child=GetDlgItem(breakWindow,id);
+   const auto font=id==BREAK_TITLE?breakTitleFont:id==COUNTDOWN?breakCountFont:breakFont;
+   if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+  }
+  for(const auto font:previous)if(font)DeleteObject(font);
+ }
  void showBreak(){
   if(breakWindow||engine->snapshot().phase!=Phase::Break||locked||sleeping||engine->isSuspended())return;
   auto monitor=preferred(settings,GetForegroundWindow());RECT work=monitor.work;UINT monitorDpi=dpi;
@@ -1267,17 +1782,17 @@ public:
   breakWindow=CreateWindowExW(WS_EX_APPWINDOW,BREAK_CLASS,L"Taking an eye break — Eye Break Reminder",style|WS_VSCROLL,work.left,work.top,100,100,nullptr,nullptr,instance,nullptr);
   if(!breakWindow){error(L"The break reminder couldn't open. Please rest your eyes for 20 seconds.");return;}
   monitorDpi=GetDpiForWindow(breakWindow);breakScroller=ScrollModel();breakApplied=INT_MIN;breakItems.clear();
-  auto makeFont=[&](double height,int weight){return CreateFontW(-int(height*monitorDpi/96),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,L"Segoe UI Variable");};
-  breakFont=makeFont(14*textScale,FW_NORMAL);breakTitleFont=makeFont(25*textScale,FW_SEMIBOLD);breakCountFont=makeFont(56*std::sqrt(textScale),FW_SEMIBOLD);
-  int w=int((settings.mode==1?440:580)*monitorDpi/96*textScale),h=int((settings.mode==1?500:580)*monitorDpi/96);
+  createBreakFonts(monitorDpi);
+  int w=int((settings.mode==1?440:580)*monitorDpi/96*textScale),h=int((settings.mode==1?500:480)*monitorDpi/96);
   if(settings.mode==2){work=monitor.bounds;w=work.right-work.left;h=work.bottom-work.top;}else {w=std::min(w,int(work.right-work.left));h=std::min(h,int(work.bottom-work.top));}
   SetWindowPos(breakWindow,nullptr,work.left+(work.right-work.left-w)/2,work.top+(work.bottom-work.top-h)/2,w,h,SWP_NOZORDER);
   SendMessageW(breakWindow,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));SendMessageW(breakWindow,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icon));
   // Snoozing schedules an automatic reminder, so a break outside operating hours offers no snooze.
   breakSnooze=settings.snooze&&!engine->snapshot().held;
-  auto button=[&](const wchar_t* name,int id){HWND child=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|(id==COMPLETE?BS_DEFPUSHBUTTON:BS_PUSHBUTTON)|BS_MULTILINE,0,0,0,0,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);update_accessibility::attachButton(child);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(breakFont),TRUE);return child;};button(L"I'm back",COMPLETE);button(L"Skip",SKIP);if(breakSnooze){button(L"Snooze 1 min",SNOOZE1);button(L"3 min",SNOOZE3);button(L"5 min",SNOOZE5);}
+  auto button=[&](const wchar_t* name,int id){HWND child=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|(id==COMPLETE?BS_DEFPUSHBUTTON:BS_PUSHBUTTON)|BS_MULTILINE,0,0,0,0,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);update_accessibility::attachButton(child);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(breakFont),TRUE);return child;};button(L"I'm back",COMPLETE);button(L"Skip",SKIP);if(breakSnooze){button(L"Snooze 1 min",SNOOZE1);button(L"Snooze 3 min",SNOOZE3);button(L"Snooze 5 min",SNOOZE5);}
   auto caption=[&](const wchar_t*name,int id,HFONT font){HWND child=CreateWindowExW(0,L"STATIC",name,WS_CHILD|WS_VISIBLE|SS_CENTER|(id==COUNTDOWN?SS_CENTERIMAGE:0),0,0,1,1,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);};
   caption(L"Taking an eye break",BREAK_TITLE,breakTitleFont);caption(L"Look at something at least 20 feet / 6 metres away.",BREAK_INSTRUCTION,breakFont);caption(timeText(engine->snapshot().remaining).c_str(),COUNTDOWN,breakCountFont);caption(L"Keep looking into the distance.",BREAK_GUIDANCE,breakFont);
+  SetWindowSubclass(GetDlgItem(breakWindow,COUNTDOWN),timerLabelProc,1,0);
   layoutBreak();applyTheme();ShowWindow(breakWindow,SW_SHOW);SetForegroundWindow(breakWindow);FLASHWINFO flash{sizeof(flash),breakWindow,FLASHW_TRAY,3,0};FlashWindowEx(&flash);SetFocus(GetDlgItem(breakWindow,COMPLETE));updateRenderTimer();
  }
  void layoutBreak(){
@@ -1285,10 +1800,10 @@ public:
   // Do not build a deferred-position batch from null HWNDs; Windows leaks a USER object when that batch fails.
   if(!breakWindow||!GetDlgItem(breakWindow,BREAK_TITLE)||!GetDlgItem(breakWindow,COMPLETE))return;
   RECT r{};GetClientRect(breakWindow,&r);int scale=int(GetDpiForWindow(breakWindow));auto bpx=[&](double n){return int(n*scale/96.0);};
-  int pad=bpx(28),gap=bpx(12),bh=bpx(40*textScale),width=std::min(bpx(380*textScale),int(r.right)-2*pad),x=(r.right-width)/2,y=pad;
+  int pad=bpx(30),gap=bpx(10),bh=bpx(40*textScale),width=std::min(bpx(452*textScale),int(r.right)-2*pad),x=(r.right-width)/2,y=pad;
   breakItems.clear();
   auto place=[&](int id,int height){breakItems.push_back({GetDlgItem(breakWindow,id),x,y,width,height});y+=height+gap;};
-  int titleHeight=bpx(42*textScale);
+  int titleHeight=bpx(36*textScale);
   HDC titleDc=GetDC(breakWindow);
   if(titleDc){
    HGDIOBJ previous=SelectObject(titleDc,breakTitleFont);RECT titleBounds{0,0,width,0};
@@ -1299,16 +1814,24 @@ public:
   auto captionHeight=[&](const wchar_t* text,HFONT font){
    int height=0;HDC dc=GetDC(breakWindow);
    if(dc){HGDIOBJ previous=SelectObject(dc,font);RECT bounds{0,0,width,0};int measured=DrawTextW(dc,text,-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_CENTER|DT_NOPREFIX);SelectObject(dc,previous);ReleaseDC(breakWindow,dc);if(measured>0)height=int(bounds.bottom)+bpx(8);}
-   // Preserve the original breathing room through 150% text scaling. At larger
-   // scales, size caption rows to their wrapped text instead of reserving a
-   // 48-DIP row multiplied by the text scale, which can push the heading above
-   // the viewport even when each caption occupies only one line.
-   int minimum=bpx(48*std::min(textScale,1.5));return std::max(minimum,height);
+   return std::max(bpx(26*textScale),height);
   };
-  place(BREAK_TITLE,titleHeight);place(BREAK_INSTRUCTION,captionHeight(L"Look at something at least 20 feet / 6 metres away.",breakFont));place(COUNTDOWN,bpx(96*std::sqrt(textScale)));place(BREAK_GUIDANCE,captionHeight(L"Keep looking into the distance.",breakFont));place(COMPLETE,bh);
-  int skipWidth=breakSnooze?width/4:width;breakItems.push_back({GetDlgItem(breakWindow,SKIP),x,y,skipWidth-4,bh});
-  if(breakSnooze){int widths[3]={width/3,width/5,width-width/4-width/3-width/5};int left=x+width/4;int ids[3]={SNOOZE1,SNOOZE3,SNOOZE5};for(int i=0;i<3;++i){breakItems.push_back({GetDlgItem(breakWindow,ids[i]),left,y,widths[i]-4,bh});left+=widths[i];}}
-  breakHeight=y+bh+pad;breakScroller.setRange(std::max(0,breakHeight-int(r.bottom)));positionBreak(true);
+  place(BREAK_TITLE,titleHeight);place(BREAK_INSTRUCTION,captionHeight(L"Look at something at least 20 feet / 6 metres away.",breakFont));place(COUNTDOWN,bpx(93*std::sqrt(textScale)));y+=bpx(9);place(BREAK_GUIDANCE,captionHeight(L"Keep looking into the distance.",breakFont));place(COMPLETE,bh);
+  const std::vector<int> actions=breakSnooze?std::vector<int>{SKIP,SNOOZE1,SNOOZE3,SNOOZE5}:std::vector<int>{SKIP};
+  std::vector<int> widths;
+  for(int id:actions){const auto button=GetDlgItem(breakWindow,id);widths.push_back(measureWidth(button,windowText(button))+bpx(24));}
+  int lastRow=0;
+  for(const auto& item:geometry::segmentRows(widths,x,width,bpx(6),bpx(46))){
+   lastRow=std::max(lastRow,item.row);
+   breakItems.push_back({GetDlgItem(breakWindow,actions[item.index]),item.x,y+item.row*(bh+bpx(6)),item.width,bh});
+  }
+  breakHeight=y+lastRow*(bh+bpx(6))+bh+pad;
+  if(settings.mode==2&&r.bottom>breakHeight){
+   const int offset=(int(r.bottom)-breakHeight)/2;
+   for(auto& item:breakItems)item.y+=offset;
+   breakHeight+=offset;
+  }
+  breakScroller.setRange(std::max(0,breakHeight-int(r.bottom)));positionBreak(true);
   // At large text scales, keep as much of the reminder visible as the monitor allows.
   // The initial focus is on the completion button; if the window stays short, ensureBreakVisible
   // scrolls to that off-screen button and can move the wrapped heading above the viewport.
@@ -1330,27 +1853,102 @@ public:
  void suspend(bool isLock){engine->suspend(isLock);dismissBreak();schedule();saveTimer();}
  void wake(){if(locked||sleeping||!engine->isSuspended())return;fullscreenExitSince.reset();engine->wake(false);observeEnvironment(true,false);tickTimer();schedule();if(engine->snapshot().phase==Phase::Break)showBreak();}
  void exit(){if(quitting)return;quitting=true;saveSettings();saveTimer();dismissBreak();DestroyWindow(main);}
- LRESULT color(HDC dc,HWND child=nullptr,bool input=false,bool seamless=false){
-  // A disabled edit (the hours of an unselected day) asks for static colours; it keeps its field surface with secondary text.
-  bool dimmed=false;if(child&&!input&&!IsWindowEnabled(child)){wchar_t cls[16]{};GetClassNameW(child,cls,16);dimmed=input=_wcsicmp(cls,L"Edit")==0;}
-   SetBkColor(dc,seamless?colors.background:(input?colors.surface:colors.background));SetBkMode(dc,seamless?TRANSPARENT:OPAQUE);
-   COLORREF ink=dimmed?colors.secondary:colors.foreground;if(child&&!dimmed){int id=GetDlgCtrlID(child);if(id==TIMER_STATE||id==BREAK_TITLE)ink=accentText();else if(reinterpret_cast<HFONT>(SendMessageW(child,WM_GETFONT,0,0))==headingFont)ink=accentText();else if(id==COUNT_CAPTION||id==BREAK_INSTRUCTION||id==BREAK_GUIDANCE||GetWindowLongPtrW(child,GWLP_USERDATA)==1)ink=colors.secondary;}SetTextColor(dc,ink);return reinterpret_cast<LRESULT>(seamless?backgroundBrush:(input?surfaceBrush:backgroundBrush));}
- static LRESULT CALLBACK paneProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;switch(msg){case WM_DRAWITEM:return a.drawAccentSwatch(reinterpret_cast<DRAWITEMSTRUCT*>(l))?TRUE:FALSE;case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;case WM_HSCROLL:if(reinterpret_cast<HWND>(l)==a.find(VOLUME)){a.settings.volume=int(SendMessageW(a.find(VOLUME),TBM_GETPOS,0,0));a.updateVolumeLabel();a.settingsChanged();if(LOWORD(w)==TB_ENDTRACK)a.saveSettings();}return 0;case WM_VSCROLL:if(a.barScroll(a.settingsScroller,hwnd,LOWORD(w),a.px(40)))a.settingsMoved();return 0;case WM_MOUSEWHEEL:a.wheelSettings(GET_WHEEL_DELTA_WPARAM(w));return 0;case WM_ERASEBKGND:{RECT r{};GetClientRect(hwnd,&r);FillRect(reinterpret_cast<HDC>(w),&r,a.backgroundBrush);return 1;}case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true);}return DefWindowProcW(hwnd,msg,w,l);}
+ LRESULT color(HDC dc,HWND child=nullptr,bool input=false,bool seamless=false,bool form=false){
+  bool dimmed=false;
+  if(child&&!input&&!IsWindowEnabled(child)){
+   wchar_t cls[16]{};
+   GetClassNameW(child,cls,16);
+   dimmed=input=_wcsicmp(cls,L"Edit")==0;
+  }
+  const int id=child?GetDlgCtrlID(child):0;
+  const HWND parent=child?GetParent(child):nullptr;
+  const bool overviewLabel=parent==main&&page==0&&(id==COUNTDOWN||id==TIMER_STATE||id==COUNT_CAPTION||
+   id==OVERVIEW_TOTAL_LABEL||(id>=OVERVIEW_TODAY&&id<=OVERVIEW_REMINDER_STATUS));
+  const bool card=form||overviewLabel||(breakWindow&&parent==breakWindow);
+  HBRUSH brush=card?formCardBrush:input?surfaceBrush:backgroundBrush;
+  const auto background=card||input?formCardColor():colors.background;
+  SetBkColor(dc,background);
+  SetBkMode(dc,seamless?TRANSPARENT:OPAQUE);
+  COLORREF ink=dimmed?colors.secondary:colors.foreground;
+  if(child&&!dimmed){
+   if(id==TIMER_STATE||id==BREAK_TITLE){
+    ink=colors.contrast?activeAccent():nativeColor(theme::readableAccentText(themeColor(activeAccent()),themeColor(background)));
+   }else if(id==COUNT_CAPTION||id==BREAK_INSTRUCTION||id==BREAK_GUIDANCE||id==OVERVIEW_RATE||id==OVERVIEW_TOTAL_LABEL||
+      id==OVERVIEW_REMINDER_STATUS||GetWindowLongPtrW(child,GWLP_USERDATA)==1)ink=colors.secondary;
+  }
+  SetTextColor(dc,ink);
+  return reinterpret_cast<LRESULT>(brush);
+ }
+ void paintSettingsCards(HDC dc,const RECT& clip){
+  FillRect(dc,&clip,backgroundBrush);
+  const int offset=settingsScroller.pixel();
+  for(RECT rect:settingsCards){
+   OffsetRect(&rect,0,-offset);
+   RECT exposed{};
+   if(IntersectRect(&exposed,&rect,&clip))paintCard(dc,rect);
+  }
+  RECT glyph=settingsHeadingIcon,exposed{};
+  OffsetRect(&glyph,0,-offset);
+  if(IntersectRect(&exposed,&glyph,&clip)){
+   constexpr fluent::Icon icons[]={fluent::Icon::Overview,fluent::Icon::Calendar,fluent::Icon::Audio,fluent::Icon::Reminder,fluent::Icon::Appearance};
+   Gdiplus::Graphics graphics(dc);
+   graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+   fluent::icon(graphics,icons[settingsSection],float(glyph.left),float(glyph.top),float(glyph.right-glyph.left),colors.foreground);
+  }
+ }
+ static LRESULT CALLBACK paneProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){
+  auto&a=*app;
+  switch(msg){
+   case WM_PAINT:{PAINTSTRUCT paint{};HDC dc=BeginPaint(hwnd,&paint);if(dc)a.paintSettingsCards(dc,paint.rcPaint);EndPaint(hwnd,&paint);return 0;}
+   case WM_PRINTCLIENT:{RECT r{};GetClientRect(hwnd,&r);a.paintSettingsCards(reinterpret_cast<HDC>(w),r);return 0;}
+   case WM_ERASEBKGND:return 1;
+   case WM_DRAWITEM:{
+    auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);
+    if(draw&&draw->CtlID==ABOUT_ICON){
+     const RECT& rect=draw->rcItem;
+     const int size=std::max(1,std::min(a.px(30),int(rect.bottom-rect.top)));
+     FillRect(draw->hDC,&rect,a.formCardBrush);
+     DrawIconEx(draw->hDC,rect.left,rect.top+(rect.bottom-rect.top-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
+     return TRUE;
+    }
+    return a.drawAccentSwatch(draw)?TRUE:FALSE;
+   }
+   case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));
+   case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
+   case WM_HSCROLL:
+    if(reinterpret_cast<HWND>(l)==a.find(VOLUME)){
+     a.settings.volume=int(SendMessageW(a.find(VOLUME),TBM_GETPOS,0,0));
+     a.updateVolumeLabel();a.settingsChanged();
+     if(LOWORD(w)==TB_ENDTRACK)a.saveSettings();
+    }
+    return 0;
+   case WM_VSCROLL:if(a.barScroll(a.settingsScroller,hwnd,LOWORD(w),a.px(40)))a.settingsMoved();return 0;
+   case WM_MOUSEWHEEL:a.wheelSettings(GET_WHEEL_DELTA_WPARAM(w));return 0;
+   case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:{
+    HWND child=reinterpret_cast<HWND>(l);
+    const bool heading=reinterpret_cast<HFONT>(SendMessageW(child,WM_GETFONT,0,0))==a.headingFont;
+    return a.color(reinterpret_cast<HDC>(w),child,false,false,!heading);
+   }
+   case WM_CTLCOLOREDIT:case WM_CTLCOLORLISTBOX:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true);
+  }
+  return DefWindowProcW(hwnd,msg,w,l);
+ }
  static LRESULT CALLBACK breakProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:a.paint(hwnd,true);return 0;case WM_ERASEBKGND:return 1;case WM_SIZE:a.layoutBreak();return 0;case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
   case WM_VSCROLL:if(a.barScroll(a.breakScroller,hwnd,LOWORD(w),MulDiv(40,int(GetDpiForWindow(hwnd)),96)))a.breakMoved();return 0;
   case WM_MOUSEWHEEL:a.wheelBreak(GET_WHEEL_DELTA_WPARAM(w));return 0;
-  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/GetDpiForWindow(hwnd));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
+  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/a.breakDpi);a.createBreakFonts(HIWORD(w));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
  static LRESULT CALLBACK mainProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;
   if(msg==a.activateMessage){a.showMain();return 0;}if(msg==a.quitMessage){a.exit();return 0;}if(msg==a.explorerMessage){a.addTray();a.updateTray();return 0;}
   switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
     case WM_SIZE:if(a.engine){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
     case WM_SIZING:if(!a.hidden&&a.renderTimerInterval>0&&(a.page==0||a.breakWindow)&&InterlockedExchange(&a.interactiveResize,1)==0)SetEvent(a.dueEvent);break;
     case WM_EXITSIZEMOVE:if(InterlockedExchange(&a.interactiveResize,0)!=0){SetEvent(a.dueEvent);a.refreshTimerDisplay();}a.updateRenderTimer();return 0;
-   case WM_GETMINMAXINFO:{auto size=reinterpret_cast<MINMAXINFO*>(l);RECT frame{0,0,a.px(520),a.minimumTimerClientHeight()};AdjustWindowRectExForDpi(&frame,DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE)),GetMenu(hwnd)!=nullptr,DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)),a.dpi);size->ptMinTrackSize={frame.right-frame.left,frame.bottom-frame.top};return 0;}
+   case WM_GETMINMAXINFO:{auto size=reinterpret_cast<MINMAXINFO*>(l);RECT frame{0,0,a.px(620),a.minimumTimerClientHeight()};AdjustWindowRectExForDpi(&frame,DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE)),GetMenu(hwnd)!=nullptr,DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)),a.dpi);size->ptMinTrackSize={frame.right-frame.left,frame.bottom-frame.top};return 0;}
    case WM_DPICHANGED:{a.settingsScroller.rescale(double(HIWORD(w))/a.dpi);a.dpi=HIWORD(w);auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.createFonts();a.layout();return 0;}
-   case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){a.createFonts();a.applyTheme();a.layout();a.layoutBreak();a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();}return 0;
+   case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){a.createFonts();if(a.breakWindow)a.createBreakFonts(a.breakDpi);a.applyTheme();a.layout();a.layoutBreak();a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();}return 0;
    case WM_TIMECHANGE:_tzset();a.timeChanged();return 0;
    case WM_DISPLAYCHANGE:if(a.page==2)a.buildSettings();return 0;
+   case WM_VSCROLL:if(l&&reinterpret_cast<HWND>(l)==a.overviewBar){a.scrollOverview(LOWORD(w));return 0;}break;
    case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
@@ -1378,8 +1976,10 @@ public:
   trayMenuOwner=CreateWindowExW(WS_EX_TOOLWINDOW,TRAY_MENU_CLASS,L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);if(!trayMenuOwner)throw std::runtime_error("Tray menu window unavailable");
   main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);
   auto list=monitors();Monitor selected=preferred(settings,main);for(auto&m:list)if(settings.x>=m.work.left&&settings.x<m.work.right&&settings.y>=m.work.top&&settings.y<m.work.bottom)selected=m;RECT work=selected.work;
-  int width=std::min(px(settings.width),int(work.right-work.left)),height=std::min(px(settings.height),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
-  createControls();applyTheme();addTray();WTSRegisterSessionNotification(main,NOTIFY_FOR_THIS_SESSION);
+  int width=std::min(px(std::max(620,settings.width)),int(work.right-work.left)),height=std::min(std::max(px(settings.height),minimumTimerClientHeight()+px(34)),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+  createControls();
+  SendMessageW(main,WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEACCEL|UISF_HIDEFOCUS),0);
+  applyTheme();addTray();WTSRegisterSessionNotification(main,NOTIFY_FOR_THIS_SESSION);
    engine->changed=[this]{changed();};engine->environmentChanged=[this]{environmentChanged();};engine->due=[this](auto cycle,bool alarm){breakDue(cycle,alarm);};engine->breakCompleted=[this](auto cycle,bool alarm){breakCompleted(cycle,alarm);};engine->ended=[this](Record record){if(settings.history&&!historyUnavailable){history.push_back(record);if(history.size()>10000)history.erase(history.begin());saveHistory();updateHistory();}};
    worker=CreateThread(nullptr,0,Application::work,this,0,nullptr);if(!worker)throw std::runtime_error("Timer worker unavailable");changed();SetTimer(main,CHECKPOINT,30000,nullptr);
    const bool startupFullscreen=engine->snapshot().fullscreen;
@@ -1387,7 +1987,9 @@ public:
    else ShowWindow(main,startupFullscreen?SW_SHOWMINNOACTIVE:show);
    UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
-  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();switchPage(2);continue;}}
+  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
+   if(message.message==WM_SYSKEYDOWN&&message.wParam=='T'&&GetKeyState(VK_MENU)<0&&
+      GetAncestor(message.hwnd,GA_ROOT)==main){switchPage(0);SetFocus(nav[0]);continue;}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN){HWND focus=GetFocus();wchar_t clsName[32]{};GetClassNameW(focus,clsName,32);if(wcscmp(clsName,L"Button")==0){SendMessageW(focus,BM_CLICK,0,0);continue;}
     // Enter in a schedule time field stores (or rejects) the typed time without leaving the field.
     int focusId=GetDlgCtrlID(focus);if(_wcsicmp(clsName,L"Edit")==0&&focusId>=PERIOD_BASE&&focusId<PERIOD_END){command(focusId,EN_KILLFOCUS);SendMessageW(focus,EM_SETSEL,0,-1);continue;}}
@@ -1398,6 +2000,7 @@ public:
   if(tabFont)DeleteObject(tabFont);
   if(smallFont)DeleteObject(smallFont);
   if(titleFont)DeleteObject(titleFont);
+  if(numberFont)DeleteObject(numberFont);
   if(countFont)DeleteObject(countFont);
   CloseHandle(stopEvent);CloseHandle(dueEvent);DeleteCriticalSection(&deadlineLock);return 0;
  }

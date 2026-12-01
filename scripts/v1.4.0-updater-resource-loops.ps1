@@ -12,6 +12,7 @@ if (-not [Environment]::UserInteractive) { throw 'An interactive Windows desktop
 if (-not (Test-Path -LiteralPath $sourceExe -PathType Leaf)) { throw "The isolated GUI test executable is missing: $sourceExe" }
 $version = [Version](Get-Content -LiteralPath (Join-Path $repoRoot 'VERSION') -Raw).Trim()
 if ((Get-Item -LiteralPath $sourceExe).VersionInfo.ProductVersion -ne $version.ToString()) { throw 'The GUI test executable version does not match VERSION.' }
+$script:successorVersion = [Version]::new($version.Major,$version.Minor,$version.Build+1)
 
 # Each run has its own executable copy, response fixture, profile, payload and evidence.
 # The test binary is never allowed to use the user's LocalAppData profile.
@@ -84,7 +85,8 @@ try { $payload.SetLength($payloadBytes) } finally { $payload.Dispose() }
 $payloadHash = (Get-FileHash -LiteralPath $payloadPath -Algorithm SHA256).Hash.ToLowerInvariant()
 $metadataTool = Join-Path $repoRoot 'build\updater-windows-tests.exe'
 if (-not (Test-Path -LiteralPath $metadataTool -PathType Leaf)) { throw 'The isolated disposable-key metadata fixture tool was not built.' }
-& $metadataTool --create-gui-resource-metadata $appDirectory $payloadHash $payloadBytes
+$successorVersionText = $script:successorVersion.ToString()
+& $metadataTool --create-gui-resource-metadata $appDirectory $payloadHash $payloadBytes $successorVersionText
 if ($LASTEXITCODE -ne 0) { throw "Could not create the disposable signed GUI resource fixture (exit $LASTEXITCODE)." }
 
 function Get-ProcessSample([string]$Phase, [int]$Cycle) {
@@ -174,13 +176,14 @@ function Write-UpdateFixture([bool]$BadDigest) {
   try { $stream.SetLength(0); $stream.SetLength($payloadBytes); if($BadDigest){$stream.Position=0;$stream.WriteByte(1)} } finally { $stream.Dispose() }
   $manifestPath=Join-Path $appDirectory 'EyeBreakReminder-UpdateManifest.json'
   $signaturePath=Join-Path $appDirectory 'EyeBreakReminder-UpdateManifest.sig'
+  $tag='v'+$script:successorVersion.ToString()
   $manifest=Get-Item -LiteralPath $manifestPath;$signature=Get-Item -LiteralPath $signaturePath
   $assets=@(
-    [ordered]@{name='EyeBreakReminder.exe';browser_download_url='https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.1/EyeBreakReminder.exe';size=$payloadBytes;digest="sha256:$payloadHash"},
-    [ordered]@{name='EyeBreakReminder-UpdateManifest.json';browser_download_url='https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.1/EyeBreakReminder-UpdateManifest.json';size=$manifest.Length;digest=('sha256:'+(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant())},
-    [ordered]@{name='EyeBreakReminder-UpdateManifest.sig';browser_download_url='https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.1/EyeBreakReminder-UpdateManifest.sig';size=$signature.Length;digest=('sha256:'+(Get-FileHash -LiteralPath $signaturePath -Algorithm SHA256).Hash.ToLowerInvariant())}
+    [ordered]@{name='EyeBreakReminder.exe';browser_download_url="https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/$tag/EyeBreakReminder.exe";size=$payloadBytes;digest="sha256:$payloadHash"},
+    [ordered]@{name='EyeBreakReminder-UpdateManifest.json';browser_download_url="https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/$tag/EyeBreakReminder-UpdateManifest.json";size=$manifest.Length;digest=('sha256:'+(Get-FileHash -LiteralPath $manifestPath -Algorithm SHA256).Hash.ToLowerInvariant())},
+    [ordered]@{name='EyeBreakReminder-UpdateManifest.sig';browser_download_url="https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/$tag/EyeBreakReminder-UpdateManifest.sig";size=$signature.Length;digest=('sha256:'+(Get-FileHash -LiteralPath $signaturePath -Algorithm SHA256).Hash.ToLowerInvariant())}
   )
-  $release=[ordered]@{tag_name='v1.4.1';html_url='https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/tag/v1.4.1';draft=$false;prerelease=$false;body='Controlled resource-loop fixture. No public release is created.';assets=$assets}
+  $release=[ordered]@{tag_name=$tag;html_url="https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/tag/$tag";draft=$false;prerelease=$false;body='Controlled resource-loop fixture. No public release is created.';assets=$assets}
   [IO.File]::WriteAllText($script:responsePath,"status=200`r`nfailure=none`r`n`r`n$($release|ConvertTo-Json -Compress -Depth 6)",[Text.UTF8Encoding]::new($false))
 }
 function Write-DnsFailureFixture {
@@ -196,7 +199,7 @@ function Run-DnsFailureAndSignedRetry([IntPtr]$CheckButton) {
   Write-DnsFailureFixture;Trigger-Check $CheckButton;Wait-Idle $CheckButton 15
   $status=(Get-DescendantTexts $script:mainWindow) -join ' '
   if(-not $status.Contains('Could not reach GitHub')){throw "The app did not show a meaningful DNS failure: $status"}
-  # The update controls live on Settings. Return to the timer page so the visible countdown is refreshed while the engine continues.
+  # The update controls live on About. Return to the timer page so the visible countdown is refreshed while the engine continues.
   [void][EBR_RESOURCE_LOOPS]::SendMessageW([EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,10),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
   $watch=[Diagnostics.Stopwatch]::StartNew();$timerAdvanced=$false
   while($watch.Elapsed.TotalSeconds -lt 8){if((Get-MainTimerSeconds) -lt $initialTimer){$timerAdvanced=$true;break};Start-Sleep -Milliseconds 100}
@@ -204,15 +207,15 @@ function Run-DnsFailureAndSignedRetry([IntPtr]$CheckButton) {
   if(@(Get-Process -Name coordinator -ErrorAction SilentlyContinue | Where-Object { try {[IO.Path]::GetFullPath($_.Path) -ieq $coordinatorExe} catch {$false} }).Count){throw 'A coordinator launched after genuine update-origin DNS failure.'}
   $appHash=(Get-FileHash -LiteralPath $testExe -Algorithm SHA256).Hash.ToLowerInvariant()
   if($appHash -cne $sourceHash){throw 'The existing app changed after the genuine DNS failure.'}
-  $settingsNav=[EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,12)
-  if($settingsNav -eq [IntPtr]::Zero){throw 'Could not return to Settings after verifying timer progress.'}
-  [void][EBR_RESOURCE_LOOPS]::SendMessageW($settingsNav,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
-  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($CheckButton)){throw 'The isolated update-check control was not visible after returning to Settings.'}
+  $aboutNav=[EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,13)
+  if($aboutNav -eq [IntPtr]::Zero){throw 'Could not return to About after verifying timer progress.'}
+  [void][EBR_RESOURCE_LOOPS]::SendMessageW($aboutNav,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($CheckButton)){throw 'The isolated update-check control was not visible after returning to About.'}
   Write-UpdateFixture $false;Trigger-Check $CheckButton
   try { $choice=Find-TopWindow $script:appPid 'Eye Break Reminder Update' }
   catch { $status=(Get-DescendantTexts $script:mainWindow) -join ' | ';$windows=Get-TopWindowDiagnostics | ConvertTo-Json -Compress -Depth 5;$modalDiagnostic=if(Test-Path -LiteralPath $script:modalDiagnosticPath){[IO.File]::ReadAllText($script:modalDiagnosticPath)}else{'<none>'};throw "$($_.Exception.Message) Retry status='$status'; top-level windows=$windows; fixtureBytes=$((Get-Item -LiteralPath $script:responsePath).Length); modalDiagnostic='$modalDiagnostic'." }
   $body=Get-ControlText $choice 12321
-  if(-not $body.Contains('Available version: v1.4.1')){throw "A valid signed retry did not present the successor version: $body"}
+  if(-not $body.Contains('Available version: v'+$script:successorVersion.ToString())){throw "A valid signed retry did not present the successor version: $body"}
   [void][EBR_RESOURCE_LOOPS]::SendMessageW($choice,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
   Wait-Idle $CheckButton
   $dismissalDiagnostic=if(Test-Path -LiteralPath $script:modalDiagnosticPath){[IO.File]::ReadAllText($script:modalDiagnosticPath)}else{''}
@@ -224,7 +227,7 @@ function Run-DnsFailureAndSignedRetry([IntPtr]$CheckButton) {
 }
 function Trigger-Check([IntPtr]$Button) {
   if(-not [EBR_RESOURCE_LOOPS]::IsWindowEnabled($Button)){throw 'The update check button was not idle.'}
-  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($Button)){throw 'The update check button is hidden; select Settings before using it.'}
+  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($Button)){throw 'The update check button is hidden; select About before using it.'}
   [void][EBR_RESOURCE_LOOPS]::SendMessageW($Button,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
 }
 function Open-Download([IntPtr]$Button) {
@@ -340,8 +343,9 @@ try {
   $script:appPid=$script:appProcess.Id
   $script:mainWindow=Find-TopWindow $script:appPid 'Eye Break Reminder' 20
   if([IO.Path]::GetFullPath((Get-Process -Id $script:appPid).Path) -ine $testExe){throw 'The running GUI process does not match the isolated executable copy.'}
-  [void][EBR_RESOURCE_LOOPS]::SendMessageW([EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,12),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
-  [void][EBR_RESOURCE_LOOPS]::SendMessageW([EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,135),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+  $aboutNav=[EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,13)
+  if($aboutNav -eq [IntPtr]::Zero -or -not [EBR_RESOURCE_LOOPS]::IsWindowVisible($aboutNav)){throw 'The isolated app About navigation was not visible.'}
+  [void][EBR_RESOURCE_LOOPS]::SendMessageW($aboutNav,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
   $check=[EBR_RESOURCE_LOOPS]::FindChildById($script:mainWindow,160)
   if($check -eq [IntPtr]::Zero){throw 'Could not find the update-check button in the isolated test app.'}
   # Warm up the worker, theme controls, modal and allocator before taking trend samples.

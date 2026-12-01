@@ -530,10 +530,15 @@ function Get-BreakWindow([int]$ProcessId) {
   @([EBR_PRE_NATIVE]::TopWindowsForProcess($ProcessId) | Where-Object { [EBR_PRE_NATIVE]::ClassName($_) -eq 'EyeBreakReminder.Break' -and [EBR_PRE_NATIVE]::IsWindowVisible($_) })
 }
 function Switch-Settings([int]$Section) {
-  Click-Control $script:mainWindow 12 'Settings navigation'
-  Click-Control $script:mainWindow (130+$Section) "Settings section $Section"
+  $sectionId=130+$Section
+  if ($Section -eq 5 -and [EBR_PRE_NATIVE]::ChildById($script:mainWindow,13) -ne [IntPtr]::Zero) {
+    $sectionId=13
+  } else {
+    Click-Control $script:mainWindow 12 'Settings navigation'
+  }
+  Click-Control $script:mainWindow $sectionId "Settings or About section $Section"
   Start-Sleep -Milliseconds 100
-  $sectionControl=Get-Control $script:mainWindow (130+$Section) "Settings section $Section"
+  $sectionControl=Get-Control $script:mainWindow $sectionId "Settings or About section $Section"
   $selected=([EBR_PRE_NATIVE]::SendMessageW($sectionControl.Handle,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero)).ToInt32() -eq 1
   Require $selected 'Installed application selected the requested Settings section' ([pscustomobject]@{Section=$Section;Label=$sectionControl.Text;Selected=$selected})
 }
@@ -1284,7 +1289,7 @@ function Test-InstalledUpdateCheck {
   $installed=[EBR_PRE_NATIVE]::Text($installedControl.Handle)
   Require ($installed -match [regex]::Escape($script:expectedProductVersion)) "Installed About screen identifies version $script:expectedProductVersion" $installed
   $latestHandle=(Get-StaticControlByText $script:mainWindow 'Latest stable version: not checked' 'Initial latest version label').Handle
-  $statusHandle=(Get-StaticControlByText $script:mainWindow 'Select Check for Updates to query the official public GitHub Releases API.' 'Initial update status').Handle
+  $statusHandle=if([EBR_PRE_NATIVE]::ChildById($script:mainWindow,13)-ne[IntPtr]::Zero){(Get-Control $script:mainWindow 162 'Initial update status').Handle}else{(Get-StaticControlByText $script:mainWindow 'Select Check for Updates to query the official public GitHub Releases API.' 'Initial update status').Handle}
   $check=Get-Control $script:mainWindow 160 'Check for Updates'
   Click-Control $script:mainWindow 160 'Check for Updates'
   $after=Get-Control $script:mainWindow 160 'Check for Updates'
@@ -1348,7 +1353,8 @@ function Test-InstalledUpdateCheck {
 }
 function Test-UiaAndKeyboard {
   $names=Probe-UiaNames $script:mainWindow
-  Require (@('Timer','History','Settings' | Where-Object { $names -contains $_ }).Count -eq 3) 'UI Automation exposes the main navigation names' $names
+  $expectedNavigation=if([EBR_PRE_NATIVE]::ChildById($script:mainWindow,13)-ne[IntPtr]::Zero){@('Overview','History and insights','Settings','About')}else{@('Timer','History','Settings')}
+  Require (@($expectedNavigation | Where-Object { $names -notcontains $_ }).Count -eq 0) 'UI Automation exposes the main navigation names' $names
   $elements=Get-UiaElements $script:mainWindow
   $named=@($elements | Where-Object { $_.Current.IsControlElement -and $_.Current.Name -and $_.Current.IsEnabled -and -not $_.Current.IsOffscreen })
   Require ($named.Count -ge 9) 'UI Automation exposes enabled named controls on the Timer screen' ([pscustomobject]@{NamedEnabledVisibleControls=$named.Count;Examples=@($named | Select-Object -First 20 | ForEach-Object {$_.Current.Name})})
@@ -1483,7 +1489,8 @@ function Test-NarratorNavigation {
     $historyNav=Get-Control $script:mainWindow 11 'Narrator History navigation';$focusTrace.Add((Click-NarratorControl $script:mainWindow $historyNav.Handle 'History'))
     $surfaces.Add([pscustomobject]@{Surface='History';Controls=(Get-AccessibilitySurfaceSummary $script:mainWindow)})
     $settingsNav=Get-Control $script:mainWindow 12 'Narrator About Settings navigation';$focusTrace.Add((Click-NarratorControl $script:mainWindow $settingsNav.Handle 'Settings before About'))
-    $aboutNav=Get-Control $script:mainWindow 135 'Narrator About section';$focusTrace.Add((Click-NarratorControl $script:mainWindow $aboutNav.Handle 'Settings > About'))
+    $aboutId=if([EBR_PRE_NATIVE]::ChildById($script:mainWindow,13)-ne[IntPtr]::Zero){13}else{135}
+    $aboutNav=Get-Control $script:mainWindow $aboutId 'Narrator About navigation';$focusTrace.Add((Click-NarratorControl $script:mainWindow $aboutNav.Handle 'About'))
     Set-SettingsScrollPosition 7
     $updateControl=Get-Control $script:mainWindow 160 'Narrator Check for Updates navigation'
     $surfaces.Add([pscustomobject]@{Surface='Settings > About / Check for Updates';Controls=(Get-AccessibilitySurfaceSummary $script:mainWindow);UpdateButton=[pscustomobject]@{Name=[EBR_PRE_NATIVE]::Text($updateControl.Handle);Enabled=$updateControl.Enabled}})
@@ -2031,7 +2038,8 @@ function Test-InstalledSettingsControls {
 function Test-FreshInstallApp {
   if(-not $script:interactiveDesktop -or $script:mainWindow -eq [IntPtr]::Zero){Not-Tested 'Installed app settings, History, timer layout and UI interactions' 'No interactive app window was available.';return}
   $names=Probe-UiaNames $script:mainWindow
-  Require (@('Timer','History','Settings' | Where-Object { $names -contains $_ }).Count -eq 3) 'Installed app exposes Timer, History and Settings navigation' $names
+  $expectedNavigation=if([EBR_PRE_NATIVE]::ChildById($script:mainWindow,13)-ne[IntPtr]::Zero){@('Overview','History and insights','Settings','About')}else{@('Timer','History','Settings')}
+  Require (@($expectedNavigation | Where-Object { $names -notcontains $_ }).Count -eq 0) 'Installed app exposes the main navigation' $names
   Switch-Settings 4
   Require ((Get-Combo $script:mainWindow 106 'Theme') -eq 2) 'Fresh candidate installation keeps the dark theme default' 2
   Set-Combo $script:mainWindow 106 1 'Theme'

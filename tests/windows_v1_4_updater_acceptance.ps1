@@ -5,7 +5,7 @@ param(
   [Parameter(Mandatory=$true)][string]$UpdateExecutable,
   [Parameter(Mandatory=$true)][string]$FailingInstaller,
   [string]$EvidenceDirectory='build/v1.4.0-updater-evidence',
-  [ValidateSet('All','UpdatePreferences','ActiveBreakDeferral','DialogThemes','VisualHotfix')][string]$Scenario='All'
+  [ValidateSet('All','UpdatePreferences','ActiveBreakDeferral','DialogThemes','VisualHotfix','VisualFluent')][string]$Scenario='All'
 )
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -ne 'true'-or$env:RUNNER_OS -ne 'Windows'-or$env:RUNNER_ENVIRONMENT -ne 'github-hosted'){throw 'Updater installation acceptance is restricted to a disposable GitHub-hosted Windows runner.'}
@@ -297,13 +297,13 @@ function Complete-DownloadAndWait([int]$appProcessId,$Progress,[string]$Coordina
 function Wait-InstalledVersion([string]$Version,[int]$Timeout=45){$watch=[Diagnostics.Stopwatch]::StartNew();$app=Join-Path $installDir 'EyeBreakReminder.exe';while($watch.Elapsed.TotalSeconds-lt$Timeout){try{$actual=(Get-Item -LiteralPath $app).VersionInfo.ProductVersion;if($actual-eq$Version){return $actual}}catch{};Start-Sleep -Milliseconds 100};throw "Installed EXE did not reach product version $Version."}
 function Assert-PreservedProfile(){ $settings=Get-Content -LiteralPath (Join-Path $dataDir 'settings.ini') -Raw;$history=Get-Content -LiteralPath (Join-Path $dataDir 'history.dat') -Raw;Assert ($settings-match'(?m)^workMinutes=37$'-and$settings-match'(?m)^breakSeconds=33$'-and$settings-match'(?m)^volume=32$') 'normal update preserves timer and alarm preferences';Assert ($settings-match'(?m)^theme=2$'-and$settings-match'(?m)^workAccentColor=3900150$'-and$settings-match'(?m)^breakAccentColor=16746496$'-and$settings-match'(?m)^breakModeColors=1$') 'normal update preserves theme, custom accents and distinct break color';Assert ($settings-match'(?m)^autoCheckUpdates=1$'-and$settings-match'(?m)^autoDownloadUpdates=0$') 'normal update preserves update preferences';Assert ($history-eq$script:historyText) 'normal update preserves history byte-for-byte'}
 function Open-UpdatePreferences([int]$appProcessId){$main=Find-Dialog 'Eye Break Reminder' @($appProcessId) 15;[void](Select-Radio $main 'Settings');$main=Find-Dialog 'Eye Break Reminder' @($appProcessId) 15;[void](Select-Radio $main 'About');return Find-Dialog 'Eye Break Reminder' @($appProcessId) 15}
-function Start-VisualHotfixChoice([int]$Theme,[string]$ScreenshotName,[string]$ExpectedVersion,[int]$Delay=0,[string]$AssetPath=$script:setupSource){
+function Start-VisualUpdateChoice([int]$Theme,[string]$ScreenshotName,[string]$ExpectedVersion,[int]$Delay=0,[string]$AssetPath=$script:setupSource){
   Seed-Profile $Theme
   $settingsPath=Join-Path $dataDir 'settings.ini';$settings=[IO.File]::ReadAllText($settingsPath);$settings=[regex]::Replace($settings,'(?m)^autoCheckUpdates=1$','autoCheckUpdates=0');[IO.File]::WriteAllText($settingsPath,$settings,[Text.UTF8Encoding]::new($false))
   $appProcessId=0;$about=$null
   try{
     $appProcessId=Start-TestApp $AssetPath $Delay '' $testExe;$about=Open-UpdatePreferences $appProcessId;Invoke-Element $about 'Check for Updates'
-    $dialog=Wait-UpdateChoice $appProcessId $ScreenshotName $ExpectedVersion '1.4.2' 10
+    $dialog=Wait-UpdateChoice $appProcessId $ScreenshotName $ExpectedVersion $visualVersion 10
   }catch{
     $aboutNames=@();$aboutScreenshot=$null
     if($appProcessId){try{$about=Find-Dialog 'Eye Break Reminder' @($appProcessId) 2;$aboutNames=Get-Names $about.Root;$about.Names=$aboutNames;$aboutScreenshot='update-check-about-diagnostic.png';Screenshot $about $aboutScreenshot}catch{}}
@@ -379,14 +379,17 @@ function Run-DialogThemes(){
   }finally{try{Restore-RunnerTextScale $scaleSnapshot}finally{[void][EBR_UPD_NATIVE]::SetHighContrastState($oldHc)}}
   Record 'Update dialog theme, Forced Colors, accessibility and text-scale screenshots' 'PASS' ([pscustomobject]@{AppThemes=@('Follow Windows','Light','Dark','High Contrast Dark','High Contrast Light');SystemForcedColors=$true;TextScaleLevels=@(125,150,200,225);ThemeScaleCombinations=20;LongReleaseNotes=$true;TextScalePreferenceRestored=$true})
 }
-function Run-VisualHotfix([string]$HotfixTestApplication){
-  Reset-Installation
-  Install-Baseline '1.4.1'
-  # Keep the exact installed-app route for the visual offer and its installer
-  # size while exercising the v1.4.2 UI binary in the isolated installation.
-  $testExe=Join-Path $installDir 'EyeBreakReminder.exe';Copy-Item -LiteralPath $HotfixTestApplication -Destination $testExe -Force
-  $notes=@'
-# Eye Break Reminder v1.4.3
+function Run-VisualUpdater([string]$TestApplication,[string]$BaselineVersion,[string]$VisualVersion,[string]$FixtureVersion){
+  Install-Baseline $BaselineVersion
+  # Reuse the installed-app path and the candidate installer bytes. Only the
+  # disposable GUI test executable accepts the isolated signing key.
+  $testExe=Join-Path $installDir 'EyeBreakReminder.exe'
+  Assert ((Get-Item -LiteralPath $TestApplication).VersionInfo.ProductVersion -ceq $VisualVersion) 'The native updater visual test executable has the expected product version'
+  Copy-Item -LiteralPath $TestApplication -Destination $testExe -Force
+  $fixtureTag="v$FixtureVersion"
+  $fixtureMessage=if($Scenario-eq'VisualFluent'){'The local fixture uses a disposable ECDSA P-256 key.'}else{'The update manifest is signed with the ECDSA P-256 production key.'}
+  $notes=@"
+# Eye Break Reminder $fixtureTag
 
 This maintenance release retains the existing functionality and appearance.
 
@@ -394,29 +397,29 @@ This maintenance release retains the existing functionality and appearance.
 
 ## Windows security
 
-The update manifest is signed with the ECDSA P-256 production key.
+$fixtureMessage
 
 ## Existing validation limitations
 
 - Historical classifications remain unchanged.
 - Release-note links are displayed as plain text.
-'@
-  New-ReleaseFixture $UpdateInstaller $UpdateExecutable '1.4.3' $notes
+"@
+  New-ReleaseFixture $UpdateInstaller $UpdateExecutable $FixtureVersion $notes
   $scaleSnapshot=Get-RunnerTextScaleSnapshot;$expectedSize=([Math]::Round((Get-Item -LiteralPath $UpdateInstaller).Length/1MB,1)).ToString('0.0',[Globalization.CultureInfo]::InvariantCulture)+' MB'
   try{
     Set-RunnerTextScale 100
     foreach($theme in @(1,2)){
-      $name=if($theme-eq1){'light'}else{'dark'};$visual=Start-VisualHotfixChoice $theme "update-available-$name.png" 'v1.4.3';$appProcessId=$visual.ProcessId;$dialog=$visual.Dialog
+      $name=if($theme-eq1){'light'}else{'dark'};$visual=Start-VisualUpdateChoice $theme "update-available-$name.png" $fixtureTag;$appProcessId=$visual.ProcessId;$dialog=$visual.Dialog
       Assert (($dialog.Names -join ' ').Contains("Download size: $expectedSize")) "$name update offer uses the shared download-size formatter"
-      $notesText=$dialog.Names -join ' ';Assert ($notesText.Contains('The update manifest is signed with the ECDSA P-256 production key.')-and$notesText.Contains('Existing validation limitations')-and-not$notesText.Contains('**')-and-not$notesText.Contains('## ')) "$name release notes display as readable plain text"
+      $notesText=$dialog.Names -join ' ';Assert ($notesText.Contains($fixtureMessage)-and$notesText.Contains('Existing validation limitations')-and-not$notesText.Contains('**')-and-not$notesText.Contains('## ')) "$name release notes display as readable plain text"
       if($theme-eq2){[void](Select-Radio $dialog 'Clean install — reset previous settings');Screenshot $dialog 'update-options-clean-dark.png';[void](Select-Radio $dialog 'Preserve my settings (Recommended)');Screenshot $dialog 'update-options-preserve-dark.png'}
       Invoke-Element $dialog 'Remind Me Later';Stop-Application
     }
-    Set-RunnerTextScale 150;$visual=Start-VisualHotfixChoice 2 'update-available-dark-text-scale-150.png' 'v1.4.3';$appProcessId=$visual.ProcessId;$scaled=$visual.Dialog;Assert (($scaled.Names -join ' ').Contains("Download size: $expectedSize")) '150% text-scale offer remains accessible and reports package size';Invoke-Element $scaled 'Remind Me Later';Stop-Application
-    Set-RunnerTextScale 100;$visual=Start-VisualHotfixChoice 2 '' 'v1.4.3' 1200;$appProcessId=$visual.ProcessId;$choice=$visual.Dialog;Invoke-Element $choice 'Download & Install';$download=Find-Dialog 'Downloading Eye Break Reminder' @($appProcessId) 20;Screenshot $download 'download-active-dark.png'
+    Set-RunnerTextScale 150;$visual=Start-VisualUpdateChoice 2 'update-available-dark-text-scale-150.png' $fixtureTag;$appProcessId=$visual.ProcessId;$scaled=$visual.Dialog;Assert (($scaled.Names -join ' ').Contains("Download size: $expectedSize")) '150% text-scale offer remains accessible and reports package size';Invoke-Element $scaled 'Remind Me Later';Stop-Application
+    Set-RunnerTextScale 100;$visual=Start-VisualUpdateChoice 2 '' $fixtureTag 1200;$appProcessId=$visual.ProcessId;$choice=$visual.Dialog;Invoke-Element $choice 'Download & Install';$download=Find-Dialog 'Downloading Eye Break Reminder' @($appProcessId) 20;Screenshot $download 'download-active-dark.png'
     $watch=[Diagnostics.Stopwatch]::StartNew();$readyText='';while($watch.Elapsed.TotalSeconds-lt60){$download.Names=Get-Names $download.Root;$readyText=$download.Names -join ' ';if($readyText.Contains('Ready to install.')-and$readyText.Contains('SHA-256 digest matches GitHub')){break};Start-Sleep -Milliseconds 100}
     Assert ($readyText.Contains('Ready to install.')-and$readyText.Contains('SHA-256 digest matches GitHub')) 'download completion exposes its verified ready state' $readyText;Assert ($readyText.Contains("Downloaded: $expectedSize / $expectedSize")) 'offer and download completion show the same package size' $readyText;Screenshot $download 'download-ready-dark.png';$install=Find-Element $download 'Install Update' 'ControlType.Button';Assert ($install.Current.IsEnabled) 'Install Update is enabled only after the fixture download verifies';Invoke-Element $download 'Cancel';Stop-Application
-    $visual=Start-VisualHotfixChoice 2 '' 'v1.4.3' 0 $script:appSource;$appProcessId=$visual.ProcessId;$choice=$visual.Dialog;Invoke-Element $choice 'Download & Install';$downloadFailure=Find-Dialog 'Download failed.' @($appProcessId) 30;$failureNames=(Get-Names $downloadFailure.Root) -join ' | ';Assert ($failureNames.Contains('The currently installed application and its settings are unchanged.')) 'failed download explains the current installation remains unchanged' $failureNames;$failedInstall=Find-Element $downloadFailure 'Install Update' 'ControlType.Button';Assert (-not$failedInstall.Current.IsEnabled) 'failed download keeps Install Update disabled';$cancelDownload=Find-Element $downloadFailure 'Cancel' 'ControlType.Button';Assert ($cancelDownload.Current.IsEnabled) 'failed download can be dismissed before retrying';Screenshot $downloadFailure 'download-failure-dark.png';Invoke-Element $downloadFailure 'Cancel';Stop-Application
+    $visual=Start-VisualUpdateChoice 2 '' $fixtureTag 0 $script:appSource;$appProcessId=$visual.ProcessId;$choice=$visual.Dialog;Invoke-Element $choice 'Download & Install';$downloadFailure=Find-Dialog 'Download failed.' @($appProcessId) 30;$failureNames=(Get-Names $downloadFailure.Root) -join ' | ';Assert ($failureNames.Contains('The currently installed application and its settings are unchanged.')) 'failed download explains the current installation remains unchanged' $failureNames;$failedInstall=Find-Element $downloadFailure 'Install Update' 'ControlType.Button';Assert (-not$failedInstall.Current.IsEnabled) 'failed download keeps Install Update disabled';$cancelDownload=Find-Element $downloadFailure 'Cancel' 'ControlType.Button';Assert ($cancelDownload.Current.IsEnabled) 'failed download can be dismissed before retrying';Screenshot $downloadFailure 'download-failure-dark.png';Invoke-Element $downloadFailure 'Cancel';Stop-Application
     foreach($outcome in @('success','failure')){$arguments="--test-coordinator-$outcome";$process=Start-Process -FilePath $testExe -ArgumentList $arguments -PassThru;$coordinator=Find-Dialog 'Eye Break Reminder Update' @($process.Id) 20;Start-Sleep -Milliseconds 500;$coordinator.Names=Get-Names $coordinator.Root;$visible=$coordinator.Names -join ' ';if($outcome-eq'success'){Assert ($visible.Contains('Update complete. The new version started successfully.')) 'coordinator success text matches its completed state'}else{Assert ($visible.Contains('The update failed. The previous version and its data were restored.')) 'coordinator failure text does not claim success'};$progress=Find-Element $coordinator 'Installation progress' 'ControlType.ProgressBar';Assert ($progress.Current.Name-eq'Installation progress') "$outcome coordinator keeps its named progress control";Screenshot $coordinator "coordinator-$outcome-dark.png";Invoke-Element $coordinator 'Close';if(-not$process.WaitForExit(5000)){throw "Coordinator $outcome visual fixture did not close."}}
     Stop-Application;Reset-Installation;Record 'Focused updater visual hotfix screenshots' 'PASS' ([pscustomobject]@{Themes=@('Light','Dark');TextScalePercent=150;Screenshots=@('update-available-light.png','update-available-dark.png','update-options-clean-dark.png','update-options-preserve-dark.png','update-available-dark-text-scale-150.png','download-active-dark.png','download-ready-dark.png','download-failure-dark.png','coordinator-success-dark.png','coordinator-failure-dark.png');ProductionTrustBypassed=$false;OnlyLocalTestManifest=$true})
   }finally{try{Stop-Application}catch{};Restore-RunnerTextScale $scaleSnapshot}
@@ -667,7 +670,14 @@ function Run-InteractiveUninstall([bool]$RemoveData){
 try{
   Assert (-not(Test-Path -LiteralPath $dataDir)) 'disposable runner starts without Eye Break Reminder profile data' $dataDir
   Record 'Updater test fixture identities' 'INFO' $script:fixtureIdentities
-  if($Scenario-eq'VisualHotfix'){Assert ((Get-Item -LiteralPath $BaselineInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'v1.4.1 baseline installer file version';Assert ((Get-Item -LiteralPath $BaselineExecutable).VersionInfo.ProductVersion-eq'1.4.1') 'v1.4.1 baseline application file version';Assert ((Get-Item -LiteralPath $UpdateInstaller).VersionInfo.ProductVersion-eq'1.4.2') 'v1.4.2 candidate installer file version';Assert ((Get-Item -LiteralPath $UpdateExecutable).VersionInfo.ProductVersion-eq'1.4.2') 'v1.4.2 candidate application file version'}else{Assert ((Get-Item -LiteralPath $BaselineInstaller).VersionInfo.ProductVersion-eq'1.4.0') 'baseline installer file version';Assert ((Get-Item -LiteralPath $UpdateInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'test update installer file version';Assert ((Get-Item -LiteralPath $UpdateExecutable).VersionInfo.ProductVersion-eq'1.4.1') 'test update standalone file version';Assert ((Get-Item -LiteralPath $FailingInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'controlled failing installer has the expected version resource'}
+  $visualScenario=$Scenario-in@('VisualHotfix','VisualFluent')
+  if($visualScenario){
+    $baselineVersion=if($Scenario-eq'VisualFluent'){'1.6.0'}else{'1.4.1'}
+    $visualVersion=if($Scenario-eq'VisualFluent'){'2.0.0'}else{'1.4.2'}
+    $fixtureVersion=if($Scenario-eq'VisualFluent'){'2.0.1'}else{'1.4.3'}
+    foreach($file in @($BaselineInstaller,$BaselineExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$baselineVersion) "v$baselineVersion baseline file version" $file }
+    foreach($file in @($UpdateInstaller,$UpdateExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$visualVersion) "v$visualVersion candidate file version" $file }
+  }else{Assert ((Get-Item -LiteralPath $BaselineInstaller).VersionInfo.ProductVersion-eq'1.4.0') 'baseline installer file version';Assert ((Get-Item -LiteralPath $UpdateInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'test update installer file version';Assert ((Get-Item -LiteralPath $UpdateExecutable).VersionInfo.ProductVersion-eq'1.4.1') 'test update standalone file version';Assert ((Get-Item -LiteralPath $FailingInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'controlled failing installer has the expected version resource'}
   if($Scenario-eq'UpdatePreferences'){
     Run-UpdatePreferenceRoundtrip
     Reset-Installation
@@ -679,9 +689,11 @@ try{
     Run-DialogThemes
     Reset-Installation
     Record 'Overall updater dialog themes' 'PASS' ([pscustomobject]@{Assertions=$script:assertions;Scenario=$Scenario;Version='1.4.1';OnlyLocalFixtureMetadata=$true;PublicReleaseCreated=$false})
-  }elseif($Scenario-eq'VisualHotfix'){
-    $testApplication=Join-Path (Split-Path -Parent $PSScriptRoot) 'build/gui-test/EyeBreakReminder.exe';if(-not(Test-Path -LiteralPath $testApplication -PathType Leaf)){throw 'Hotfix GUI test application is missing.'};Run-VisualHotfix $testApplication
-    Record 'Overall updater visual hotfix' 'PASS' ([pscustomobject]@{Assertions=$script:assertions;Scenario=$Scenario;Version='1.4.2';OnlyLocalTestMetadata=$true;PublicReleaseCreated=$false})
+  }elseif($visualScenario){
+    $testApplication=Join-Path (Split-Path -Parent $PSScriptRoot) 'build/gui-test/EyeBreakReminder.exe'
+    if(-not(Test-Path -LiteralPath $testApplication -PathType Leaf)){throw 'GUI test application is missing.'}
+    Run-VisualUpdater $testApplication $baselineVersion $visualVersion $fixtureVersion
+    Record 'Overall updater visual acceptance' 'PASS' ([pscustomobject]@{Assertions=$script:assertions;Scenario=$Scenario;Version=$visualVersion;OnlyLocalTestMetadata=$true;PublicReleaseCreated=$false})
   }else{
     Run-UpdatePreferenceRoundtrip
     Run-NormalUpdate
@@ -708,7 +720,7 @@ try{
 finally{
   try{Stop-Application}catch{Record 'Safe process cleanup' 'FAIL' $_.Exception.Message}
   $hasFailures=@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count -gt 0
-  $completedSuccessfully=@($script:events|Where-Object{$_.Name -in @('Overall updater Windows integration','Overall updater preference roundtrip','Overall updater active-break deferral','Overall updater dialog themes','Overall updater visual hotfix')-and$_.Status -eq 'PASS'}).Count -gt 0
+  $completedSuccessfully=@($script:events|Where-Object{$_.Name -in @('Overall updater Windows integration','Overall updater preference roundtrip','Overall updater active-break deferral','Overall updater dialog themes','Overall updater visual acceptance')-and$_.Status -eq 'PASS'}).Count -gt 0
   if(-not$hasFailures-and(Test-Path -LiteralPath $scriptRoot)){
     $resolved=[IO.Path]::GetFullPath($scriptRoot)
     $prefix=$runnerTemp.TrimEnd([IO.Path]::DirectorySeparatorChar,[IO.Path]::AltDirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar

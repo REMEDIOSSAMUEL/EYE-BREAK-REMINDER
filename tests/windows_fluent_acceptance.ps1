@@ -1,0 +1,324 @@
+param(
+  [Parameter(Mandatory)][string]$ExecutablePath,
+  [Parameter(Mandatory)][string]$EvidenceDirectory,
+  [switch]$PublishedBaseline
+)
+$ErrorActionPreference = 'Stop'
+if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
+    $env:RUNNER_OS -cne 'Windows' -or -not [Environment]::UserInteractive) {
+  throw 'Use an interactive disposable GitHub-hosted Windows runner.'
+}
+$evidence = [IO.Path]::GetFullPath($EvidenceDirectory)
+$runnerRoot = [IO.Path]::GetFullPath($env:RUNNER_TEMP).TrimEnd('\') + '\'
+if (-not $evidence.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase)) { throw 'Evidence must be under RUNNER_TEMP.' }
+$exe = (Resolve-Path -LiteralPath $ExecutablePath).Path
+$version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
+$hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+if ($PublishedBaseline) {
+  if ($version -cne '1.6.0' -or $hash -cne 'dc8c5f305366857225e727616f515d2ec133b9250b2c12a9bbf030dfdb1dba66') {
+    throw 'Published baseline executable identity does not match.'
+  }
+} elseif ($version -cne (Get-Content (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()) {
+  throw "Unexpected executable version $version."
+}
+$profile = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EyeBreakReminder'
+if ((Test-Path -LiteralPath $profile) -or (Get-Process -Name EyeBreakReminder -ErrorAction SilentlyContinue)) {
+  throw 'Existing application data or process detected.'
+}
+$null = New-Item -ItemType Directory -Path $evidence
+$null = New-Item -ItemType Directory -Path $profile
+Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
+Add-Type -AssemblyName System.Drawing
+Add-Type -TypeDefinition @"
+using System;
+using System.Runtime.InteropServices;
+public static class EbrFontRenderingInfo {
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfoW", SetLastError=true)]
+  public static extern bool ReadSetting(uint action, uint parameter, out uint value, uint flags);
+}
+"@
+$fontSmoothingEnabled = [uint32]0
+$fontSmoothingType = [uint32]0
+$fontSmoothingKnown = [EbrFontRenderingInfo]::ReadSetting(0x004A,0,[ref]$fontSmoothingEnabled,0)
+$fontSmoothingTypeKnown = [EbrFontRenderingInfo]::ReadSetting(0x200A,0,[ref]$fontSmoothingType,0)
+$exitId = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Exit.Native.1')
+$showId = [EbrReminderFixture]::RegisterWindowMessageW('EyeBreakReminder.Activate.Native.1')
+$samples = [Collections.Generic.List[object]]::new()
+$launches = [Collections.Generic.List[object]]::new()
+$main = [IntPtr]::Zero
+$app = $null
+
+function Wait-For([scriptblock]$Condition, [string]$Name) {
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    if (& $Condition) { return }
+    Start-Sleep -Milliseconds 20
+  } until ($timer.Elapsed.TotalSeconds -gt 12)
+  throw "Timed out: $Name"
+}
+
+function Find-Window([string]$Class) {
+  $found = @([EbrReminderFixture]::Windows($script:app.Id,$Class) |
+    Where-Object { [EbrReminderFixture]::IsWindowVisible($_) })
+  if ($found.Count) { return $found[0] }
+  return [IntPtr]::Zero
+}
+
+function Control([int]$Id, [IntPtr]$Root=$script:main) {
+  foreach ($candidate in [EbrReminderFixture]::Children($Root)) {
+    if ([EbrReminderFixture]::GetDlgCtrlID($candidate) -eq $Id -and [EbrReminderFixture]::IsWindowVisible($candidate)) {
+      return $candidate
+    }
+  }
+  throw "Visible control $Id missing."
+}
+
+function Click([int]$Id,[IntPtr]$Root=$script:main) {
+  $null = [EbrReminderFixture]::Send((Control $Id $Root),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+}
+
+function Select-Theme([int]$Theme) {
+  $combo = Control 106
+  $null = [EbrReminderFixture]::Send($combo,0x014E,[IntPtr]$Theme,[IntPtr]::Zero)
+  $null = [EbrReminderFixture]::Send([EbrReminderFixture]::GetParent($combo),0x0111,[IntPtr](0x10000+106),$combo)
+  $configured = Get-Content -LiteralPath (Join-Path $profile 'settings.ini')
+  if ("theme=$Theme" -cnotin $configured) { throw "Theme $Theme was not applied and persisted." }
+}
+
+function Capture([string]$Name,[IntPtr]$Root=$script:main) {
+  $null = [EbrReminderFixture]::Activate($Root)
+  Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $Root } "foreground window for $Name"
+  Start-Sleep -Milliseconds 110
+  $rect = [EbrReminderFixture+Rect]::new()
+  if (-not [EbrReminderFixture]::GetWindowRect($Root,[ref]$rect)) { throw "Bounds unavailable: $Name" }
+  $image = [Drawing.Bitmap]::new($rect.Right-$rect.Left,$rect.Bottom-$rect.Top)
+  $graphics = [Drawing.Graphics]::FromImage($image)
+  try {
+    $dc = $graphics.GetHdc()
+    try { if (-not [EbrReminderFixture]::PrintWindow($Root,$dc,2)) { throw "Rendering failed: $Name" } }
+    finally { $graphics.ReleaseHdc($dc) }
+    $colors = [Collections.Generic.HashSet[int]]::new()
+    for ($y=10; $y -lt $image.Height; $y+=14) {
+      for ($x=10; $x -lt $image.Width; $x+=14) { $null = $colors.Add($image.GetPixel($x,$y).ToArgb()) }
+    }
+    if ($colors.Count -lt 7) { throw "Rendered window appears blank: $Name" }
+    $image.Save((Join-Path $evidence "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+  } finally { $graphics.Dispose(); $image.Dispose() }
+}
+
+function Sample([string]$Stage) {
+  $app.Refresh()
+  $cpu = $app.TotalProcessorTime.TotalMilliseconds
+  $clock = [Diagnostics.Stopwatch]::StartNew()
+  Start-Sleep -Seconds 3
+  $app.Refresh()
+  $cpuEnd = $app.TotalProcessorTime.TotalMilliseconds
+  $clock.Stop()
+  $processes = @(Get-CimInstance Win32_Process | Select-Object ProcessId,ParentProcessId)
+  $pending = [Collections.Generic.Queue[uint32]]::new()
+  $pending.Enqueue($app.Id)
+  $tree = @()
+  while ($pending.Count) {
+    $idNow = $pending.Dequeue()
+    $tree += Get-Process -Id $idNow -ErrorAction SilentlyContinue
+    foreach ($child in $processes | Where-Object ParentProcessId -eq $idNow) { $pending.Enqueue($child.ProcessId) }
+  }
+  $samples.Add([pscustomobject]@{
+    Stage=$Stage; CpuPercentOfOneCore=100*($cpuEnd-$cpu)/$clock.Elapsed.TotalMilliseconds
+    PrivateBytes=$app.PrivateMemorySize64; WorkingSetBytes=$app.WorkingSet64
+    TreePrivateBytes=($tree | Measure-Object PrivateMemorySize64 -Sum).Sum
+    TreeWorkingSetBytes=($tree | Measure-Object WorkingSet64 -Sum).Sum
+    Processes=$tree.Count; Threads=$app.Threads.Count; Handles=$app.HandleCount
+    User=[EbrReminderFixture]::GetGuiResources($app.Handle,1)
+    Gdi=[EbrReminderFixture]::GetGuiResources($app.Handle,0)
+  })
+}
+
+function Open-App([int]$Theme,[string]$Name,[int]$Width=970,[int]$Height=775,[int]$Accent=7952087,[int]$WorkMinutes=20) {
+  $settings = @("workMinutes=$WorkMinutes",'breakSeconds=30',"theme=$Theme",'alarm=0','notifications=0',
+    'autoStart=1','startup=0','tray=1','trayExplained=1','restore=0','history=1','autoCheckUpdates=0',
+    'autoDownloadUpdates=0','idleDetection=0','fullscreenDetection=0',"width=$Width","height=$Height",
+    'customWorkAccent=1',"workAccentColor=$Accent",'customBreakAccent=1','breakAccentColor=1547139')
+  [IO.File]::WriteAllLines((Join-Path $profile 'settings.ini'),$settings)
+  $timer = [Diagnostics.Stopwatch]::StartNew()
+  $script:app = Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
+  Wait-For {
+    $script:main = Find-Window 'EyeBreakReminder.Native'
+    $script:main -ne [IntPtr]::Zero -and [EbrReminderFixture]::IsWindowVisible($script:main)
+  } 'application window visible'
+  $launches.Add([pscustomobject]@{ Name=$Name; Milliseconds=$timer.Elapsed.TotalMilliseconds
+    WindowDpi=[EbrReminderFixture]::GetDpiForWindow($script:main) })
+}
+
+function Scroll-SettingsBottom {
+  $pane = [EbrReminderFixture]::Children($script:main) | Where-Object {
+    [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Settings'
+  } | Select-Object -First 1
+  if (-not $pane) { throw 'Settings pane is missing.' }
+  $null = [EbrReminderFixture]::Send($pane,0x0115,[IntPtr]7,[IntPtr]::Zero)
+  Start-Sleep -Milliseconds 500
+}
+function Stop-App {
+  if (-not $app -or $app.HasExited) { return }
+  $null = [EbrReminderFixture]::PostMessageW($main,$exitId,[IntPtr]::Zero,[IntPtr]::Zero)
+  if (-not $app.WaitForExit(10000)) { throw 'Owned application did not exit.' }
+  if ($app.ExitCode -ne 0) { throw "Exit code $($app.ExitCode)." }
+  $app.Dispose()
+  $script:app = $null
+}
+
+try {
+  $stamp = [DateTimeOffset]::Now.ToUnixTimeSeconds()
+  [IO.File]::WriteAllLines((Join-Path $profile 'history.dat'),@("$stamp 1 20","$stamp 1 20","$stamp 0 5"))
+  foreach ($theme in 2,1) {
+    $mode = if ($theme -eq 2) {'dark'} else {'light'}
+    Open-App $theme $mode
+    Capture "$mode-overview"
+    if (-not $PublishedBaseline -and ([EbrReminderFixture]::Text((Control 48)) -cne '2' -or [EbrReminderFixture]::Text((Control 54)) -cne 'Completed breaks')) {
+      throw 'Today does not reconcile with the three synthetic outcomes.'
+    }
+    if ($theme -eq 2) { Sample 'visible-countdown' }
+    if (-not [EbrReminderFixture]::Focus((Control 20))) { throw 'Could not focus Pause.' }
+    [EbrReminderFixture]::PressKey(0x0D)
+    Wait-For { [EbrReminderFixture]::Text((Control 20)) -ceq 'Resume' } 'keyboard pause'
+    Capture "$mode-manual-pause"
+    Click 20
+    Click 12
+    for ($id=130;$id -le 134;$id++) {
+      Click $id
+      Capture "$mode-settings-$id"
+      if (-not $PublishedBaseline -and $id -eq 130) {
+        if (-not [EbrReminderFixture]::Focus((Control 100))) { throw 'Interval input did not receive keyboard focus.' }
+        Capture "$mode-settings-input-focused"
+      }
+      if ($id -in 131,133,134) {
+        Scroll-SettingsBottom
+        Capture "$mode-settings-$id-bottom"
+      }
+    }
+    if ($theme -eq 2) { Sample 'settings-open' }
+    if ($PublishedBaseline) { Click 135 } else { Click 13 }
+    Capture "$mode-about"
+    Scroll-SettingsBottom
+    Capture "$mode-about-bottom"
+    Click 11
+    Capture "$mode-history"
+    if ($theme -eq 2) { Sample 'history-open' }
+    Click 10
+    $null = [EbrReminderFixture]::PostMessageW((Control 22),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+    Wait-For { (Find-Window 'EyeBreakReminder.Break') -ne [IntPtr]::Zero } 'active break'
+    $breakWindow = Find-Window 'EyeBreakReminder.Break'
+    Capture "$mode-break" $breakWindow
+    if ($theme -eq 2) { Sample 'active-break' }
+    Click 24 $breakWindow
+    if ($theme -eq 2) {
+      $null = [EbrReminderFixture]::PostMessageW($main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
+      Wait-For { -not [EbrReminderFixture]::IsWindowVisible($main) } 'close to tray'
+      Sample 'tray-hidden'
+      for ($cycle=0;$cycle -lt 10;$cycle++) {
+        $null = [EbrReminderFixture]::PostMessageW($main,$showId,[IntPtr]::Zero,[IntPtr]::Zero)
+        Wait-For { [EbrReminderFixture]::IsWindowVisible($main) } 'restore from tray'
+        $null = [EbrReminderFixture]::PostMessageW($main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
+        Wait-For { -not [EbrReminderFixture]::IsWindowVisible($main) } 'repeat close to tray'
+      }
+      Sample 'tray-after-10-cycles'
+    }
+    Stop-App
+  }
+  if (-not $PublishedBaseline) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
+    $oldScale = $key.GetValue('TextScaleFactor')
+    $oldKind = if ($null -ne $oldScale) { $key.GetValueKind('TextScaleFactor') }
+    try {
+      foreach ($scale in 100,125,150) {
+        $key.SetValue('TextScaleFactor',$scale,[Microsoft.Win32.RegistryValueKind]::DWord)
+        $theme = if ($scale -eq 125) { 1 } else { 2 }
+        foreach ($size in @(
+          @{ Name='narrow'; Width=660; Height=670 },
+          @{ Name='wide'; Width=1100; Height=850 }
+        )) {
+          Open-App $theme "text-scale-$scale-$($size.Name)" $size.Width $size.Height
+          $suffix = if ($size.Name -eq 'narrow') { '' } else { '-wide' }
+          Capture "overview-text-scale-$scale$suffix"
+          if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview.' }
+          [EbrReminderFixture]::PressKey(0x28)
+          Wait-For { [EbrReminderFixture]::IsWindowVisible((Control 11)) -and
+            [EbrReminderFixture]::Focused($script:main) -eq (Control 11) } 'sidebar Down navigates to History'
+          Click 12
+          Click 133
+          Capture "reminders-text-scale-$scale$suffix"
+          $monitorControl = Control 105
+          if (-not [EbrReminderFixture]::Focus($monitorControl)) { throw 'Preferred monitor did not receive keyboard focus.' }
+          $settingsPane = [EbrReminderFixture]::GetParent($monitorControl)
+          Wait-For {
+            $fieldBounds = [EbrReminderFixture+Rect]::new()
+            $paneBounds = [EbrReminderFixture+Rect]::new()
+            [EbrReminderFixture]::GetWindowRect($monitorControl,[ref]$fieldBounds) -and
+              [EbrReminderFixture]::GetWindowRect($settingsPane,[ref]$paneBounds) -and
+              $fieldBounds.Top -ge $paneBounds.Top -and $fieldBounds.Bottom -le $paneBounds.Bottom
+          } 'Focused reminder setting scrolls fully into view'
+          Capture "reminders-text-scale-$scale$suffix-focused"
+          Stop-App
+        }
+      }
+    } finally {
+      if ($null -eq $oldScale) { $key.DeleteValue('TextScaleFactor',$false) }
+      else { $key.SetValue('TextScaleFactor',$oldScale,$oldKind) }
+      $key.Dispose()
+    }
+    Open-App 2 'timer-progress' 970 775 7952087 1
+    Capture 'overview-progress-start'
+    Start-Sleep -Seconds 28
+    Capture 'overview-progress-middle'
+    Start-Sleep -Seconds 22
+    Capture 'overview-progress-near-end'
+    Stop-App
+    Open-App 0 'follow-windows'
+    Capture 'follow-windows-overview'
+    Click 12
+    Click 134
+    Sample 'before-theme-switches'
+    foreach ($case in @{ Name='light-live';Theme=1 },@{ Name='dark-live';Theme=2 },
+      @{ Name='high-contrast-dark';Theme=3 },@{ Name='high-contrast-light';Theme=4 }) {
+      Select-Theme $case.Theme
+      Capture "$($case.Name)-settings"
+      Click 10
+      Capture "$($case.Name)-overview"
+      Click 12
+      Click 134
+    }
+    for ($cycle=0;$cycle -lt 5;$cycle++) { Select-Theme 1; Select-Theme 2 }
+    Select-Theme 0
+    Sample 'after-theme-switches'
+    Stop-App
+    foreach ($accent in '3B82F6','8B5CF6','22C55E','EF4444','F97316','FFFFFF','000000') {
+      foreach ($theme in 1,2) {
+        $mode = if ($theme -eq 1) { 'light' } else { 'dark' }
+        Open-App $theme "accent-$accent-$mode" 900 735 ([Convert]::ToInt32($accent,16))
+        Capture "overview-accent-$accent-$mode"
+        Click 12
+        Click 134
+        if ([EbrReminderFixture]::Text((Control 125)) -cne "#$accent") { throw "Accent $accent was not restored in $mode." }
+        Stop-App
+      }
+    }
+  }
+} finally {
+  if ($app) {
+    if (-not $app.HasExited) { $app.Kill(); $null = $app.WaitForExit(10000) }
+    $app.Dispose()
+  }
+  $samples | Export-Csv -LiteralPath (Join-Path $evidence 'resources.csv') -NoTypeInformation
+  [ordered]@{Version=$version;SHA256=$hash;ExecutableBytes=(Get-Item -LiteralPath $exe).Length;
+    Launches=$launches.ToArray();Environment=[Environment]::OSVersion.VersionString
+    FontSmoothingEnabled=$(if ($fontSmoothingKnown) { $fontSmoothingEnabled -ne 0 } else { $null })
+    FontSmoothingType=$(if ($fontSmoothingTypeKnown) { $fontSmoothingType } else { $null })
+    RemoteSession=([EbrReminderFixture]::GetSystemMetrics(0x1000) -ne 0)} |
+    ConvertTo-Json -Depth 4 | Set-Content -LiteralPath (Join-Path $evidence 'startup.json') -Encoding UTF8
+  # The profile was absent before this harness and only contains the synthetic fixture.
+  foreach ($name in 'settings.ini','timer.dat','history.dat','settings.ini.tmp','timer.dat.tmp','history.dat.tmp') {
+    $file = Join-Path $profile $name
+    if (Test-Path -LiteralPath $file) { Remove-Item -LiteralPath $file }
+  }
+  if (@(Get-ChildItem -LiteralPath $profile -Force).Count -eq 0) { [IO.Directory]::Delete($profile) }
+}

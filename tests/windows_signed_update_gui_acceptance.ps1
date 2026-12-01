@@ -143,7 +143,7 @@ function Wait-ReadyDownloadModal([Diagnostics.Process]$process,[int]$timeoutSeco
   $watch=[Diagnostics.Stopwatch]::StartNew()
   while($watch.Elapsed.TotalSeconds -lt $timeoutSeconds -and -not $process.HasExited){
     $window=[EBR_SIGNED_GUI_NATIVE]::FindWindowByClassAndPid('#32770',$process.Id)
-    if($window -ne [IntPtr]::Zero -and [EBR_SIGNED_GUI_NATIVE]::ChildText($window,12320) -ceq 'Downloading Eye Break Reminder'){
+    if($window -ne [IntPtr]::Zero -and [EBR_SIGNED_GUI_NATIVE]::ChildText($window,12320) -cin @('Downloading Eye Break Reminder','Ready to install')){
       $body=[EBR_SIGNED_GUI_NATIVE]::ChildText($window,12321)
       $install=[EBR_SIGNED_GUI_NATIVE]::GetDlgItem($window,12001)
       if($body.Contains('The download is complete and its SHA-256 digest matches GitHub.') -and

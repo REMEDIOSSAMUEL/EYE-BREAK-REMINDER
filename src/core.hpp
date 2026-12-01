@@ -517,7 +517,7 @@ inline bool sideBySide(int contentWidth,int widestCaption,int labelWidth,int min
 inline Form layoutForm(const std::vector<FormItem>&items,int contentW,int inset,int dpi,double textScale){
     auto px=[&](double v){return scaled(v,dpi);};
     Form out;out.boxes.assign(items.size(),FormBox{});
-    const int fieldH=px(std::max(32.0,21.0*textScale)),labelW=px(210),colGap=px(16),valueW=px(52);
+    const int fieldH=px(std::max(32.0,25.0*textScale)),labelW=px(210),colGap=px(16),valueW=px(std::max(52.0,41.0*textScale));
     int widest=0;for(auto&item:items)if(item.kind==FormKind::Caption)widest=std::max(widest,item.textWidth);
     out.sideBySide=sideBySide(contentW,widest,labelW,px(500));
     auto heightAt=[&](const FormItem&item,int width){return item.textHeight?item.textHeight(std::max(1,width)):px(20);};

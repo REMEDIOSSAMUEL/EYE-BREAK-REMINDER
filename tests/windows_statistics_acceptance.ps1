@@ -29,6 +29,8 @@ using System.Text;
 public static class EbrStatisticsFixture {
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     public static extern IntPtr SendMessage(IntPtr window, uint message, IntPtr param, string text);
+    [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+    [DllImport("user32.dll")] public static extern uint GetDpiForWindow(IntPtr window);
     [DllImport("user32.dll", CharSet=CharSet.Unicode)]
     private static extern int GetWindowText(IntPtr window, StringBuilder text, int capacity);
     public static string Title(IntPtr window)
@@ -231,11 +233,14 @@ try {
   Select-Combo 1002 0
   Check ((Counts) -ceq '2|1|67%|23 sec') 'Today cards reconcile exact outcomes, rounded rate and recorded duration'
   Capture 'dark-today'
+  Check ([EbrReminderFixture]::Focus((Control 1021))) 'Today chart inspector receives keyboard focus'
+  Capture 'dark-today-chart'
   $null = Sample 'dashboard-before-idle' 0
   Start-Sleep -Seconds 1
   $null = Sample 'dashboard-idle' 0
   Select-Combo 1002 1
   Check ((Counts) -ceq '2|1|67%|23 sec') 'Week includes same-day outcomes'
+  Check ([EbrReminderFixture]::Focus((Control 1002))) 'Period controls receive focus after inspecting an interval'
   Capture 'dark-week'
   Select-Combo 1002 2
   Capture 'dark-month'
@@ -258,9 +263,40 @@ try {
   Click 5101 $cal
   Click 5102 $cal
   Check ((Calendar-Rows $cal) -eq 3) 'Return to today restores its records'
+  [EbrReminderFixture]::PressKey(0x21)
+  Wait-For { (Calendar-Rows $cal) -eq 0 } 'Page Up selects the previous calendar month'
+  [EbrReminderFixture]::PressKey(0x22)
+  Wait-For { (Calendar-Rows $cal) -eq 3 } 'Page Down returns to the original selected date'
+  [EbrReminderFixture]::PressKey(0x25)
+  Wait-For { (Calendar-Rows $cal) -eq 0 } 'Arrow navigation remains available after returning to the month'
+  [EbrReminderFixture]::PressKey(0x24)
+  Wait-For { (Calendar-Rows $cal) -eq 3 } 'Home returns to today and its records'
+  [EbrReminderFixture]::PressKey(0x1B)
+  Wait-For { (Window $calendarClass) -eq [IntPtr]::Zero } 'Escape closes calendar history'
+  $null = [EbrReminderFixture]::Activate($script:main)
+  Check ([EbrReminderFixture]::Focus((Control 1021))) 'Week chart inspector brings the plot into the viewport'
+  $chart = Control 1019
+  $pane = [EbrReminderFixture]::GetParent($chart)
+  Wait-For {
+    $plotBounds = [EbrReminderFixture+Rect]::new()
+    $viewport = [EbrReminderFixture+Rect]::new()
+    if (-not [EbrReminderFixture]::GetWindowRect($chart,[ref]$plotBounds) -or
+        -not [EbrReminderFixture]::GetWindowRect($pane,[ref]$viewport)) { return $false }
+    $centerY = ($plotBounds.Top + $plotBounds.Bottom) / 2
+    $centerY -gt $viewport.Top -and $centerY -lt $viewport.Bottom
+  } 'Week chart is visible after moving focus'
+  $chartRect = [EbrReminderFixture+Rect]::new()
+  Check ([EbrReminderFixture]::GetWindowRect($chart,[ref]$chartRect)) 'Week chart bounds are available'
+  $chartX = $chartRect.Right - [int](12 * [EbrStatisticsFixture]::GetDpiForWindow($chart) / 96)
+  $chartY = $chartRect.Top + [int](($chartRect.Bottom - $chartRect.Top) / 2)
+  Check ([EbrStatisticsFixture]::SetCursorPos($chartX,$chartY)) 'Pointer moves to the final daily chart interval'
+  [EbrReminderFixture]::ClickMouse()
+  $cal = Calendar
+  Check ((Calendar-Rows $cal) -eq 3) 'Clicking the daily chart opens the matching date and records'
   Click 5103 $cal
   Select-DateRange $older $older
   Check ((Counts) -ceq '1|0|100%|8 sec') 'Inclusive custom range includes its 23:59 outcome'
+  Check ([EbrReminderFixture]::Focus((Control 1002))) 'Custom date controls return to the top of the viewport'
   Capture 'dark-custom'
   Check ([EbrReminderFixture]::Focus((Control 1021))) 'Chart values are reachable by keyboard focus'
   Capture 'dark-custom-chart'
@@ -355,22 +391,35 @@ try {
   Start-App 1 $seed
   Click 11
   Capture 'light-dashboard'
+  Check ([EbrReminderFixture]::Focus((Control 1021))) 'Light chart inspector receives keyboard focus'
+  Capture 'light-chart'
+  Click 1024
+  $cal = Calendar
+  Capture 'light-calendar' $cal
+  Check ([EbrReminderFixture]::Focus((Control 5104 $cal))) 'Light daily records receives keyboard focus'
+  Capture 'light-day-details' $cal
+  Click 5103 $cal
   Stop-App
 
   $scaleKey = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
   $prior = $scaleKey.GetValue('TextScaleFactor')
   $kind = if ($null -ne $prior) { $scaleKey.GetValueKind('TextScaleFactor') }
   try {
-    $scaleKey.SetValue('TextScaleFactor',125,[Microsoft.Win32.RegistryValueKind]::DWord)
-    Start-App 1 $seed
-    Click 11
-    Capture 'light-125-percent-text'
-    if ([EbrReminderFixture]::Focus((Control 1021))) { Capture 'light-chart-125-percent-text' }
-    Click 1024
-    $cal = Calendar
-    Capture 'light-calendar-125-percent-text' $cal
-    if ([EbrReminderFixture]::Focus((Control 5104 $cal))) { Capture 'light-day-details-125-percent-text' $cal }
-    Stop-App
+    foreach ($themeCase in @(@{Name='light'; Mode=1; Scale=125}, @{Name='dark'; Mode=2; Scale=150})) {
+      $scaleKey.SetValue('TextScaleFactor',$themeCase.Scale,[Microsoft.Win32.RegistryValueKind]::DWord)
+      $suffix = "$($themeCase.Scale)-percent-text"
+      Start-App $themeCase.Mode $seed
+      Click 11
+      Capture "$($themeCase.Name)-$suffix"
+      Check ([EbrReminderFixture]::Focus((Control 1021))) "$suffix chart inspector receives keyboard focus"
+      Capture "$($themeCase.Name)-chart-$suffix"
+      Click 1024
+      $cal = Calendar
+      Capture "$($themeCase.Name)-calendar-$suffix" $cal
+      Check ([EbrReminderFixture]::Focus((Control 5104 $cal))) "$suffix daily records receives keyboard focus"
+      Capture "$($themeCase.Name)-day-details-$suffix" $cal
+      Stop-App
+    }
   } finally {
     if ($null -eq $prior) { $scaleKey.DeleteValue('TextScaleFactor',$false) }
     else { $scaleKey.SetValue('TextScaleFactor',$prior,$kind) }
@@ -445,6 +494,35 @@ try {
     $last.Threads -le $first.Threads+1 -and $last.PrivateBytes -le $first.PrivateBytes+12MB) 'Repeated dashboard/calendar operations release native resources'
   Check ([IO.File]::ReadAllText($historyPath) -ceq $stressSeed) 'Stress operations preserve the retained history bytes'
   Stop-App
+
+  # A separate disposable profile fixture makes multi-day chart and calendar
+  # activity visible without changing the exact-count regression fixture above.
+  $visualRows = [Collections.Generic.List[string]]::new()
+  for ($dayOffset = 0; $dayOffset -lt 7; ++$dayOffset) {
+    $date = $now.Date.AddDays(-$dayOffset).AddHours(12)
+    $eventTime = ([DateTimeOffset]::new($date)).ToUnixTimeSeconds()
+    $visualRows.Add("$eventTime 1 20")
+    if (($dayOffset % 2) -eq 0) { $visualRows.Add("$eventTime 0 5") }
+  }
+  $visualSeed = ($visualRows -join [char]10) + [char]10
+  foreach ($visualTheme in @(@{ Code=1; Name='light' },@{ Code=2; Name='dark' })) {
+    Start-App $visualTheme.Code $visualSeed
+    Click 11
+    Select-Combo 1002 1
+    Capture "$($visualTheme.Name)-multi-day-dashboard"
+    Click 1024
+    $cal = Calendar
+    if ($now.Day -le 7) {
+      Click 5100 $cal
+      $lastMonthDay = $now.Date.AddDays(-$now.Day)
+      $monthStart = $lastMonthDay.AddDays(1-$lastMonthDay.Day)
+      $mondayOffset = ([int]$monthStart.DayOfWeek + 6) % 7
+      Click (5120 + $mondayOffset + $lastMonthDay.Day - 1) $cal
+    }
+    Check ((Calendar-Rows $cal) -gt 0) "$($visualTheme.Name) multi-day calendar shows selected-day records"
+    Capture "$($visualTheme.Name)-multi-day-calendar" $cal
+    Stop-App
+  }
   if ($exportFailure) { throw $exportFailure }
 } catch {
   $failure = $_

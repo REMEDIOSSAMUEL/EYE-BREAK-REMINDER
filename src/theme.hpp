@@ -24,10 +24,10 @@ struct Palette {
 inline Palette resolve(Mode mode, bool windowsDark) {
     switch (mode) {
         case Mode::Light:
-            return {rgb(247,248,250), rgb(255,255,255), rgb(235,240,247), rgb(24,30,42), rgb(76,87,103), rgb(128,140,157),
+            return {rgb(244,245,247), rgb(255,255,255), rgb(232,235,240), rgb(27,29,34), rgb(76,82,93), rgb(123,129,142),
                     rgb(29,78,216), rgb(15,118,110), rgb(29,78,216), rgb(255,255,255), rgb(255,255,255), false, false};
         case Mode::Dark:
-            return {rgb(26,29,35), rgb(39,44,53), rgb(51,59,72), rgb(239,243,249), rgb(188,199,214), rgb(105,117,136),
+            return {rgb(29,30,33), rgb(39,41,45), rgb(52,55,61), rgb(242,243,246), rgb(188,193,202), rgb(112,119,132),
                     rgb(96,165,250), rgb(45,212,191), rgb(96,165,250), rgb(15,28,46), rgb(15,28,46), true, false};
         case Mode::HighContrastDark:
             return {rgb(0,0,0), rgb(0,0,0), rgb(32,32,32), rgb(255,255,255), rgb(229,229,229), rgb(255,255,255),
@@ -88,6 +88,13 @@ inline Color readableButtonText(Color background) {
 
 // Status text can share the selected accent's hue without sacrificing readable text contrast. The saved accent itself is never
 // changed; only this text rendering colour is moved the shortest distance in sRGB towards black or white when needed.
+inline double accentDisplayContrast(Color accent) {
+    const unsigned red = (accent >> 16) & 0xffu;
+    const unsigned green = (accent >> 8) & 0xffu;
+    const unsigned blue = accent & 0xffu;
+    return std::max({red, green, blue}) - std::min({red, green, blue}) < 20 ? 7.0 : 4.5;
+}
+
 inline Color readableAccentText(Color accent, Color background, double minimumContrast = 4.5) {
     if (contrastRatio(accent, background) >= minimumContrast) return accent;
     const Color endpoints[] = {rgb(0, 0, 0), rgb(255, 255, 255)};

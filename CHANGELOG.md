@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.0.0 — Fluent UI Modernisation (in development)
+
+- Introduce a Fluent-inspired Windows 11 sidebar and Overview with the existing countdown, today's recorded results and intelligent reminder status.
+- Restyle Settings, History and insights, Calendar, break reminders, About and update dialogs using shared native appearance and the saved work and break accents.
+- Continue using the existing timer, settings and history formats and single-executable update contract.
+
 ## v1.6.0 — Statistics and Insights
 
 - Redesigned History with period summaries, a native activity chart, and a keyboard-accessible calendar with daily outcomes.
