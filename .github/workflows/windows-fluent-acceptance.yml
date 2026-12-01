@@ -17,12 +17,19 @@ on:
       - .github/workflows/windows-fluent-acceptance.yml
       - .github/workflows/windows-updater-visual-tests.yml
   workflow_dispatch:
+    inputs:
+      installer-recheck-run:
+        description: Recheck only the installer from this Fluent run if its build inputs match the selected branch.
+        type: string
+        default: ''
 
 permissions:
+  actions: read
   contents: read
 
 jobs:
   build:
+    if: github.event_name != 'workflow_dispatch' || inputs.installer-recheck-run == ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     steps:
@@ -150,3 +157,49 @@ jobs:
           path: ${{ runner.temp }}/ebr-forced-colors/
           if-no-files-found: error
           retention-days: 90
+
+  recheck-installer:
+    if: github.event_name == 'workflow_dispatch' && inputs.installer-recheck-run != ''
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify that the retained installer was built from matching inputs
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PACKAGE_RUN: ${{ inputs.installer-recheck-run }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:PACKAGE_RUN -notmatch '^\d+$') { throw 'Expected a numeric Fluent workflow run ID.' }
+          $base = "repos/$env:GITHUB_REPOSITORY/actions/runs/$env:PACKAGE_RUN"
+          $run = gh api $base | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.path -cne '.github/workflows/windows-fluent-acceptance.yml' -or
+              $run.head_branch -cne $env:GITHUB_REF_NAME -or $run.head_sha -notmatch '^[0-9a-f]{40}$') {
+            throw 'The retained package must come from this workflow on the selected branch.'
+          }
+          $jobs = gh api "$base/jobs" | ConvertFrom-Json
+          if ($LASTEXITCODE -or @($jobs.jobs | Where-Object { $_.name -eq 'build' -and $_.conclusion -eq 'success' }).Count -ne 1) {
+            throw 'The retained run does not have a successful package build.'
+          }
+          git diff --quiet $run.head_sha HEAD -- VERSION Makefile src installer assets README.md docs/PRIVACY.md docs/VERIFICATION.md
+          if ($LASTEXITCODE) { throw 'The installer build inputs differ from the retained run.' }
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: fluent-development-package
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.installer-recheck-run }}
+          path: successor
+      - name: Recheck the actual installer and uninstall wizard
+        shell: pwsh
+        run: ./tests/windows_installer_visual_preview.ps1 -InstallerPath successor/EyeBreakReminder-Setup-x64.exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-installer-recheck"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        if: always()
+        with:
+          name: installer-visual-recheck
+          path: ${{ runner.temp }}/ebr-installer-recheck/
+          if-no-files-found: warn
+          retention-days: 21

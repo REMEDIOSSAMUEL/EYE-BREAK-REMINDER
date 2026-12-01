@@ -155,7 +155,12 @@ try {
     throw 'The interactive uninstall wizard must default to keeping settings and history.'
   }
   [void](Capture-Page $window '06-uninstall-data')
-  Invoke-WizardButton $window '^\s*&?(Uninstall|Next)\s*>?\s*$'
+  $remove = Wizard-Button $window '^\s*&?Uninstall\s*$'
+  if (-not [EbrReminderFixture]::Activate($window) -or -not [EbrReminderFixture]::Focus($remove) -or
+      [EbrReminderFixture]::GetForegroundWindow() -ne $window) {
+    throw 'Could not activate and focus Uninstall on the data choice page.'
+  }
+  [EbrReminderFixture]::PressKey(0x20)
   Wait-WizardPage $window 'Click Finish to close Setup.' 'uninstall-progress'
   [void](Capture-Page $window '07-uninstall-finish')
   Invoke-WizardButton $window '^\s*&?Finish\s*$'
