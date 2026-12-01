@@ -196,8 +196,10 @@ jobs:
           $previous = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'public-v2.0.0')
           $app = Join-Path $previous.FullName 'EyeBreakReminder.exe'
           $setup = Join-Path $previous.FullName 'EyeBreakReminder-Setup-x64.exe'
-          Invoke-WebRequest "$base/EyeBreakReminder.exe" -OutFile $app
-          Invoke-WebRequest "$base/EyeBreakReminder-Setup-x64.exe" -OutFile $setup
+          # Avoid a cached GitHub asset redirect whose signed URL has expired.
+          $downloadQuery = "run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Invoke-WebRequest "$base/EyeBreakReminder.exe?$downloadQuery" -OutFile $app
+          Invoke-WebRequest "$base/EyeBreakReminder-Setup-x64.exe?$downloadQuery" -OutFile $setup
           if ((Get-Item $app).Length -ne $baselineApp[0].size -or (Get-FileHash $app).Hash -ine $expectedExeHash -or
               (Get-Item $setup).Length -ne $baselineSetup[0].size -or (Get-FileHash $setup).Hash -ine $baselineSetup[0].sha256) {
             throw 'Public predecessor identity mismatch.'
