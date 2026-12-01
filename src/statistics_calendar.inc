@@ -523,7 +523,7 @@
      for(auto bounds:{state.gridCard,state.detailsCard}){
       OffsetRect(&bounds,0,-state.scroll);
       RECT intersection{};
-      if(IntersectRect(&intersection,&paint.rcPaint,&bounds))owner->paintCard(dc,bounds);
+      if(IntersectRect(&intersection,&paint.rcPaint,&bounds))owner->paintCard(dc,bounds,GetDpiForWindow(hwnd));
      }
     }
     EndPaint(hwnd,&paint);

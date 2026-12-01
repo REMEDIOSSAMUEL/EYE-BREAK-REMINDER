@@ -75,6 +75,16 @@ jobs:
           set -euo pipefail
           make build/gui-test/EyeBreakReminder.exe build/updater-windows-tests.exe \
             CROSS_CXX=x86_64-w64-mingw32-g++ HOST_CXX=g++ WINDRES=windres STRIP=strip
+      - name: Enable optional release-notes motion capture
+        if: env.EBR_UPDATE_VISUAL_VERSION == '2.0.2' && !inputs.frozen-provenance
+        timeout-minutes: 5
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Capture real updater windows using the disposable visual fixture
         shell: pwsh
         run: |
@@ -85,7 +95,13 @@ jobs:
             'EyeBreakReminder.exe' = 'DC8C5F305366857225E727616F515D2EC133B9250B2C12A9BBF030DFDB1DBA66'
             'EyeBreakReminder-Setup-x64.exe' = 'D26BB44DAC093DA6FD27CCCD8CC7EF215EDE4732D23F17A904C131D6A62A029D'
           }
-          if ($env:EBR_UPDATE_VISUAL_VERSION -ceq '2.0.1') {
+          if ($env:EBR_UPDATE_VISUAL_VERSION -ceq '2.0.2') {
+            $tag = 'v2.0.1'
+            $baseline = [ordered]@{
+              'EyeBreakReminder.exe' = '934B1016BF3F949B51981DDCD540BD24B810FA0C9107BFA8899C4864972FFB6E'
+              'EyeBreakReminder-Setup-x64.exe' = 'C6BE9C3CCAA08616AAF632F99488D3F62C61D21E5D780920124304636A427A20'
+            }
+          } elseif ($env:EBR_UPDATE_VISUAL_VERSION -ceq '2.0.1') {
             $tag = 'v2.0.0'
             $baseline = [ordered]@{
               'EyeBreakReminder.exe' = '620771B028A432CA6987722AB8D5CC6530ECDC9A21D57C38E39729B7315016AE'

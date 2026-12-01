@@ -39,7 +39,7 @@ constexpr int UPDATE_CHECK=160,UPDATE_OPEN=161,UPDATE_STATUS=162,UPDATE_LATEST=1
 constexpr int ABOUT_ICON=168,ABOUT_REPOSITORY=169,ABOUT_RELEASE_NOTES=170,ABOUT_LICENSES=171;
 constexpr int UPDATE_MODAL_TEMPLATE=200;
 constexpr int UPDATE_MODAL_HEADING=12320,UPDATE_MODAL_BODY=12321,UPDATE_MODAL_OPTIONS=12322,UPDATE_MODAL_NOTES_LABEL=12323,UPDATE_MODAL_NOTES_TEXT=12324,UPDATE_MODAL_HISTORY=12325,UPDATE_CONFIRM_BUTTON=12326,UPDATE_CONFIRM_CANCEL=12327,UPDATE_MODAL_PROGRESS=12328;
-constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23;
+constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23, UPDATE_MODAL_SCROLL_TIMER=24;
 // Weekly hours: one check box per day (DAY_BASE + day). Period controls are PERIOD_BASE + day*10 + period*3 + {0 start, 1 end,
 // 2 Remove}; PERIOD_BASE + day*10 + 9 is the day's Add period button.
 constexpr int DAY_BASE=280,PERIOD_BASE=300,PERIOD_END=PERIOD_BASE+70;
@@ -67,7 +67,12 @@ class Application;
 enum class UpdateModalKind {Choice,CleanInstall,Download,Notice,Confirm};
 struct UpdateModalState {
  Application* owner=nullptr;UpdateModalKind kind=UpdateModalKind::Choice;DownloadDialogState* download=nullptr;HWND window{},heading{},body{},options{},preserve{},clean{},notesLabel{},notesText{},deleteHistory{},primary{},secondary{},notesButton{},progressBar{};
- bool changingDpi=false;
+ bool changingDpi=false,layingOut=false,scrollTimer=false;
+ ScrollModel scroller;
+ std::vector<Placement> items;
+ std::chrono::steady_clock::time_point scrollClock{};
+ double fontScale=0;
+ int paintedOffset=-1;
  std::wstring headingText,bodyText,releaseNotes,releaseUrl,primaryText;HFONT normalFont{},headingFont{};UINT dpi=96;bool ready=false,install=false,cleanInstall=false,removeHistory=false,finished=false,deferred=false,breakHidden=false;int result=IDCANCEL;
 };
 std::wstring startupUpdateNonce,startupCleanupDirectory;DWORD startupCoordinatorPid=0;
@@ -120,7 +125,7 @@ public:
    if(HWND h=find(item.first)){SetWindowTextW(h,wide(theme::formatHexColor(themeColor(accentSwatch(item.second)))).c_str());InvalidateRect(h,nullptr,TRUE);}
   }
  }
- void paintUpdateProgress(HWND bar,UpdateModalState&modal){PAINTSTRUCT paint{};HDC dc=BeginPaint(bar,&paint);if(!dc)return;RECT rect{};GetClientRect(bar,&rect);FillRect(dc,&rect,formCardBrush);InflateRect(&rect,-1,-1);const int width=rect.right-rect.left,height=rect.bottom-rect.top;if(width>0&&height>0){PBRANGE range{};SendMessageW(bar,PBM_GETRANGE,TRUE,reinterpret_cast<LPARAM>(&range));const int maximum=std::max(1,range.iHigh-range.iLow),position=std::clamp(int(SendMessageW(bar,PBM_GETPOS,0,0))-range.iLow,0,maximum);bool complete=false;if(modal.download){std::lock_guard<std::mutex>lock(modal.download->mutex);complete=modal.download->done.load()&&modal.download->result.ok;}auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);const float x=float(rect.left),y=float(rect.top),w=float(width),h=float(height);Gdiplus::GraphicsPath track;roundedRect(track,x,y,w,h,std::min(w,h));Gdiplus::SolidBrush trackBrush(rgba(colors.hover));Gdiplus::Pen border(rgba(colors.line),std::max(1.0f,float(modal.dpi)/96.0f));graphics.FillPath(&trackBrush,&track);const float fillWidth=w*float(position)/float(maximum);if(fillWidth>0){Gdiplus::GraphicsPath fill;roundedRect(fill,x,y,fillWidth,h,std::min(fillWidth,h));Gdiplus::SolidBrush fillBrush(rgba(complete?(colors.dark?RGB(100,211,148):RGB(32,126,69)):activeAccent()));graphics.FillPath(&fillBrush,&fill);}graphics.DrawPath(&border,&track);}EndPaint(bar,&paint);}
+ void paintUpdateProgress(HWND bar,UpdateModalState&modal){PAINTSTRUCT paint{};HDC dc=BeginPaint(bar,&paint);if(!dc)return;RECT rect{};GetClientRect(bar,&rect);FillRect(dc,&rect,formCardBrush);const int inset=std::max(1,MulDiv(1,int(modal.dpi),96));InflateRect(&rect,-inset,-inset);const int width=rect.right-rect.left,height=rect.bottom-rect.top;if(width>0&&height>0){PBRANGE range{};SendMessageW(bar,PBM_GETRANGE,TRUE,reinterpret_cast<LPARAM>(&range));const int maximum=std::max(1,range.iHigh-range.iLow),position=std::clamp(int(SendMessageW(bar,PBM_GETPOS,0,0))-range.iLow,0,maximum);bool complete=false;if(modal.download){std::lock_guard<std::mutex>lock(modal.download->mutex);complete=modal.download->done.load()&&modal.download->result.ok;}auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);const float x=float(rect.left),y=float(rect.top),w=float(width),h=float(height);Gdiplus::GraphicsPath track;roundedRect(track,x,y,w,h,std::min(w,h));Gdiplus::SolidBrush trackBrush(rgba(colors.hover));Gdiplus::Pen border(rgba(colors.line),std::max(1.0f,float(modal.dpi)/96.0f));graphics.FillPath(&trackBrush,&track);const float fillWidth=w*float(position)/float(maximum);if(fillWidth>0){Gdiplus::GraphicsPath fill;roundedRect(fill,x,y,fillWidth,h,std::min(fillWidth,h));Gdiplus::SolidBrush fillBrush(rgba(complete?(colors.dark?RGB(100,211,148):RGB(32,126,69)):activeAccent()));graphics.FillPath(&fillBrush,&fill);}graphics.DrawPath(&border,&track);}EndPaint(bar,&paint);}
  static LRESULT CALLBACK updateProgressProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR subclass,DWORD_PTR reference){auto*modal=reinterpret_cast<UpdateModalState*>(reference);const bool themed=modal&&modal->owner&&!modal->owner->colors.systemContrast;if(message==WM_ERASEBKGND&&themed)return 1;if(message==WM_PAINT&&themed){modal->owner->paintUpdateProgress(hwnd,*modal);return 0;}if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,updateProgressProc,subclass);return DefSubclassProc(hwnd,message,w,l);}
  bool messageDialog(const wchar_t* heading,const wchar_t* body,bool confirmation=false){
   if(colors.systemContrast||!main||!IsWindowEnabled(main)){
@@ -399,19 +404,22 @@ public:
  int tabHeight()const{return px(std::max(40.0,31.0*textScale));}
  int pillHeight()const{return px(std::max(28.0,21.0*textScale));}
  int fieldHeight()const{return px(std::max(32.0,25.0*textScale));}
- int timerLabelWidth(const TimerGeometry&ring,int top,int height)const{return geometry::circleLabelWidth(ring.ringDiameter,px(4),top-ring.ringY,height);}
+ int timerLabelWidth(const TimerGeometry&ring,int top,int height)const{
+  const double stroke=(geometry::timerRingStrokeDip+geometry::timerRingOutlineDip)*dpi/96.0;
+  return geometry::circleLabelWidth(ring.ringDiameter,stroke,top-ring.ringY,height);
+ }
  void drawTimerRing(Gdiplus::Graphics&graphics,const TimerGeometry&ring,double progress)const{
   auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};
   const auto trackColor=colors.contrast?colors.line:mix(colors.surface,colors.line,27);
   const float scale=float(dpi)/96.0f;
-  const float weight=9.0f*scale;
+  const float weight=float(geometry::timerRingStrokeDip)*scale;
   Gdiplus::Pen track(rgba(trackColor),weight),accent(rgba(activeAccent()),weight);
   accent.SetStartCap(Gdiplus::LineCapRound);accent.SetEndCap(Gdiplus::LineCapRound);
   const float x=float(ring.ringX),y=float(ring.ringY),diameter=float(ring.ringDiameter);
   graphics.DrawEllipse(&track,x,y,diameter,diameter);
   progress=std::clamp(progress,0.0,1.0);
   const bool needsOutline=theme::contrastRatio(themeColor(activeAccent()),themeColor(colors.surface))<3.0;
-  Gdiplus::Pen outline(rgba(colors.foreground),weight+2.0f*scale);
+  Gdiplus::Pen outline(rgba(colors.foreground),weight+float(geometry::timerRingOutlineDip)*scale);
   outline.SetStartCap(Gdiplus::LineCapRound);outline.SetEndCap(Gdiplus::LineCapRound);
   auto stroke=[&](Gdiplus::Pen&pen){
    if(progress>=1.0)graphics.DrawEllipse(&pen,x,y,diameter,diameter);
@@ -808,7 +816,7 @@ public:
   static int modalDpiPx(const UpdateModalState&state,int value){return std::max(1,MulDiv(value,int(state.dpi),96));}
   static int modalMeasureText(const UpdateModalState&state,HFONT font,const std::wstring&value,int width){if(value.empty())return 0;HDC dc=GetDC(state.owner->main);if(!dc)return modalDpiPx(state,24);HGDIOBJ previous=SelectObject(dc,font);RECT bounds{0,0,width,0};DrawTextW(dc,value.c_str(),-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX|DT_EDITCONTROL);SelectObject(dc,previous);ReleaseDC(state.owner->main,dc);return std::max(modalDpiPx(state,20),int(bounds.bottom-bounds.top)+modalDpiPx(state,5));}
   static void modalCreateFonts(UpdateModalState&state){
-   const double scale=state.owner->textScale;
+   const double scale=systemTextScale();
    auto create=[&](double points,int weight){
     const int height=-std::max(1,int(std::lround(points*double(state.dpi)/72.0*scale)));
     return CreateFontW(height,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
@@ -823,30 +831,97 @@ public:
    if(state.headingFont)DeleteObject(state.headingFont);
    state.normalFont=normal;
    state.headingFont=heading;
+   state.fontScale=scale;
   }
   static HWND modalControl(UpdateModalState&state,const wchar_t*cls,const wchar_t*text,DWORD style,int id,HFONT font){HWND h=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,0,0,1,1,state.window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),state.owner->instance,nullptr);if(!h)return nullptr;if(font)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);bool accessible=true;if(_wcsicmp(cls,L"BUTTON")==0){state.owner->themeControl(h);accessible=update_accessibility::attachButton(h);}else if(_wcsicmp(cls,L"STATIC")==0||_wcsicmp(cls,L"EDIT")==0)accessible=update_accessibility::attach(h,update_accessibility::Kind::Text);else if(_wcsicmp(cls,PROGRESS_CLASSW)==0)accessible=update_accessibility::attach(h,update_accessibility::Kind::Progress,false,text);if(!accessible){DestroyWindow(h);return nullptr;}return h;}
-  struct ModalMetrics {int width=0,height=0,pad=0,gap=0,headingHeight=0,bodyHeight=0,sectionHeight=0,preserveHeight=0,cleanHeight=0,notesLabelHeight=0,notesHeight=0,progressHeight=0,buttonHeight=0;};
-  static ModalMetrics modalMetrics(UpdateModalState&state,int width,int maxHeight){ModalMetrics m;m.width=width;m.pad=modalDpiPx(state,24);m.gap=modalDpiPx(state,9);const int inner=std::max(100,width-2*m.pad);m.headingHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.headingFont,state.headingText,inner));m.bodyHeight=modalMeasureText(state,state.normalFont,state.bodyText,inner);m.buttonHeight=std::max(modalDpiPx(state,36),int(std::lround(modalDpiPx(state,30)*state.owner->textScale)));int fixed=m.pad+m.headingHeight+m.gap+m.bodyHeight+m.gap+m.buttonHeight+m.pad;
+  struct ModalMetrics {int width=0,height=0,contentHeight=0,pad=0,gap=0,headingHeight=0,bodyHeight=0,sectionHeight=0,preserveHeight=0,cleanHeight=0,notesLabelHeight=0,notesHeight=0,progressHeight=0,buttonHeight=0;};
+  static ModalMetrics modalMetrics(UpdateModalState&state,int width,int maxHeight){ModalMetrics m;m.width=width;m.pad=modalDpiPx(state,24);m.gap=modalDpiPx(state,9);const int inner=std::max(100,width-2*m.pad);m.headingHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.headingFont,state.headingText,inner));m.bodyHeight=modalMeasureText(state,state.normalFont,state.bodyText,inner);m.buttonHeight=std::max(modalDpiPx(state,36),int(std::lround(modalDpiPx(state,30)*std::max(1.0,state.fontScale))));int fixed=m.pad+m.headingHeight+m.gap+m.bodyHeight+m.gap+m.buttonHeight+m.pad;
    if(state.kind==UpdateModalKind::Choice){m.sectionHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Installation options",inner)+modalDpiPx(state,4));const int radioWidth=std::max(80,inner-modalDpiPx(state,34));m.preserveHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Preserve my settings (Recommended)",radioWidth)+modalDpiPx(state,8));m.cleanHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Clean install — reset previous settings",radioWidth)+modalDpiPx(state,8));fixed+=m.sectionHeight+m.preserveHeight+m.cleanHeight+m.gap;
-    if(!state.releaseNotes.empty()){m.notesLabelHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Release notes",inner)+modalDpiPx(state,4));fixed+=m.notesLabelHeight+m.gap;int room=std::max(0,maxHeight-fixed);m.notesHeight=std::min(modalDpiPx(state,170),room);if(room>=modalDpiPx(state,50))m.notesHeight=std::max(modalDpiPx(state,50),m.notesHeight);fixed+=m.notesHeight;}
+    if(!state.releaseNotes.empty()){m.notesLabelHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Release notes",inner)+modalDpiPx(state,4));fixed+=m.notesLabelHeight+m.gap;m.notesHeight=std::clamp(maxHeight-fixed,modalDpiPx(state,70),modalDpiPx(state,170));fixed+=m.notesHeight;}
     }else if(state.kind==UpdateModalKind::CleanInstall){const int checkboxWidth=std::max(80,inner-modalDpiPx(state,34));m.cleanHeight=std::max(modalDpiPx(state,36),modalMeasureText(state,state.normalFont,L"Also delete existing history and statistics",checkboxWidth)+modalDpiPx(state,10));fixed+=m.cleanHeight+m.gap;
     }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"The package is verified. Its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,14);fixed+=m.progressHeight+m.gap;}
-   m.height=std::clamp(fixed,modalDpiPx(state,180),std::max(modalDpiPx(state,180),maxHeight));return m;
+   m.contentHeight=fixed;m.height=std::min(std::max(fixed,modalDpiPx(state,180)),std::max(1,maxHeight));return m;
   }
-  static void layoutModal(UpdateModalState&state){if(!state.window)return;RECT client{};GetClientRect(state.window,&client);const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);const ModalMetrics m=modalMetrics(state,width,client.bottom);
-   const auto move=[](HWND child,int x,int y,int w,int h){
-    if(child)SetWindowPos(child,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_DEFERERASE);
+  static void positionModal(UpdateModalState&state,bool resize=false){
+   const int offset=state.scroller.pixel();
+   if(!resize&&offset==state.paintedOffset)return;
+   state.paintedOffset=offset;
+   moveAll(state.items,resize,offset,!resize);
+   SetScrollPos(state.window,SB_VERT,offset,TRUE);
+   if(resize)InvalidateRect(state.window,nullptr,TRUE);
+  }
+  static void layoutModal(UpdateModalState&state){
+   if(!state.window||state.layingOut)return;
+   state.layingOut=true;
+   RECT client{};
+   GetClientRect(state.window,&client);
+   const bool hadBar=(GetWindowLongPtrW(state.window,GWL_STYLE)&WS_VSCROLL)!=0;
+   const int barWidth=GetSystemMetricsForDpi(SM_CXVSCROLL,state.dpi);
+   const int fullWidth=client.right+(hadBar?barWidth:0);
+   const auto full=modalMetrics(state,fullWidth,client.bottom);
+   const bool needsBar=full.contentHeight>client.bottom;
+   if(needsBar!=hadBar){
+    ShowScrollBar(state.window,SB_VERT,needsBar);
+    GetClientRect(state.window,&client);
+   }
+   const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);
+   const ModalMetrics m=modalMetrics(state,width,client.bottom);
+   state.scroller.setRange(std::max(0,m.contentHeight-int(client.bottom)));
+   if(needsBar){
+    SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,m.contentHeight-1,
+     UINT(std::max(1L,client.bottom)),state.scroller.pixel(),0};
+    SetScrollInfo(state.window,SB_VERT,&info,TRUE);
+   }
+   state.items.clear();
+   const auto move=[&](HWND child,int x,int y,int w,int h){
+    if(child)state.items.push_back({child,x,y,w,h});
    };
    int y=pad;move(state.heading,pad,y,inner,m.headingHeight);y+=m.headingHeight+gap;move(state.body,pad,y,inner,m.bodyHeight);y+=m.bodyHeight+gap;
    if(state.kind==UpdateModalKind::Choice){move(state.options,pad,y,inner,m.sectionHeight);y+=m.sectionHeight;move(state.preserve,pad,y,inner,m.preserveHeight);y+=m.preserveHeight;move(state.clean,pad,y,inner,m.cleanHeight);y+=m.cleanHeight+gap;if(state.notesLabel){move(state.notesLabel,pad,y,inner,m.notesLabelHeight);y+=m.notesLabelHeight;move(state.notesText,pad,y,inner,m.notesHeight);}}
     else if(state.kind==UpdateModalKind::CleanInstall){move(state.deleteHistory,pad,y,inner,m.cleanHeight);}
     else if(state.kind==UpdateModalKind::Download){move(state.progressBar,pad,y,inner,m.progressHeight);}
-   const int buttonY=client.bottom-pad-m.buttonHeight;if(state.kind==UpdateModalKind::Choice){const int gap2=modalDpiPx(state,10),buttonWidth=(inner-2*gap2)/3;move(state.primary,pad,buttonY,buttonWidth,m.buttonHeight);move(state.secondary,pad+buttonWidth+gap2,buttonY,buttonWidth,m.buttonHeight);move(state.notesButton,pad+2*(buttonWidth+gap2),buttonY,inner-2*(buttonWidth+gap2),m.buttonHeight);}
+   const int buttonY=std::max(int(client.bottom),m.contentHeight)-pad-m.buttonHeight;if(state.kind==UpdateModalKind::Choice){const int gap2=modalDpiPx(state,10),buttonWidth=(inner-2*gap2)/3;move(state.primary,pad,buttonY,buttonWidth,m.buttonHeight);move(state.secondary,pad+buttonWidth+gap2,buttonY,buttonWidth,m.buttonHeight);move(state.notesButton,pad+2*(buttonWidth+gap2),buttonY,inner-2*(buttonWidth+gap2),m.buttonHeight);}
    else if(state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm){
     const int buttonWidth=std::min(inner/3,modalDpiPx(state,124)),gap2=modalDpiPx(state,10);
     move(state.primary,pad+inner-buttonWidth-(state.secondary?buttonWidth+gap2:0),buttonY,buttonWidth,m.buttonHeight);
     if(state.secondary)move(state.secondary,pad+inner-buttonWidth,buttonY,buttonWidth,m.buttonHeight);
    }else{const int gap2=modalDpiPx(state,12),buttonWidth=(inner-gap2)/2;move(state.primary,pad,buttonY,buttonWidth,m.buttonHeight);move(state.secondary,pad+buttonWidth+gap2,buttonY,inner-buttonWidth-gap2,m.buttonHeight);}
+   positionModal(state,true);
+   state.layingOut=false;
+  }
+  static void modalScroll(UpdateModalState&state){
+   positionModal(state);
+   if(state.scroller.animating()&&!state.scrollTimer){
+    state.scrollClock=std::chrono::steady_clock::now();
+    state.scrollTimer=SetTimer(state.window,UPDATE_MODAL_SCROLL_TIMER,16,nullptr)!=0;
+    if(!state.scrollTimer){state.scroller.finish();positionModal(state);}
+   }
+  }
+  static void revealModalFocus(UpdateModalState&state){
+   if(!state.window||state.scroller.maximum()==0)return;
+   const HWND focus=GetFocus();
+   for(const auto& item:state.items)if(item.handle==focus){
+    RECT bounds{};GetClientRect(state.window,&bounds);
+    const int offset=state.scroller.pixel();
+    if(item.y<offset)state.scroller.jump(item.y);
+    else if(item.y+item.h>offset+bounds.bottom)state.scroller.jump(item.y+item.h-bounds.bottom);
+    positionModal(state);
+    break;
+   }
+  }
+  static void setModalBounds(UpdateModalState&state,RECT requested,HMONITOR monitor){
+   MONITORINFO info{};info.cbSize=sizeof(info);
+   if(GetMonitorInfoW(monitor,&info)){
+    const auto work=info.rcWork;
+    const int width=std::min(requested.right-requested.left,work.right-work.left);
+    const int height=std::min(requested.bottom-requested.top,work.bottom-work.top);
+    requested.left=std::clamp(requested.left,work.left,work.right-width);
+    requested.top=std::clamp(requested.top,work.top,work.bottom-height);
+    requested.right=requested.left+width;
+    requested.bottom=requested.top+height;
+   }
+   SetWindowPos(state.window,nullptr,requested.left,requested.top,requested.right-requested.left,
+    requested.bottom-requested.top,SWP_NOZORDER|SWP_NOACTIVATE);
   }
   static void finishModal(UpdateModalState&state,int result){state.result=result;state.finished=true;if(state.window)DestroyWindow(state.window);}
   static bool createModalControls(UpdateModalState&state){state.headingText=updates::presentation::nativeLines(state.headingText);state.bodyText=updates::presentation::nativeLines(state.bodyText);state.releaseNotes=updates::presentation::nativeLines(state.releaseNotes);modalCreateFonts(state);auto make=[&](const wchar_t*cls,const wchar_t*text,DWORD style,int id,HFONT font){return modalControl(state,cls,text,style,id,font);};state.heading=make(L"STATIC",state.headingText.c_str(),SS_LEFT|SS_NOPREFIX,UPDATE_MODAL_HEADING,state.headingFont);state.body=make(L"STATIC",state.bodyText.c_str(),SS_LEFT|SS_NOPREFIX|SS_EDITCONTROL,UPDATE_MODAL_BODY,state.normalFont);
@@ -871,16 +946,38 @@ public:
    switch(message){case WM_SIZE:if(!state->changingDpi)layoutModal(*state);return TRUE;
     case WM_DPICHANGED:{
      state->changingDpi=true;
+     state->scroller.rescale(double(HIWORD(w))/state->dpi);
      state->dpi=HIWORD(w);
      modalCreateFonts(*state);
      const auto*r=reinterpret_cast<const RECT*>(l);
-     SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+     setModalBounds(*state,*r,MonitorFromRect(r,MONITOR_DEFAULTTONEAREST));
      state->changingDpi=false;
      layoutModal(*state);
      RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
      return TRUE;
     }
-    case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;if(displayPosition!=std::uint64_t(SendMessageW(state->progressBar,PBM_GETPOS,0,0)))SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
+    case WM_MOUSEWHEEL:{
+     const int delta=GET_WHEEL_DELTA_WPARAM(w);
+     RECT bounds{};GetClientRect(hwnd,&bounds);
+     state->scroller.wheel(delta,wheelAmount(bounds.bottom*.9,modalDpiPx(*state,20)),animateWheel(delta));
+     modalScroll(*state);
+     return TRUE;
+    }
+    case WM_VSCROLL:
+     if(!l&&state->owner->barScroll(state->scroller,hwnd,LOWORD(w),modalDpiPx(*state,36)))modalScroll(*state);
+     return TRUE;
+    case WM_TIMER:
+     if(w==UPDATE_MODAL_SCROLL_TIMER){
+      const auto now=std::chrono::steady_clock::now();
+      if(IsWindowVisible(hwnd)&&animationsOn()){
+       state->scroller.step(std::chrono::duration<double>(now-state->scrollClock).count());
+       state->scrollClock=now;
+      }else state->scroller.finish();
+      positionModal(*state);
+      if(!state->scroller.animating()){KillTimer(hwnd,UPDATE_MODAL_SCROLL_TIMER);state->scrollTimer=false;}
+      return TRUE;
+     }
+     if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;if(displayPosition!=std::uint64_t(SendMessageW(state->progressBar,PBM_GETPOS,0,0)))SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
      if(done){
       const wchar_t* heading=ok?L"Ready to install.":state->download->cancelled?L"Download cancelled":L"Download failed.";
       if(state->headingText!=heading){state->headingText=heading;SetWindowTextW(state->heading,heading);}
@@ -891,26 +988,26 @@ public:
     case WM_NOTIFY:SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,state->owner->drawButton(reinterpret_cast<NMHDR*>(l),state->owner->formCardBrush));return TRUE;
     case WM_ERASEBKGND:{RECT r{};GetClientRect(hwnd,&r);HDC dc=reinterpret_cast<HDC>(w);FillRect(dc,&r,state->owner->backgroundBrush);
      InflateRect(&r,-modalDpiPx(*state,9),-modalDpiPx(*state,9));
-     state->owner->paintCard(dc,r);SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,1);return TRUE;}
+     state->owner->paintCard(dc,r,state->dpi);SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,1);return TRUE;}
     // Dialog procedures must return the control-color brush directly. Setting
     // DWLP_MSGRESULT is ignored for WM_CTLCOLOR* and leaves default grey fills.
     case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),false,true,true);
     case WM_CTLCOLOREDIT:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true,false);
-     case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:{state->owner->applyTheme();BOOL dark=state->owner->colors.dark&&!state->owner->colors.systemContrast;fluent::windowFrame(hwnd,state->owner->colors.dark,state->owner->colors.systemContrast);if(state->notesText)SetWindowTheme(state->notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);InvalidateRect(hwnd,nullptr,TRUE);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)InvalidateRect(child,nullptr,TRUE);return TRUE;}
+     case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:{state->owner->applyTheme();if(state->fontScale!=systemTextScale()){modalCreateFonts(*state);layoutModal(*state);revealModalFocus(*state);}BOOL dark=state->owner->colors.dark&&!state->owner->colors.systemContrast;fluent::windowFrame(hwnd,state->owner->colors.dark,state->owner->colors.systemContrast);if(state->notesText)SetWindowTheme(state->notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);InvalidateRect(hwnd,nullptr,TRUE);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)InvalidateRect(child,nullptr,TRUE);return TRUE;}
     case WM_COMMAND:{const int id=LOWORD(w);
      if((state->kind==UpdateModalKind::Notice&&id==IDOK)||(state->kind==UpdateModalKind::Confirm&&id==IDYES)){
       finishModal(*state,id);
       return TRUE;
      }
      if(id==IDCANCEL){if(state->kind==UpdateModalKind::Download&&state->download&&!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);return TRUE;}finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Choice){if(id==UPDATE_NOTES_BUTTON){if(!state->releaseUrl.empty())ShellExecuteW(hwnd,L"open",state->releaseUrl.c_str(),nullptr,nullptr,SW_SHOWNORMAL);return TRUE;}if(id==UPDATE_INSTALL_BUTTON){if(state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}state->install=true;state->cleanInstall=SendMessageW(state->clean,BM_GETCHECK,0,0)==BST_CHECKED;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;}if(id==UPDATE_LATER_BUTTON){finishModal(*state,UPDATE_LATER_BUTTON);return TRUE;}}
-     else if(state->kind==UpdateModalKind::CleanInstall&&id==UPDATE_MODAL_HISTORY){const bool remove=SendMessageW(state->deleteHistory,BM_GETCHECK,0,0)==BST_CHECKED;state->bodyText=remove?L"This will reset your previous Eye Break Reminder settings. Existing history and statistics will also be deleted from this Windows profile. The previous settings remain recoverable until the new version starts successfully.":L"This will reset your previous Eye Break Reminder settings. Your history and statistics will be preserved unless you select their removal. The previous settings remain recoverable until the new version starts successfully.";SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);return TRUE;}
+     else if(state->kind==UpdateModalKind::CleanInstall&&id==UPDATE_MODAL_HISTORY){const bool remove=SendMessageW(state->deleteHistory,BM_GETCHECK,0,0)==BST_CHECKED;state->bodyText=remove?L"This will reset your previous Eye Break Reminder settings. Existing history and statistics will also be deleted from this Windows profile. The previous settings remain recoverable until the new version starts successfully.":L"This will reset your previous Eye Break Reminder settings. Your history and statistics will be preserved unless you select their removal. The previous settings remain recoverable until the new version starts successfully.";SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);revealModalFocus(*state);return TRUE;}
      else if(id==UPDATE_CONFIRM_BUTTON){if(state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}state->removeHistory=SendMessageW(state->deleteHistory,BM_GETCHECK,0,0)==BST_CHECKED;finishModal(*state,UPDATE_CONFIRM_BUTTON);return TRUE;}
      else if(id==UPDATE_CONFIRM_CANCEL){finishModal(*state,IDCANCEL);return TRUE;}
      else if(state->kind==UpdateModalKind::Download&&id==DOWNLOAD_CANCEL_BUTTON){if(!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);}else finishModal(*state,IDCANCEL);return TRUE;}
      else if(state->kind==UpdateModalKind::Download&&id==UPDATE_INSTALL_BUTTON&&state->download->done.load()&&state->download->result.ok){state->install=true;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;}
      return FALSE;}
     case WM_CLOSE:if(state->kind==UpdateModalKind::Download&&state->download&&!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);return TRUE;}finishModal(*state,IDCANCEL);return TRUE;
-    case WM_DESTROY:KillTimer(hwnd,UPDATE_MODAL_BREAK_TIMER);return TRUE;
+    case WM_DESTROY:KillTimer(hwnd,UPDATE_MODAL_BREAK_TIMER);KillTimer(hwnd,UPDATE_MODAL_SCROLL_TIMER);return TRUE;
     case WM_NCDESTROY:if(state->normalFont)DeleteObject(state->normalFont);if(state->headingFont)DeleteObject(state->headingFont);state->normalFont=state->headingFont=nullptr;state->window=nullptr;SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);return FALSE;
    }
    return FALSE;
@@ -920,8 +1017,59 @@ public:
    const int corners=2;DwmSetWindowAttribute(dialog,33,&corners,sizeof(corners));
    const bool simple=state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm;
    if(simple)SetWindowTextW(dialog,L"Eye Break Reminder");
-   fluent::windowFrame(dialog,state.owner->colors.dark,state.owner->colors.systemContrast);RECT work{};MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;state.dpi=GetDpiForWindow(dialog);DWORD style=DWORD(GetWindowLongPtrW(dialog,GWL_STYLE)),exstyle=DWORD(GetWindowLongPtrW(dialog,GWL_EXSTYLE));const int desiredWidth=std::min(modalDpiPx(state,int(std::round((simple?490:620)*std::sqrt(state.owner->textScale)))),int(work.right-work.left)-modalDpiPx(state,40));ModalMetrics metrics=modalMetrics(state,desiredWidth,std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,100)));RECT outer{0,0,metrics.width,metrics.height};AdjustWindowRectExForDpi(&outer,style,FALSE,exstyle,state.dpi);const int outerWidth=outer.right-outer.left,outerHeight=outer.bottom-outer.top;RECT parent{};GetWindowRect(owner,&parent);int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;x=std::clamp(x,int(work.left),int(work.right)-outerWidth);y=std::clamp(y,int(work.top),int(work.bottom)-outerHeight);SetWindowPos(dialog,nullptr,x,y,outerWidth,outerHeight,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(state);ShowWindow(dialog,SW_SHOWNORMAL);UpdateWindow(dialog);SetForegroundWindow(dialog);SetActiveWindow(dialog);HWND focus=state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::Notice?state.primary:state.secondary;SetFocus(focus);
-   MSG message{};while(!state.finished){BOOL received=GetMessageW(&message,nullptr,0,0);if(received<=0){if(received==0)PostQuitMessage(int(message.wParam));finishModal(state,IDCANCEL);break;}if(!IsDialogMessageW(dialog,&message)){TranslateMessage(&message);DispatchMessageW(&message);}if(owner&&!IsWindow(owner)&&!state.finished)finishModal(state,IDCANCEL);}
+   fluent::windowFrame(dialog,state.owner->colors.dark,state.owner->colors.systemContrast);
+   const auto display=MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST);
+   MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
+   if(!GetMonitorInfoW(display,&monitor)){DestroyWindow(dialog);if(ownerEnabled)EnableWindow(owner,TRUE);return false;}
+   const auto work=monitor.rcWork;
+   DWORD style=DWORD(GetWindowLongPtrW(dialog,GWL_STYLE)),exstyle=DWORD(GetWindowLongPtrW(dialog,GWL_EXSTYLE));
+   RECT nonClient{};
+   AdjustWindowRectExForDpi(&nonClient,style,FALSE,exstyle,state.dpi);
+   const int frameW=nonClient.right-nonClient.left,frameH=nonClient.bottom-nonClient.top;
+   const int desiredWidth=std::min(modalDpiPx(state,int(std::round((simple?490:620)*std::sqrt(state.owner->textScale)))),
+    std::max(1,int(work.right-work.left)-frameW-modalDpiPx(state,16)));
+   const auto metrics=modalMetrics(state,desiredWidth,std::max(1,int(work.bottom-work.top)-frameH-modalDpiPx(state,16)));
+   const int outerWidth=metrics.width+frameW,outerHeight=metrics.height+frameH;
+   RECT parent{};GetWindowRect(owner,&parent);
+   const int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;
+   state.changingDpi=true;
+   setModalBounds(state,RECT{x,y,x+outerWidth,y+outerHeight},display);
+   state.changingDpi=false;
+   layoutModal(state);
+   ShowWindow(dialog,SW_SHOWNORMAL);
+   SetForegroundWindow(dialog);
+   SetActiveWindow(dialog);
+   HWND focus=state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::Notice?state.primary:state.secondary;
+   if(state.scroller.maximum()>0){
+    if(state.preserve)focus=state.preserve;
+    else if(state.deleteHistory)focus=state.deleteHistory;
+   }
+   SetFocus(focus);
+   MSG message{};
+   while(!state.finished){
+    const BOOL received=GetMessageW(&message,nullptr,0,0);
+    if(received<=0){if(received==0)PostQuitMessage(int(message.wParam));finishModal(state,IDCANCEL);break;}
+    const HWND before=GetFocus();
+    const bool inDialog=message.hwnd==dialog||IsChild(dialog,message.hwnd);
+    if(inDialog&&message.message==WM_MOUSEWHEEL&&state.notesText){
+     POINT pt{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};
+     if(WindowFromPoint(pt)==state.notesText)message.hwnd=state.notesText;
+     else if(message.hwnd==state.notesText)message.hwnd=dialog;
+    }
+    if(inDialog&&message.message==WM_KEYDOWN&&before!=state.notesText&&state.scroller.maximum()>0){
+     WORD code=SB_ENDSCROLL;
+     switch(message.wParam){
+      case VK_PRIOR:code=SB_PAGEUP;break;
+      case VK_NEXT:code=SB_PAGEDOWN;break;
+      case VK_HOME:code=SB_TOP;break;
+      case VK_END:code=SB_BOTTOM;break;
+     }
+     if(code!=SB_ENDSCROLL){SendMessageW(dialog,WM_VSCROLL,code,0);continue;}
+    }
+    if(!IsDialogMessageW(dialog,&message)){TranslateMessage(&message);DispatchMessageW(&message);}
+    if(before!=GetFocus())revealModalFocus(state);
+    if(owner&&!IsWindow(owner)&&!state.finished)finishModal(state,IDCANCEL);
+   }
    if(state.window)DestroyWindow(state.window);
    if(state.result==IDCANCEL)testUpdateDiagnostic("modal-ended-cancelled\n");
    if(ownerEnabled&&owner&&IsWindow(owner))EnableWindow(owner,TRUE);

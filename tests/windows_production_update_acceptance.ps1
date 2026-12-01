@@ -21,15 +21,16 @@ $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelet
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
 $successorTag = "v$ExpectedSuccessorVersion"
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
+if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
 
 $candidateInstallerPath = [IO.Path]::GetFullPath($CandidateInstaller)
 $candidateExecutablePath = [IO.Path]::GetFullPath($CandidateExecutable)
@@ -502,7 +503,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation

@@ -379,6 +379,45 @@ function Run-DialogThemes(){
   }finally{try{Restore-RunnerTextScale $scaleSnapshot}finally{[void][EBR_UPD_NATIVE]::SetHighContrastState($oldHc)}}
   Record 'Update dialog theme, Forced Colors, accessibility and text-scale screenshots' 'PASS' ([pscustomobject]@{AppThemes=@('Follow Windows','Light','Dark','High Contrast Dark','High Contrast Light');SystemForcedColors=$true;TextScaleLevels=@(125,150,200,225);ThemeScaleCombinations=20;LongReleaseNotes=$true;TextScalePreferenceRestored=$true})
 }
+function Measure-ReleaseNotesScroll($Dialog) {
+  $notes = Find-ElementByClass $Dialog 'Edit'
+  $bounds = $notes.Current.BoundingRectangle
+  $window = [IntPtr]$notes.Current.NativeWindowHandle
+  $x = [int]($bounds.X + $bounds.Width/2)
+  $y = [int]($bounds.Y + $bounds.Height/2)
+  $position = [IntPtr](($y -shl 16) -bor ($x -band 0xffff))
+  $initial = [EBR_UPD_NATIVE]::SendMessageW($window,0x00CE,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+  $ffmpeg = Get-Command ffmpeg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+  $video = $null
+  $path = Join-Path $EvidenceDirectory 'release-notes-scroll.mp4'
+  Add-Type -AssemblyName System.Windows.Forms
+  $desktop = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+  try {
+    if ($ffmpeg) {
+      $video = Start-Process -FilePath $ffmpeg.Source -NoNewWindow -PassThru -RedirectStandardError (Join-Path $EvidenceDirectory 'release-notes-capture.log') -ArgumentList @(
+        '-hide_banner','-nostdin','-y','-f','gdigrab','-framerate','60','-video_size',"$($desktop.Width)x$($desktop.Height)",'-i','desktop',
+        '-t','3','-c:v','libx264','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p',('"' + $path + '"'))
+      Start-Sleep -Milliseconds 450
+    }
+    $all = [Collections.Generic.List[object]]::new()
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    foreach ($delta in -120,-120,-30,-30,-30,-30,120,-120,120,120,120) {
+      $null = [EBR_UPD_NATIVE]::PostMessageW($Dialog.Handle,0x020A,[IntPtr]($delta -shl 16),$position)
+      Start-Sleep -Milliseconds 75
+      $line = [EBR_UPD_NATIVE]::SendMessageW($window,0x00CE,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+      $all.Add([pscustomobject]@{Milliseconds=$clock.Elapsed.TotalMilliseconds; Delta=$delta; FirstVisibleLine=$line})
+    }
+    $mp4 = $video -and $video.WaitForExit(10000) -and $video.ExitCode -eq 0 -and (Test-Path -LiteralPath $path)
+    [ordered]@{Width=$desktop.Width;Height=$desktop.Height;RequestedCaptureFps=60;VideoCaptured=[bool]$mp4;InitialFirstVisibleLine=$initial;Samples=$all.ToArray()} |
+      ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'release-notes-motion.json')
+    Assert (@($all | Where-Object FirstVisibleLine -gt $initial).Count -gt 0) 'Wheel over release notes scrolls the native edit without changing dialog focus'
+  } finally {
+    if ($video) {
+      if (-not $video.HasExited) { $video.Kill(); $video.WaitForExit() }
+      $video.Dispose()
+    }
+  }
+}
 function Run-VisualUpdater([string]$TestApplication,[string]$BaselineVersion,[string]$VisualVersion,[string]$FixtureVersion){
   Install-Baseline $BaselineVersion
   # Reuse the installed-app path and the candidate installer bytes. Only the
@@ -414,6 +453,14 @@ $fixtureMessage
       $notesText=$dialog.Names -join ' ';Assert ($notesText.Contains($fixtureMessage)-and$notesText.Contains('Existing validation limitations')-and-not$notesText.Contains('**')-and-not$notesText.Contains('## ')) "$name release notes display as readable plain text"
       if($theme-eq2){[void](Select-Radio $dialog 'Clean install — reset previous settings');Screenshot $dialog 'update-options-clean-dark.png';[void](Select-Radio $dialog 'Preserve my settings (Recommended)');Screenshot $dialog 'update-options-preserve-dark.png'}
       Invoke-Element $dialog 'Remind Me Later';Stop-Application
+    }
+    if ($Scenario -ceq 'VisualFluent' -and $VisualVersion -ceq '2.0.2') {
+      Set-LongReleaseFixture ('Release notes for scrolling evidence. ' + ('Existing visual and accessibility behavior is retained. ' * 95))
+      $longNotes=Start-VisualUpdateChoice 2 'update-long-release-notes.png' $fixtureTag
+      Measure-ReleaseNotesScroll $longNotes.Dialog
+      Invoke-Element $longNotes.Dialog 'Remind Me Later'
+      Stop-Application
+      Set-LongReleaseFixture $notes
     }
     Set-RunnerTextScale 150;$visual=Start-VisualUpdateChoice 2 'update-available-dark-text-scale-150.png' $fixtureTag;$appProcessId=$visual.ProcessId;$scaled=$visual.Dialog;Assert (($scaled.Names -join ' ').Contains("Download size: $expectedSize")) '150% text-scale offer remains accessible and reports package size';Invoke-Element $scaled 'Remind Me Later';Stop-Application
     Set-RunnerTextScale 100
@@ -727,17 +774,19 @@ try{
   Record 'Updater test fixture identities' 'INFO' $script:fixtureIdentities
   $visualScenario=$Scenario-in@('VisualHotfix','VisualFluent')
   if($visualScenario){
-    $baselineVersion=if($Scenario-eq'VisualFluent'){
-      if ((Get-Content VERSION -Raw).Trim() -ceq '2.0.1') { '2.0.0' } else { '1.6.0' }
-    }else{'1.4.1'}
     if($Scenario-eq'VisualFluent'){
       $visualVersion=(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()
+      $baselineVersion=switch -CaseSensitive ($visualVersion){
+        '2.0.2' { '2.0.1' }
+        '2.0.1' { '2.0.0' }
+        default { '1.6.0' }
+      }
       $versionParts=$visualVersion.Split('.')
       if($versionParts.Count-ne3-or$versionParts[0]-notmatch'^\d+$'-or$versionParts[1]-notmatch'^\d+$'-or$versionParts[2]-notmatch'^\d+$'){
         throw 'The Fluent updater visual fixture requires a three-part numeric product version.'
       }
       $fixtureVersion="$($versionParts[0]).$($versionParts[1]).$([int]$versionParts[2]+1)"
-    }else{$visualVersion='1.4.2';$fixtureVersion='1.4.3'}
+    }else{$baselineVersion='1.4.1';$visualVersion='1.4.2';$fixtureVersion='1.4.3'}
     foreach($file in @($BaselineInstaller,$BaselineExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$baselineVersion) "v$baselineVersion baseline file version" $file }
     foreach($file in @($UpdateInstaller,$UpdateExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$visualVersion) "v$visualVersion candidate file version" $file }
   }else{Assert ((Get-Item -LiteralPath $BaselineInstaller).VersionInfo.ProductVersion-eq'1.4.0') 'baseline installer file version';Assert ((Get-Item -LiteralPath $UpdateInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'test update installer file version';Assert ((Get-Item -LiteralPath $UpdateExecutable).VersionInfo.ProductVersion-eq'1.4.1') 'test update standalone file version';Assert ((Get-Item -LiteralPath $FailingInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'controlled failing installer has the expected version resource'}

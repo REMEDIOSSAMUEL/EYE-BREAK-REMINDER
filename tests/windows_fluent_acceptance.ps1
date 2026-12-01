@@ -47,6 +47,21 @@ Add-Type @"
 using System;
 using System.Runtime.InteropServices;
 public static class EbrMotion {
+  [StructLayout(LayoutKind.Sequential)] public struct ScrollBar {
+    public uint Size;
+    public int Left, Top, Right, Bottom, Line, ThumbTop, ThumbBottom, Reserved;
+    public uint State0, State1, State2, State3, State4, State5;
+  }
+  [DllImport("user32.dll")] public static extern bool GetScrollBarInfo(IntPtr window, int objectId, ref ScrollBar info);
+  [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
+  [DllImport("user32.dll")] public static extern void mouse_event(uint flags, uint x, uint y, uint data, UIntPtr extra);
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
+  public static extern bool ReadPreference(uint action, uint parameter, out int value, uint flags);
+  [DllImport("user32.dll", EntryPoint="SystemParametersInfoW")]
+  private static extern bool WritePreference(uint action, uint parameter, IntPtr value, uint flags);
+  public static bool SetClientAnimation(bool enabled) {
+    return WritePreference(0x1043,0,enabled ? new IntPtr(1) : IntPtr.Zero,2);
+  }
   [DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr window, int bar);
   [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after,
     int x, int y, int width, int height, uint flags);
@@ -202,13 +217,16 @@ function Scroll-SettingsBottom {
   $null = [EbrReminderFixture]::Send($pane,0x0115,[IntPtr]7,[IntPtr]::Zero)
   Start-Sleep -Milliseconds 500
 }
-function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize) {
+function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$Thumb) {
   $bounds = [EbrReminderFixture+Rect]::new()
   if (-not [EbrReminderFixture]::GetWindowRect($Window,[ref]$bounds)) { throw "Missing bounds for $Name" }
   $video = $null
   $path = Join-Path $evidence "$Name.mp4"
   $process = $script:app
+  $pressed = $false
   $observations = [Collections.Generic.List[object]]::new()
+  $animation = 0
+  $animationKnown = [EbrMotion]::ReadPreference(0x1042,0,[ref]$animation,0)
   try {
     if ($ffmpeg) {
       $size = "$($desktop.Width)x$($desktop.Height)"
@@ -218,6 +236,20 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize) {
       Start-Sleep -Milliseconds 400
     }
     $null = [EbrReminderFixture]::Send($Window,0x0115,[IntPtr]6,[IntPtr]::Zero)
+    if ($Thumb) {
+      $bar = [EbrMotion+ScrollBar]::new()
+      $bar.Size = [Runtime.InteropServices.Marshal]::SizeOf($bar)
+      if (-not [EbrMotion]::GetScrollBarInfo($Window,-5,[ref]$bar) -or
+          ($bar.State0 -band 0x8000) -or $bar.ThumbBottom -le $bar.ThumbTop) {
+        Write-Warning "The scrollbar thumb is unavailable on $Name."
+        return
+      }
+      $barX = [int](($bar.Left+$bar.Right)/2)
+      $barY = $bar.Top + [int](($bar.ThumbTop+$bar.ThumbBottom)/2)
+      $null = [EbrMotion]::SetCursorPos($barX,$barY)
+      [EbrMotion]::mouse_event(2,0,0,0,[UIntPtr]::Zero)
+      $pressed = $true
+    }
     $process.Refresh()
     $initialCpu = $process.TotalProcessorTime.TotalMilliseconds
     $clock = [Diagnostics.Stopwatch]::StartNew()
@@ -234,24 +266,53 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize) {
         $fraction = [Math]::Sin([Math]::PI * [Math]::Min(1,$now/1200))
         $null = [EbrMotion]::SetWindowPos($Window,[IntPtr]::Zero,0,0,
           [int]($bounds.Right-$bounds.Left-140*$fraction),[int]($bounds.Bottom-$bounds.Top-160*$fraction),0x16)
+      } elseif ($Thumb) {
+        $fraction = [Math]::Sin([Math]::PI * [Math]::Min(1,$now/1200))
+        $distance = [Math]::Max(0,$bar.Bottom-$bar.Top-$bar.Line-$bar.ThumbBottom)
+        $null = [EbrMotion]::SetCursorPos($barX,$barY+[int]($distance*$fraction))
       } elseif ($sampleIndex -lt $sampleTimes.Count -and $now -ge $sampleTimes[$sampleIndex]) {
         $delta = $deltaSequence[$sampleIndex++]
         if (-not [EbrReminderFixture]::PostMessageW($Window,0x020A,[IntPtr]($delta -shl 16),$point)) { throw "Wheel message failed for $Name" }
       }
       $observations.Add([pscustomobject]@{Milliseconds=$now; WheelDelta=$delta; Position=[EbrMotion]::GetScrollPos($Window,1)})
-      Start-Sleep -Milliseconds (2 + 14*[int]$Resize.IsPresent)
+      Start-Sleep -Milliseconds (2 + 14*[int]($Resize -or $Thumb))
     }
     $clock.Stop()
+    if ($pressed) { [EbrMotion]::mouse_event(4,0,0,0,[UIntPtr]::Zero); $pressed=$false }
     $process.Refresh()
     $cpu = 100*($process.TotalProcessorTime.TotalMilliseconds-$initialCpu)/$clock.Elapsed.TotalMilliseconds
     $captured = $video -and $video.WaitForExit(10000) -and $video.ExitCode -eq 0 -and (Test-Path -LiteralPath $path)
+    $ffprobe = Get-Command ffprobe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $videoMetrics = if ($captured -and $ffprobe) {
+      & $ffprobe.Source -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,avg_frame_rate,nb_frames,duration -of json $path | ConvertFrom-Json
+    }
+    $intervals = [Collections.Generic.List[double]]::new()
+    $changeCount = 0
+    $previousPosition = $observations[0].Position
+    $previousTime = $null
+    foreach ($sample in $observations) {
+      if ($sample.Position -eq $previousPosition) { continue }
+      $changeCount++
+      if ($null -ne $previousTime) {
+        $interval = $sample.Milliseconds - $previousTime
+        if ($interval -le 85) { $intervals.Add($interval) }
+      }
+      $previousPosition = $sample.Position
+      $previousTime = $sample.Milliseconds
+    }
+    $sorted = @($intervals | Sort-Object)
     [ordered]@{
       Surface=$Name; DesktopWidth=$desktop.Width; DesktopHeight=$desktop.Height
       WindowDpi=[EbrReminderFixture]::GetDpiForWindow($Window); CpuPercentOfOneCore=$cpu
-      CaptureRequestedFps=60; VideoCaptured=[bool]$captured; Samples=$observations.ToArray()
+      ClientAreaAnimation=$(if ($animationKnown) { $animation -ne 0 })
+      CaptureRequestedFps=60; VideoCaptured=[bool]$captured; Video=$videoMetrics
+      ObservedPositionChanges=$changeCount; Samples=$observations.ToArray()
+      ActivePositionUpdateMedianMs=$(if ($sorted.Count) { $sorted[[int][Math]::Floor(($sorted.Count-1)*0.5)] })
+      ActivePositionUpdateP95Ms=$(if ($sorted.Count) { $sorted[[int][Math]::Ceiling(($sorted.Count-1)*0.95)] })
       Timing='Scroll position sampling measures observed scrollbar updates. Video capture cadence and display presentation are separate.'
     } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evidence "$Name-motion.json")
   } finally {
+    if ($pressed) { [EbrMotion]::mouse_event(4,0,0,0,[UIntPtr]::Zero) }
     if ($video) {
       if (-not $video.HasExited) { $video.Kill(); $video.WaitForExit() }
       $video.Dispose()
@@ -267,7 +328,12 @@ function Stop-App {
   $script:app = $null
 }
 
+$originalAnimation = 0
+$animationKnown = [EbrMotion]::ReadPreference(0x1042,0,[ref]$originalAnimation,0)
 try {
+  if ($animationKnown -and -not [EbrMotion]::SetClientAnimation($true)) {
+    Write-Warning 'The disposable desktop rejected enabling client-area animation.'
+  }
   $stamp = [DateTimeOffset]::Now.ToUnixTimeSeconds()
   [IO.File]::WriteAllLines((Join-Path $profile 'history.dat'),@("$stamp 1 20","$stamp 1 20","$stamp 0 5"))
   foreach ($theme in 2,1) {
@@ -317,6 +383,11 @@ try {
         [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Settings'
       } | Select-Object -First 1
       Measure-Motion 'settings-scroll' $pane
+      Measure-Motion 'settings-scrollbar-drag' $pane -Thumb
+      if ($animationKnown -and [EbrMotion]::SetClientAnimation($false)) {
+        try { Measure-Motion 'settings-reduced-motion' $pane }
+        finally { $null = [EbrMotion]::SetClientAnimation($true) }
+      }
       Measure-Motion 'settings-resize' $main -Resize
     }
     if ($PublishedBaseline) { Click 135 } else { Click 13 }
@@ -474,6 +545,9 @@ try {
     }
   }
 } finally {
+  if ($animationKnown -and -not [EbrMotion]::SetClientAnimation($originalAnimation -ne 0)) {
+    Write-Warning 'The disposable desktop rejected restoring the original animation setting.'
+  }
   if ($app) {
     if (-not $app.HasExited) { $app.Kill(); $null = $app.WaitForExit(10000) }
     $app.Dispose()

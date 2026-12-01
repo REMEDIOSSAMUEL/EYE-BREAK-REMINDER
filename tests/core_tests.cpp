@@ -350,8 +350,8 @@ void intelligentReminderTests(){
 // One assertion is made per parameter combination, so the counts printed by `-v` equal the number of combinations.
 // ============================================================================================================================
 namespace {
-const int kDpis[]={96,120,144,168,192};
-const double kTextScales[]={1.0,1.5,2.25};
+const int kDpis[]={96,120,144,168,192,216,240,288};
+const double kTextScales[]={1.0,1.25,1.5,2.25};
 unsigned lcg(unsigned&state){state=state*1664525u+1013904223u;return state>>8;}
 // Half-up integer rounding of logical*dpi/96, written independently of geometry::scaled.
 int halfUp(int logical,int dpi){return (logical*dpi*2+96)/192;}
@@ -362,7 +362,7 @@ void geometryTests(){
  block("DPI scaling (geometry::scaled)");
  for(int dpi:kDpis)for(int logical:{0,1,6,17,24,33,200,210,640,2400}){combination();expect(geometry::scaled(logical,dpi)==halfUp(logical,dpi),"whole logical lengths scale by dpi/96 with half-up rounding");}
  combination();expect(geometry::scaled(7.5,96)==8&&geometry::scaled(0.4,96)==0&&geometry::scaled(33,192)==66,"fractional lengths round to nearest, 200% doubles exactly");
- for(int logical:{6,24,640})for(int i=1;i<5;++i){combination();expect(geometry::scaled(logical,kDpis[i])>=geometry::scaled(logical,kDpis[i-1]),"a larger DPI never yields a smaller length");}
+ for(int logical:{6,24,640})for(std::size_t i=1;i<std::size(kDpis);++i){combination();expect(geometry::scaled(logical,kDpis[i])>=geometry::scaled(logical,kDpis[i-1]),"a larger DPI never yields a smaller length");}
 
  // ---- the Settings shell --------------------------------------------------------------------------------------------------
  block("Settings shell (geometry::contentColumn)");
@@ -389,8 +389,10 @@ void geometryTests(){
   for(int i=0;i<7;++i){combination();expect(std::fabs(geometry::timerProgressSweep(progress[i])-expected[i])<1e-9,"the ring sweep starts at 12 o'clock and covers 0/25/50/75/100 percent, clamped");}
   combination();expect(geometry::timerProgressStartDegrees==-90.0,"clockwise progress begins at 12 o'clock");}
  for(int dpi:kDpis)for(double textScale:kTextScales)for(int logical:{160,185,272}){
-  int diameter=geometry::scaled(logical,dpi),inset=geometry::scaled(4,dpi),stroke=geometry::scaled(4,dpi),ringDiameter=diameter-2*inset;
-   int countTop=diameter/3-inset,countHeight=diameter/3;
+   const int diameter=geometry::scaled(logical,dpi),inset=geometry::scaled(6,dpi),ringDiameter=diameter-2*inset;
+   const double stroke=(geometry::timerRingStrokeDip+geometry::timerRingOutlineDip)*dpi/96.0;
+   const int countHeight=std::min(diameter/3,geometry::scaled(85*std::sqrt(textScale),dpi));
+   const int countTop=diameter/2-countHeight*3/5-inset;
   auto fits=[&](int width,int top,int height){double radius=ringDiameter/2.0-stroke/2.0-1.0,center=ringDiameter/2.0;
    double farY=std::max(std::abs(double(top)-center),std::abs(double(top+height)-center));return width>0&&std::hypot(width/2.0+0.5,farY)<=radius+1e-9;};
    int countWidth=geometry::circleLabelWidth(ringDiameter,stroke,countTop,countHeight);

@@ -166,12 +166,17 @@ public:
         if (!headingLayout_ || headingText_ != text || headingSize_.cx != size.cx || headingSize_.cy != size.cy) {
             if (FAILED(writer_->CreateTextLayout(text.c_str(), UINT32(text.size()), heading_.format.get(),
                 float(size.cx), float(size.cy), headingLayout_.put()))) return false;
+            headingLayout_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             DWRITE_TEXT_METRICS metrics{};
-            if (FAILED(headingLayout_->GetMetrics(&metrics)) || metrics.width > size.cx || metrics.height > size.cy) {
+            DWRITE_OVERHANG_METRICS inkBounds{};
+            // A line's metrics include spacing outside the visible glyphs. Center
+            // the ink in the native label and fall back only if it would clip.
+            if (FAILED(headingLayout_->GetMetrics(&metrics)) || metrics.width > size.cx ||
+                FAILED(headingLayout_->GetOverhangMetrics(&inkBounds)) ||
+                inkBounds.top > 0 || inkBounds.bottom > 0) {
                 headingLayout_.reset();
                 return false;
             }
-            headingLayout_->SetParagraphAlignment(DWRITE_PARAGRAPH_ALIGNMENT_CENTER);
             headingText_ = text;
             headingSize_ = size;
         }

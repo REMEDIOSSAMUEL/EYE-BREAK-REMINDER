@@ -73,6 +73,15 @@ jobs:
               (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne '934b1016bf3f949b51981ddcd540bd24b810fa0c9107bfa8899c4864972ffb6e') {
             throw 'Exact published v2.0.1 executable identity mismatch.'
           }
+      - name: Enable optional desktop motion capture
+        timeout-minutes: 5
+        continue-on-error: true
+        shell: pwsh
+        run: |
+          if (-not (Get-Command ffmpeg -ErrorAction SilentlyContinue)) {
+            choco install ffmpeg --yes --no-progress --limit-output
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
       - name: Capture published v2.0.1 on the disposable desktop
         shell: pwsh
         run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v201/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.1" -PublishedV201

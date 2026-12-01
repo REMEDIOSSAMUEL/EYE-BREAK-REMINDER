@@ -462,8 +462,9 @@ inline int timerHeaderCaptionOffset(int dpi,double textScale){return scaled(time
 inline int timerRingTopOffset(int dpi){return scaled(88,dpi)+scaled(8,dpi);}
 struct TimerStatusBounds {int left=0,width=0;};
 inline TimerStatusBounds timerStatusBounds(int ringLeft,int ringDiameter){return {ringLeft,std::max(1,ringDiameter)};}
+inline constexpr double timerRingStrokeDip=9.0,timerRingOutlineDip=2.0;
 // Maximum width of a rectangular label that stays inside a stroked circular ring. `top` is relative to the ring ellipse.
-inline int circleLabelWidth(int diameter,int strokeWidth,int top,int height){
+inline int circleLabelWidth(int diameter,double strokeWidth,int top,int height){
     if(diameter<=0||strokeWidth<0||height<=0)return 0;
     const double radius=std::max(0.0,diameter/2.0-strokeWidth/2.0-1.0),center=diameter/2.0;
     const double farthest=std::max(std::abs(double(top)-center),std::abs(double(top+height)-center));

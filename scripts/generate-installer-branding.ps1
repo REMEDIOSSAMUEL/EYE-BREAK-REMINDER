@@ -38,7 +38,7 @@ try {
           $gradient.Dispose()
         }
       }
-      $bitmap.Save((Join-Path $assets "installer-$kind.bmp"),[Drawing.Imaging.ImageFormat]::Bmp)
+      $bitmap.Save((Join-Path $assets "installer-$kind-3x.bmp"),[Drawing.Imaging.ImageFormat]::Bmp)
     } finally {
       $graphics.Dispose()
       $bitmap.Dispose()
