@@ -133,7 +133,7 @@ function Compare-App([string]$Label,[string]$Executable,$CurrentMode,[bool]$Chec
     Start-Sleep -Milliseconds 180
     Capture "$modeName-$Label-history" $displayBounds
     $rect = [EBR_DISPLAY_NATIVE]::Bounds($main)
-    $textScale = Get-ItemPropertyValue 'HKCU:\Software\Microsoft\Accessibility' TextScaleFactor -ErrorAction SilentlyContinue
+    $textScale = [Microsoft.Win32.Registry]::GetValue('HKEY_CURRENT_USER\Software\Microsoft\Accessibility','TextScaleFactor',100)
     $records.Add([pscustomobject]@{
       Executable=$Label
       SHA256=(Get-FileHash -LiteralPath $Executable).Hash.ToLowerInvariant()
