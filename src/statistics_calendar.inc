@@ -133,7 +133,7 @@
  void themeStatisticsCalendar(){
   if(!calendar.ready)return;
   const BOOL dark=colors.dark&&!colors.systemContrast;
-  DwmSetWindowAttribute(calendar.window,20,&dark,sizeof(dark));
+  fluent::windowFrame(calendar.window,colors.dark,colors.systemContrast);
   if(calendar.paneDark!=bool(dark)){
    calendar.paneDark=bool(dark);
    SetWindowTheme(calendar.window,dark?L"DarkMode_Explorer":nullptr,nullptr);
@@ -436,7 +436,7 @@
   if(!owner)return DefWindowProcW(hwnd,message,w,l);
   auto& state=owner->calendar;
   switch(message){
-   case WM_CLOSE:DestroyWindow(hwnd);return 0;
+   case WM_CLOSE:owner->closeStatisticsCalendar(hwnd);return 0;
    case WM_NCDESTROY:
     if(state.font)DeleteObject(state.font);
     if(state.heading)DeleteObject(state.heading);
@@ -494,7 +494,7 @@
    case WM_COMMAND:{
     const int id=LOWORD(w);
     if(HIWORD(w)!=BN_CLICKED)break;
-    if(id==CAL_CLOSE){DestroyWindow(hwnd);return 0;}
+    if(id==CAL_CLOSE){owner->closeStatisticsCalendar(hwnd);return 0;}
     if(id==CAL_TODAY)owner->selectCalendarDay(localTime(utc()).day,true);
     else if(id==CAL_PREVIOUS||id==CAL_NEXT){
      owner->moveStatisticsCalendarMonth(id==CAL_NEXT?1:-1,false);
@@ -521,11 +521,17 @@
   }
   return DefWindowProcW(hwnd,message,w,l);
  }
+ void closeStatisticsCalendar(HWND window){
+  const HWND focus=dashboardControl(StatisticsBucket);
+  DestroyWindow(window);
+  if(page==1&&focus&&IsWindowVisible(main)&&GetForegroundWindow()==main)
+   SetFocus(focus);
+ }
  bool handleStatisticsCalendarMessage(MSG& message){
   const HWND window=calendar.window;
   if(!window||(message.hwnd!=window&&!IsChild(window,message.hwnd)))return false;
   const int id=GetDlgCtrlID(message.hwnd);
-  if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)DestroyWindow(window);
+  if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)closeStatisticsCalendar(window);
   else if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&
           ((id>=CAL_CELL&&id<CAL_CELL+42)||message.hwnd==calendar.previous||
            message.hwnd==calendar.todayButton||message.hwnd==calendar.next||message.hwnd==calendar.close))

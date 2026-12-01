@@ -46,7 +46,7 @@ inline void focusOutline(HDC dc, RECT bounds, int dpi, COLORREF ink, bool square
     if (width <= 0 || height <= 0) return;
     Gdiplus::Graphics graphics(dc);
     graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    const float weight = float(std::max(1, MulDiv(2, dpi, 96)));
+    const float weight = float(std::max(1, MulDiv(1, dpi, 96)));
     Gdiplus::Pen pen(color(ink), weight);
     if (square) graphics.DrawRectangle(&pen, float(bounds.left), float(bounds.top), width, height);
     else {

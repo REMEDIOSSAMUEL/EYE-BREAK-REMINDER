@@ -165,7 +165,17 @@ public:
     const int dot=bpx(12),offset=bpx(4),knobX=selected?x+width-offset-dot:x+offset;
     Gdiplus::SolidBrush knob(rgba(!enabled?colors.secondary:selected?activeButtonText():colors.secondary));
     graphics.FillEllipse(&knob,knobX,y+offset,dot,dot);
-   }else if(checkbox||radio){int side=bpx(18),x=rect.left+bpx(2),y=rect.top+(rect.bottom-rect.top-side)/2;Gdiplus::SolidBrush brush(rgba(selected?accent:colors.surface));Gdiplus::Pen border(rgba(selected?accent:colors.line),float(bpx(colors.contrast?2:1)));
+   }else if(checkbox||radio){
+    const bool updateChoice=radio&&(id==UPDATE_PRESERVE_RADIO||id==UPDATE_CLEAN_RADIO);
+    if(updateChoice){
+     Gdiplus::GraphicsPath choice;
+     roundedRect(choice,float(rect.left+1),float(rect.top+1),
+      float(rect.right-rect.left-2),float(rect.bottom-rect.top-2),float(bpx(12)));
+     Gdiplus::SolidBrush choiceFill(rgba(selected?mix(colors.surface,accent,8):colors.surface));
+     Gdiplus::Pen choiceBorder(rgba(selected?accentText():cardBorderColor()));
+     graphics.FillPath(&choiceFill,&choice);graphics.DrawPath(&choiceBorder,&choice);
+    }
+    int side=bpx(18),x=rect.left+bpx(updateChoice?10:2),y=rect.top+(rect.bottom-rect.top-side)/2;Gdiplus::SolidBrush brush(rgba(selected?accent:colors.surface));Gdiplus::Pen border(rgba(selected?accent:colors.line),float(bpx(colors.contrast?2:1)));
     if(radio){graphics.FillEllipse(&brush,x,y,side,side);graphics.DrawEllipse(&border,x,y,side,side);if(selected){Gdiplus::SolidBrush dot(rgba(activeButtonText()));graphics.FillEllipse(&dot,x+bpx(5),y+bpx(5),side-bpx(10),side-bpx(10));}}
     else{graphics.FillRectangle(&brush,x,y,side,side);graphics.DrawRectangle(&border,x,y,side,side);if(selected){Gdiplus::Pen tick(rgba(activeButtonText()),float(bpx(2)));graphics.DrawLine(&tick,x+bpx(4),y+bpx(9),x+bpx(8),y+bpx(13));graphics.DrawLine(&tick,x+bpx(8),y+bpx(13),x+bpx(15),y+bpx(5));}}
    }else{
@@ -180,7 +190,7 @@ public:
    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
    fluent::icon(graphics,*glyph,float(rect.left+bpx(11)),float((rect.bottom-bpx(17))/2),float(bpx(17)),ink);
   }
-  wchar_t caption[512]{};GetWindowTextW(button,caption,512);RECT textRect=rect;InflateRect(&textRect,-bpx(12),-bpx(4));if(switchStyle){textRect.left=rect.left;textRect.right=rect.right-bpx(52);}else if(checkbox||radio)textRect.left=rect.left+bpx(32);
+  wchar_t caption[512]{};GetWindowTextW(button,caption,512);RECT textRect=rect;InflateRect(&textRect,-bpx(12),-bpx(4));if(switchStyle){textRect.left=rect.left;textRect.right=rect.right-bpx(52);}else if(checkbox||radio)textRect.left=rect.left+bpx(radio&&(id==UPDATE_PRESERVE_RADIO||id==UPDATE_CLEAN_RADIO)?40:32);
   if(glyph&&!checkbox&&!radio)textRect.left+=bpx(19);
   int saved=SaveDC(draw->hdc);SelectObject(draw->hdc,reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0)));
   const bool wraps=checkbox||radio||(style&BS_MULTILINE)!=0;
@@ -317,12 +327,12 @@ public:
   colors.workButtonText=nativeColor(palette.workButtonText);colors.breakButtonText=nativeColor(palette.breakButtonText);
   if(!colors.contrast){
    if(settings.customWorkAccent){
-    const auto display=theme::readableAccentText(settings.workAccentColor,palette.surface,3.0);
+    const auto display=theme::readableAccentText(settings.workAccentColor,palette.surface,4.5);
     colors.workAccent=nativeColor(display);
     colors.workButtonText=nativeColor(theme::readableButtonText(display));
    }
    if(settings.customBreakAccent){
-    const auto display=theme::readableAccentText(settings.breakAccentColor,palette.surface,3.0);
+    const auto display=theme::readableAccentText(settings.breakAccentColor,palette.surface,4.5);
     colors.breakAccent=nativeColor(display);
     colors.breakButtonText=nativeColor(theme::readableButtonText(display));
    }
@@ -341,7 +351,7 @@ public:
   fluent::windowFrame(main,colors.dark,colors.systemContrast);
   fluent::windowFrame(breakWindow,colors.dark,colors.systemContrast);
   for(auto&c:controls){themeControl(c.handle);if(c.buddySpin)themeControl(c.buddySpin);InvalidateRect(c.handle,nullptr,TRUE);}
-  {bool darkUi=colors.dark&&!colors.systemContrast;if(settingsPane)SetWindowTheme(settingsPane,darkUi?L"DarkMode_Explorer":nullptr,nullptr);}
+  {bool darkUi=colors.dark&&!colors.systemContrast;if(settingsPane)SetWindowTheme(settingsPane,darkUi?L"DarkMode_Explorer":nullptr,nullptr);if(overviewBar)SetWindowTheme(overviewBar,darkUi?L"DarkMode_Explorer":nullptr,nullptr);}
   for(auto h:nav)if(h)InvalidateRect(h,nullptr,TRUE);
   for(auto h:sectionNav)if(h)InvalidateRect(h,nullptr,TRUE);
   dashboardTheme();
@@ -506,6 +516,35 @@ public:
   }
   return DefSubclassProc(h,msg,w,l);
  }
+ // Keep the native up-down control and its keyboard and accessibility behavior.
+ // Its client paint follows the same surface and line colours as the adjacent edit.
+ static LRESULT CALLBACK spinProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+  auto& a=*app;
+  if(message==WM_PAINT&&!a.colors.contrast){
+   PAINTSTRUCT paint{};
+   HDC dc=BeginPaint(h,&paint);
+   RECT bounds{};GetClientRect(h,&bounds);
+   FillRect(dc,&bounds,a.surfaceBrush);
+   const int scale=int(GetDpiForWindow(h));
+   const int unit=std::max(1,MulDiv(1,scale,96));
+   const int middle=(bounds.top+bounds.bottom)/2;
+   HPEN line=CreatePen(PS_SOLID,unit,a.cardBorderColor());
+   HPEN arrow=CreatePen(PS_SOLID,std::max(1,2*unit),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
+   const int saved=SaveDC(dc);
+   SelectObject(dc,line);
+   MoveToEx(dc,bounds.left,middle,nullptr);LineTo(dc,bounds.right,middle);
+   SelectObject(dc,arrow);
+   const int x=(bounds.left+bounds.right)/2;
+   const int top=(bounds.top+middle)/2,bottom=(middle+bounds.bottom)/2;
+   MoveToEx(dc,x-3*unit,top+unit,nullptr);LineTo(dc,x,top-2*unit);LineTo(dc,x+3*unit,top+unit);
+   MoveToEx(dc,x-3*unit,bottom-unit,nullptr);LineTo(dc,x,bottom+2*unit);LineTo(dc,x+3*unit,bottom-unit);
+   RestoreDC(dc,saved);DeleteObject(line);DeleteObject(arrow);
+   EndPaint(h,&paint);return 0;
+  }
+  if(message==WM_ERASEBKGND&&!a.colors.contrast)return 1;
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,spinProc,id);
+  return DefSubclassProc(h,message,w,l);
+ }
  // ---- settings content ----------------------------------------------------------------------------------------------
  HWND control(const wchar_t*cls,const wchar_t*text,DWORD style,int id,int onPage,Kind kind=Kind::Plain,HWND parent=nullptr,const wchar_t*accessibleLabel=nullptr){
   // The settings pane controls inherit page visibility from their parent.
@@ -543,7 +582,7 @@ public:
  }
  void number(const wchar_t*labelText,int id,int value,int low,int high){label(labelText,Kind::Caption);HWND h=control(L"EDIT",std::to_wstring(value).c_str(),ES_NUMBER|ES_AUTOHSCROLL,id,2,Kind::Field,settingsPane);SendMessageW(h,EM_SETLIMITTEXT,3,0);SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(10),px(10)));
   accessibleName(h,labelText);
-  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
+  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SetWindowSubclass(spin,spinProc,1,0);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
  void accessibleName(HWND h,const std::wstring&name){
   if(!accessibility&&FAILED(CoCreateInstance(CLSID_AccPropServices,nullptr,CLSCTX_INPROC_SERVER,IID_IAccPropServices,reinterpret_cast<void**>(&accessibility))))accessibility=nullptr;
   if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,name.c_str())))annotated.push_back(h);
