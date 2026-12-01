@@ -70,6 +70,10 @@ jobs:
         if: success() || failure()
         shell: pwsh
         run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.0-development"
+      - name: Capture development installer pages
+        if: success() || failure()
+        shell: pwsh
+        run: ./tests/windows_installer_visual_preview.ps1 -InstallerPath successor/EyeBreakReminder-Setup-x64.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/installer-development"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
         if: always()
         with:
