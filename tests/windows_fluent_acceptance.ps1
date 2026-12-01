@@ -222,7 +222,13 @@ try {
       Click $id
       Capture "$mode-settings-$id"
       if (-not ($PublishedBaseline -or $PublishedV200) -and $id -eq 130) {
-        if (-not [EbrReminderFixture]::Focus((Control 100))) { throw 'Interval input did not receive keyboard focus.' }
+        $interval = Control 100
+        if (-not [EbrReminderFixture]::Focus($interval)) { throw 'Interval input did not receive keyboard focus.' }
+        $originalInterval = [int][EbrReminderFixture]::Text($interval)
+        [EbrReminderFixture]::PressKey(0x26)
+        Wait-For { [int][EbrReminderFixture]::Text($interval) -eq ($originalInterval + 1) } 'Up Arrow increases the precise work interval'
+        [EbrReminderFixture]::PressKey(0x28)
+        Wait-For { [int][EbrReminderFixture]::Text($interval) -eq $originalInterval } 'Down Arrow restores the precise work interval'
         Capture "$mode-settings-input-focused"
       }
       if ($id -in 131,133,134) {
@@ -304,7 +310,15 @@ try {
           Open-App $theme 'text-scale-150-breakpoint' 790 700
           $statusControl = Control 51
           $settingsAction = Control 53
-          if (-not [EbrReminderFixture]::Focus($settingsAction)) { throw 'Could not focus the Overview reminder settings action.' }
+          [void][EbrReminderFixture]::Activate($script:main)
+          Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'foreground Overview at the layout breakpoint'
+          if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview at the layout breakpoint.' }
+          for ($tab=0; $tab -lt 12 -and [EbrReminderFixture]::Focused($script:main) -ne $settingsAction; $tab++) {
+            $prior = [EbrReminderFixture]::Focused($script:main)
+            [EbrReminderFixture]::PressKey(0x09)
+            Wait-For { [EbrReminderFixture]::Focused($script:main) -ne $prior } 'Tab advances through the Overview controls'
+          }
+          if ([EbrReminderFixture]::Focused($script:main) -ne $settingsAction) { throw 'Tab did not reach the Overview reminder settings action.' }
           $statusBounds = [EbrReminderFixture+Rect]::new()
           $windowBounds = [EbrReminderFixture+Rect]::new()
           Wait-For {

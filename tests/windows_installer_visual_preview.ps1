@@ -99,35 +99,27 @@ function Invoke-WizardButton([IntPtr]$Window,[string]$Pattern) {
   }
 }
 
-function Find-Wizard([Diagnostics.Process]$Launch,[switch]$FindExtractedUninstaller) {
+function Find-Wizard([Diagnostics.Process]$Launch,[string]$Phase) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
-  $tempRoot = [IO.Path]::GetFullPath([IO.Path]::GetTempPath()).TrimEnd('\') + '\'
   do {
-    $owners = @($Launch)
-    if ($FindExtractedUninstaller) {
-      # The installed NSIS uninstaller can launch an extracted copy so it can remove itself.
-      $owners += @(Get-CimInstance Win32_Process -Filter "ParentProcessId=$($Launch.Id)" | Where-Object {
-        $_.ExecutablePath -and $_.ExecutablePath.StartsWith($tempRoot,[StringComparison]::OrdinalIgnoreCase) -and
-        [IO.Path]::GetFileName($_.ExecutablePath) -ieq 'Un.exe' -and
-        [IO.Path]::GetFileName([IO.Path]::GetDirectoryName($_.ExecutablePath)) -match '^~nsu.+\.tmp$'
-      } | ForEach-Object { Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue })
-    }
-    foreach ($owner in $owners) {
-      $window = [EbrReminderFixture]::Windows($owner.Id,'#32770') |
-        Where-Object { [EbrReminderFixture]::IsWindowVisible($_) } | Select-Object -First 1
-      if ($window) { return [pscustomobject]@{ Handle=$window; Process=$owner } }
-    }
+    $window = [EbrReminderFixture]::Windows($Launch.Id,'#32770') |
+      Where-Object { [EbrReminderFixture]::IsWindowVisible($_) } | Select-Object -First 1
+    if ($window) { return $window }
+    if ($Launch.HasExited) { break }
     Start-Sleep -Milliseconds 100
   } while ($watch.Elapsed.TotalSeconds -lt 30)
-  throw "Wizard window not detected for process $($Launch.Id)."
+  $exitCode = if ($Launch.HasExited) { $Launch.ExitCode } else { 'running' }
+  $dialogCount = @([EbrReminderFixture]::Windows($Launch.Id,'#32770')).Count
+  throw "$Phase wizard window not detected. PID=$($Launch.Id) ExitCode=$exitCode Dialogs=$dialogCount."
 }
 
 $uninstaller = Join-Path $installDirectory 'Uninstall.exe'
-$process = Start-Process -FilePath $installer -ArgumentList "/D=$installDirectory" -PassThru
+$process = Start-Process -FilePath $installer -WorkingDirectory (Split-Path -Parent $installer) -ArgumentList "/D=$installDirectory" -PassThru
 $uninstallLaunch = $null
-$uninstallWizard = $null
+$uninstallPreviewDirectory = $null
+$uninstallPreview = $null
 try {
-  $window = (Find-Wizard $process).Handle
+  $window = Find-Wizard $process 'Setup'
   foreach ($page in @(
     @{ Name='01-welcome'; Marker='Install Eye Break Reminder'; Button='Next' },
     @{ Name='02-directory'; Marker='Choose Install Location'; Button='Next' },
@@ -147,9 +139,13 @@ try {
   if (-not (Test-Path -LiteralPath (Join-Path $installDirectory 'EyeBreakReminder.exe'))) {
     throw 'Installer did not create the expected application in the disposable directory.'
   }
-  $uninstallLaunch = Start-Process -FilePath $uninstaller -PassThru
-  $uninstallWizard = Find-Wizard $uninstallLaunch -FindExtractedUninstaller
-  $window = $uninstallWizard.Handle
+  # NSIS normally runs a temporary copy so its installed binary can be deleted.
+  # Use the same documented invocation with an owned copy to observe the exact wizard and exit code.
+  $uninstallPreviewDirectory = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "ebr-uninstaller-preview-$([Guid]::NewGuid())")).FullName
+  $uninstallPreview = Join-Path $uninstallPreviewDirectory 'Uninstall.exe'
+  Copy-Item -LiteralPath $uninstaller -Destination $uninstallPreview
+  $uninstallLaunch = Start-Process -FilePath $uninstallPreview -WorkingDirectory $uninstallPreviewDirectory -ArgumentList "_?=$installDirectory" -PassThru
+  $window = Find-Wizard $uninstallLaunch 'Uninstall'
   Wait-WizardPage $window 'Uninstall Eye Break Reminder'
   [void](Capture-Page $window '05-uninstall-confirm')
   Invoke-WizardButton $window '^\s*&?(Uninstall|Next)\s*>?\s*$'
@@ -163,7 +159,8 @@ try {
   Wait-WizardPage $window 'Click Finish to close Setup.' 'uninstall-progress'
   [void](Capture-Page $window '07-uninstall-finish')
   Invoke-WizardButton $window '^\s*&?Finish\s*$'
-  if (-not $uninstallWizard.Process.WaitForExit(30000)) { throw 'Uninstaller did not exit after Finish.' }
+  if (-not $uninstallLaunch.WaitForExit(30000)) { throw 'Uninstaller did not exit after Finish.' }
+  if ($uninstallLaunch.ExitCode -ne 0) { throw "Uninstaller exited with code $($uninstallLaunch.ExitCode)." }
   if ((Test-Path -LiteralPath (Join-Path $installDirectory 'EyeBreakReminder.exe')) -or
       (Test-Path -LiteralPath $uninstallRegistryPath)) {
     throw 'Interactive uninstall did not remove the disposable installed application and Installed Apps entry.'
@@ -171,19 +168,32 @@ try {
 } finally {
   if (-not $process.HasExited) { $process.Kill(); [void]$process.WaitForExit(10000) }
   $process.Dispose()
-  if ($uninstallWizard -and $uninstallWizard.Process.Id -ne $uninstallLaunch.Id) {
-    if (-not $uninstallWizard.Process.HasExited) { $uninstallWizard.Process.Kill(); [void]$uninstallWizard.Process.WaitForExit(10000) }
-    $uninstallWizard.Process.Dispose()
-  }
   if ($uninstallLaunch) {
     if (-not $uninstallLaunch.HasExited) { $uninstallLaunch.Kill(); [void]$uninstallLaunch.WaitForExit(10000) }
     $uninstallLaunch.Dispose()
   }
   if (Test-Path -LiteralPath $uninstaller) {
-    $cleanup = Start-Process -FilePath $uninstaller -ArgumentList '/S' -PassThru
-    if (-not $cleanup.WaitForExit(30000) -or $cleanup.ExitCode -ne 0) {
-      throw 'Disposable installer preview cleanup did not complete successfully.'
+    if (-not $uninstallPreviewDirectory) {
+      $uninstallPreviewDirectory = (New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP "ebr-uninstaller-preview-$([Guid]::NewGuid())")).FullName
+      $uninstallPreview = Join-Path $uninstallPreviewDirectory 'Uninstall.exe'
     }
-    $cleanup.Dispose()
+    if (-not (Test-Path -LiteralPath $uninstallPreview)) { Copy-Item -LiteralPath $uninstaller -Destination $uninstallPreview }
+    $cleanup = Start-Process -FilePath $uninstallPreview -WorkingDirectory $uninstallPreviewDirectory -ArgumentList "/S _?=$installDirectory" -PassThru
+    try {
+      if (-not $cleanup.WaitForExit(30000)) {
+        $cleanup.Kill()
+        [void]$cleanup.WaitForExit(10000)
+        Write-Warning 'Silent cleanup timed out.'
+      } elseif ($cleanup.ExitCode -ne 0 -or (Test-Path -LiteralPath (Join-Path $installDirectory 'EyeBreakReminder.exe')) -or
+                (Test-Path -LiteralPath $uninstallRegistryPath)) {
+        Write-Warning "Silent cleanup did not remove the disposable install. Exit code $($cleanup.ExitCode)."
+      } else {
+        Write-Host 'Silent cleanup removed the disposable install after the visual preview failed.'
+      }
+    } finally { $cleanup.Dispose() }
+  }
+  if ($uninstallPreviewDirectory) {
+    if (Test-Path -LiteralPath $uninstallPreview) { Remove-Item -LiteralPath $uninstallPreview }
+    Remove-Item -LiteralPath $uninstallPreviewDirectory
   }
 }

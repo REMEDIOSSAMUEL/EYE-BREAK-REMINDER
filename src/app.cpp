@@ -43,7 +43,7 @@ constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23;
 // 2 Remove}; PERIOD_BASE + day*10 + 9 is the day's Add period button.
 constexpr int DAY_BASE=280,PERIOD_BASE=300,PERIOD_END=PERIOD_BASE+70;
 constexpr UINT_PTR RENDER=1,CHECKPOINT=2,SCROLL=3;
-constexpr int SECTION_BASE=130,SECTION_COUNT=6,SCHEDULE_SECTION=1;
+constexpr int SECTION_BASE=130,SECTION_COUNT=6,INTERVALS_SECTION=0,SCHEDULE_SECTION=1;
 constexpr const wchar_t* DAY_NAMES[7]={L"Monday",L"Tuesday",L"Wednesday",L"Thursday",L"Friday",L"Saturday",L"Sunday"};
 // Settings controls are typed so one layout engine can place them on a shared grid.
 using Kind=geometry::FormKind;
@@ -148,6 +148,10 @@ public:
   COLORREF fill=(checkbox||radio)?colors.background:(primary&&enabled?accent:(selected||hot?colors.hover:colors.surface));
   COLORREF ink=enabled?colors.foreground:colors.secondary;if(primary&&enabled)ink=activeButtonText();
   COLORREF buttonBorder=(primary&&enabled)||selected?accent:cardBorderColor();
+  if(id==UPDATE_INSTALL_BUTTON&&!enabled){
+   fill=mix(colors.surface,colors.foreground,colors.dark?8:6);
+   buttonBorder=fill;
+  }
   if(primary&&enabled&&theme::contrastRatio(themeColor(accent),themeColor(colors.background))<3.0)buttonBorder=colors.foreground;
   if(pressed&&!checkbox)fill=colors.hover;
   if(pressed&&primary)ink=colors.foreground;
@@ -500,8 +504,9 @@ public:
   SelectObject(dc,reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0)));SetBkMode(dc,TRANSPARENT);SetTextColor(dc,a.colors.secondary);
   wchar_t value[32]{};GetWindowTextW(h,value,int(std::size(value)));DrawTextW(dc,value,-1,&client,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);RestoreDC(dc,saved);
  }
- static LRESULT CALLBACK editProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR){
+ static LRESULT CALLBACK editProc(HWND h,UINT msg,WPARAM w,LPARAM l,UINT_PTR,DWORD_PTR spinRef){
   auto&a=*app;
+  const auto spin=reinterpret_cast<HWND>(spinRef);
   switch(msg){
    case WM_PAINT:if(disabledScheduleTimeField(h)){PAINTSTRUCT paint{};HDC dc=BeginPaint(h,&paint);paintDisabledScheduleTime(h,dc);EndPaint(h,&paint);return 0;}break;
    case WM_PRINTCLIENT:if(disabledScheduleTimeField(h)){paintDisabledScheduleTime(h,reinterpret_cast<HDC>(w));return 0;}break;
@@ -515,47 +520,58 @@ public:
      OffsetRect(&window,-window.left,-window.top);ExcludeClipRect(dc,client.left,client.top,client.right,client.bottom);
      FillRect(dc,&window,a.surfaceBrush);HPEN pen=CreatePen(PS_SOLID,focused?a.px(2):border,focused?a.colors.focus:a.colors.line);auto oldPen=SelectObject(dc,pen);auto oldBrush=SelectObject(dc,GetStockObject(NULL_BRUSH));
      if(a.colors.contrast)Rectangle(dc,window.left,window.top,window.right,window.bottom);
-     else RoundRect(dc,window.left,window.top,window.right,window.bottom,a.px(8),a.px(8));
+     else {
+      const int radius=a.px(8);
+      // The adjacent stepper supplies the numeric field's right edge.
+      RoundRect(dc,window.left,window.top,window.right+(spin?radius:0),window.bottom,radius,radius);
+     }
      SelectObject(dc,oldBrush);SelectObject(dc,oldPen);DeleteObject(pen);ReleaseDC(h,dc);return 0;}
-   case WM_SETFOCUS:case WM_KILLFOCUS:{LRESULT result=DefSubclassProc(h,msg,w,l);RedrawWindow(h,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);return result;}
+   case WM_SETFOCUS:case WM_KILLFOCUS:{
+    LRESULT result=DefSubclassProc(h,msg,w,l);
+    RedrawWindow(h,nullptr,nullptr,RDW_FRAME|RDW_INVALIDATE);
+    if(spin)InvalidateRect(spin,nullptr,FALSE);
+    return result;
+   }
    case WM_NCDESTROY:RemoveWindowSubclass(h,editProc,1);break;
   }
   return DefSubclassProc(h,msg,w,l);
  }
- // Keep the native up-down control and its keyboard and accessibility behavior.
- // Its client paint follows the same surface and line colours as the adjacent edit.
- static LRESULT CALLBACK spinProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+ // Keep the native up-down control and draw the right half of the compound field.
+ static void paintSpin(HWND h,HDC dc,HWND buddy){
   auto& a=*app;
-  if(message==WM_PAINT&&!a.colors.contrast){
+  RECT bounds{};GetClientRect(h,&bounds);
+  const int saved=SaveDC(dc);
+  if(!saved)return;
+  FillRect(dc,&bounds,a.surfaceBrush);
+  const int border=std::max(1,a.px(1)),radius=a.px(8);
+  const bool focused=GetFocus()==buddy;
+  const int middle=(bounds.top+bounds.bottom)/2;
+  HPEN frame=CreatePen(PS_SOLID,focused?a.px(2):border,focused?a.colors.focus:a.colors.line);
+  HPEN divider=CreatePen(PS_SOLID,border,a.cardBorderColor());
+  HPEN arrow=CreatePen(PS_SOLID,a.px(2),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
+  SelectObject(dc,GetStockObject(NULL_BRUSH));
+  SelectObject(dc,frame);
+  RoundRect(dc,bounds.left-radius,bounds.top,bounds.right,bounds.bottom,radius,radius);
+  SelectObject(dc,divider);
+  MoveToEx(dc,bounds.left,bounds.top+border,nullptr);LineTo(dc,bounds.left,bounds.bottom-border);
+  MoveToEx(dc,bounds.left,middle,nullptr);LineTo(dc,bounds.right-border,middle);
+  SelectObject(dc,arrow);
+  const int x=(bounds.left+bounds.right)/2;
+  const int top=(bounds.top+middle)/2,bottom=(middle+bounds.bottom)/2;
+  const int halfArrow=a.px(4);
+  MoveToEx(dc,x-halfArrow,top+border,nullptr);LineTo(dc,x,top-a.px(2));LineTo(dc,x+halfArrow,top+border);
+  MoveToEx(dc,x-halfArrow,bottom-border,nullptr);LineTo(dc,x,bottom+a.px(2));LineTo(dc,x+halfArrow,bottom-border);
+  RestoreDC(dc,saved);DeleteObject(frame);DeleteObject(divider);DeleteObject(arrow);
+ }
+ static LRESULT CALLBACK spinProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR buddyRef){
+  if((message==WM_PAINT||message==WM_PRINTCLIENT)&&!app->colors.contrast){
    PAINTSTRUCT paint{};
-   HDC dc=BeginPaint(h,&paint);
-   RECT bounds{};GetClientRect(h,&bounds);
-   FillRect(dc,&bounds,a.surfaceBrush);
-   const int scale=int(GetDpiForWindow(h));
-   const int unit=std::max(1,MulDiv(1,scale,96));
-   const int middle=(bounds.top+bounds.bottom)/2;
-   if(bounds.right>2&&bounds.bottom>2){
-    Gdiplus::Graphics graphics(dc);
-    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
-    Gdiplus::GraphicsPath shape;
-    roundedRect(shape,.5f,.5f,float(bounds.right-1),float(bounds.bottom-1),float(6*unit));
-    Gdiplus::Pen outline(fluent::color(a.cardBorderColor()),float(unit));
-    graphics.DrawPath(&outline,&shape);
-   }
-   HPEN line=CreatePen(PS_SOLID,unit,a.cardBorderColor());
-   HPEN arrow=CreatePen(PS_SOLID,std::max(1,2*unit),IsWindowEnabled(h)?a.colors.foreground:a.colors.secondary);
-   const int saved=SaveDC(dc);
-   SelectObject(dc,line);
-   MoveToEx(dc,bounds.left,middle,nullptr);LineTo(dc,bounds.right,middle);
-   SelectObject(dc,arrow);
-   const int x=(bounds.left+bounds.right)/2;
-   const int top=(bounds.top+middle)/2,bottom=(middle+bounds.bottom)/2;
-   MoveToEx(dc,x-3*unit,top+unit,nullptr);LineTo(dc,x,top-2*unit);LineTo(dc,x+3*unit,top+unit);
-   MoveToEx(dc,x-3*unit,bottom-unit,nullptr);LineTo(dc,x,bottom+2*unit);LineTo(dc,x+3*unit,bottom-unit);
-   RestoreDC(dc,saved);DeleteObject(line);DeleteObject(arrow);
-   EndPaint(h,&paint);return 0;
+   HDC dc=message==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
+   paintSpin(h,dc,reinterpret_cast<HWND>(buddyRef));
+   if(message==WM_PAINT)EndPaint(h,&paint);
+   return 0;
   }
-  if(message==WM_ERASEBKGND&&!a.colors.contrast)return 1;
+  if(message==WM_ERASEBKGND&&!app->colors.contrast)return 1;
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,spinProc,id);
   return DefSubclassProc(h,message,w,l);
  }
@@ -659,7 +675,10 @@ public:
  }
  void number(const wchar_t*labelText,int id,int value,int low,int high){label(labelText,Kind::Caption);HWND h=control(L"EDIT",std::to_wstring(value).c_str(),ES_NUMBER|ES_AUTOHSCROLL,id,2,Kind::Field,settingsPane);SendMessageW(h,EM_SETLIMITTEXT,3,0);SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(px(10),px(10)));
   accessibleName(h,labelText);
-  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);SetWindowSubclass(spin,spinProc,1,0);SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
+  HWND spin=CreateWindowExW(0,UPDOWN_CLASSW,L"",WS_CHILD|WS_VISIBLE|UDS_ALIGNRIGHT|UDS_SETBUDDYINT|UDS_ARROWKEYS,0,0,0,0,settingsPane,nullptr,instance,nullptr);if(!spin)throw std::runtime_error("Could not create number control");controls.back().buddySpin=spin;themeControl(spin);
+  SetWindowSubclass(h,editProc,1,reinterpret_cast<DWORD_PTR>(spin));
+  SetWindowSubclass(spin,spinProc,1,reinterpret_cast<DWORD_PTR>(h));
+  SendMessageW(spin,UDM_SETBUDDY,reinterpret_cast<WPARAM>(h),0);SendMessageW(spin,UDM_SETRANGE32,low,high);SendMessageW(spin,UDM_SETPOS32,0,value);}
  void accessibleName(HWND h,const std::wstring&name){
   if(!accessibility&&FAILED(CoCreateInstance(CLSID_AccPropServices,nullptr,CLSCTX_INPROC_SERVER,IID_IAccPropServices,reinterpret_cast<void**>(&accessibility))))accessibility=nullptr;
   if(accessibility&&SUCCEEDED(accessibility->SetHwndPropStr(h,DWORD(OBJID_CLIENT),DWORD(CHILDID_SELF),PROPID_ACC_NAME,name.c_str())))annotated.push_back(h);
@@ -1210,6 +1229,7 @@ public:
   result.boxes.resize(form.size());
   settingsCards.clear();
   settingsHeadingIcon={};
+  if(settingsSection==INTERVALS_SECTION)width=std::min(width,px(556+80*(textScale-1)));
   const int outer=px(4),inner=px(16),cardWidth=width-outer*2;
   int top=px(4);
   for(std::size_t first=0;first<form.size();){

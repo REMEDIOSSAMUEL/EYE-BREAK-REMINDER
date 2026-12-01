@@ -545,7 +545,7 @@ inline Form layoutForm(const std::vector<FormItem>&items,int contentW,int inset,
                 const FormItem*field=i+1<items.size()?&items[i+1]:nullptr;
                 if(!field){int h=heightAt(c,contentW)+px(2);box(i,inset,y,contentW,h);y+=h;break;}
                 // Fields run to the column edge so every right edge lines up with the divider and the section row.
-                int spin=field->spin?px(24):0;
+                int spin=field->spin?px(std::max(32.0,24.0*textScale)):0;
                 int controlW=field->spin?px(132):(out.sideBySide?contentW-labelW-colGap:contentW);int fx=inset,fy=y;
                 if(out.sideBySide){box(i,inset,y,labelW,fieldH);fx=inset+labelW+colGap;y+=fieldH;}
                 else{int captionH=heightAt(c,contentW)+px(2);box(i,inset,y,contentW,captionH);y+=captionH+px(6);fy=y;y+=fieldH;}
