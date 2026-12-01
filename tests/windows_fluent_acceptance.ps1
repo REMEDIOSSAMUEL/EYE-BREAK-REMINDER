@@ -177,6 +177,13 @@ try {
     if (-not $PublishedBaseline -and ([EbrReminderFixture]::Text((Control 48)) -cne '2' -or [EbrReminderFixture]::Text((Control 54)) -cne 'Completed breaks')) {
       throw 'Today does not reconcile with the three synthetic outcomes.'
     }
+    if (-not $PublishedBaseline) {
+      $reminderRows = [EbrReminderFixture]::Text((Control 51))
+      foreach ($expected in @('Idle detection','Off','Inactivity threshold','15 min','Idle pause','Inactive',
+          'Full-screen detection','Reminder deferral','Not deferred')) {
+        if (-not $reminderRows.Contains($expected)) { throw "Overview reminder status is missing '$expected'." }
+      }
+    }
     if ($theme -eq 2) { Sample 'visible-countdown' }
     if (-not [EbrReminderFixture]::Focus((Control 20))) { throw 'Could not focus Pause.' }
     [EbrReminderFixture]::PressKey(0x0D)

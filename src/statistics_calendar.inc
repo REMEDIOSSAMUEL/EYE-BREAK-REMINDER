@@ -63,11 +63,12 @@
   const int line=calendarPx(std::max(23.0,23.0*textScale));
   const int buttonHeight=calendarPx(std::max(33.0,28.0*textScale));
   const int cellHeight=2*line,cellGap=calendarPx(3);
-  const int navWidth=std::min(width/3-gap,calendarPx(126*std::sqrt(textScale)));
+  const int navArrow=std::min(calendarPx(40*std::sqrt(textScale)),std::max(calendarPx(30),width/9));
+  const int todayWidth=std::min(calendarPx(76*std::sqrt(textScale)),std::max(calendarPx(56),width/4));
   const int dateHeight=std::max(line,measureHeight(calendar.dateTitle,windowText(calendar.dateTitle),cardWidth));
   const int detailsHeight=std::max(line,measureHeight(calendar.details,windowText(calendar.details),cardWidth));
   const int legendHeight=std::max(line,measureHeight(calendar.legend,windowText(calendar.legend),cardWidth));
-  const int gridCardTop=pad+line+gap+buttonHeight+gap;
+  const int gridCardTop=pad+buttonHeight+gap;
   const int gridTop=gridCardTop+cardPad+line;
   const int legendTop=gridTop+6*(cellHeight+cellGap)+gap;
   const int gridCardBottom=legendTop+legendHeight+cardPad;
@@ -89,10 +90,12 @@
   calendar.gridCard={pad,gridCardTop-calendar.scroll,pad+width,gridCardBottom-calendar.scroll};
   calendar.detailsCard={pad,detailsCardTop-calendar.scroll,pad+width,detailsCardBottom-calendar.scroll};
   auto place=[&](HWND child,int x,int y,int w,int h){MoveWindow(child,pad+x,y-calendar.scroll,std::max(1,w),h,TRUE);};
-  place(calendar.monthLabel,0,pad,width,line);
-  place(calendar.previous,0,pad+line+gap,navWidth,buttonHeight);
-  place(calendar.todayButton,(width-navWidth)/2,pad+line+gap,navWidth,buttonHeight);
-  place(calendar.next,width-navWidth,pad+line+gap,navWidth,buttonHeight);
+  const int navGap=calendarPx(6),navTotal=2*navArrow+todayWidth+2*navGap;
+  const int navStart=std::max(0,width-navTotal);
+  place(calendar.monthLabel,0,pad+(buttonHeight-line)/2,std::max(calendarPx(120),navStart-navGap),line);
+  place(calendar.previous,navStart,pad,navArrow,buttonHeight);
+  place(calendar.todayButton,navStart+navArrow+navGap,pad,todayWidth,buttonHeight);
+  place(calendar.next,navStart+navArrow+navGap+todayWidth+navGap,pad,navArrow,buttonHeight);
   for(int i=0;i<7;++i)place(calendar.weekday[i],cardPad+cardWidth*i/7,gridTop-line,cardWidth*(i+1)/7-cardWidth*i/7-cellGap,line);
   for(int i=0;i<42;++i){
    const int column=i%7;
@@ -112,7 +115,8 @@
   ListView_SetColumnWidth(calendar.list,0,localWidth);
   ListView_SetColumnWidth(calendar.list,1,outcomeWidth);
   ListView_SetColumnWidth(calendar.list,2,durationWidth);
-  place(calendar.close,width-navWidth,closeTop,navWidth,buttonHeight);
+  const int closeWidth=std::min(width,calendarPx(92*std::sqrt(textScale)));
+  place(calendar.close,width-closeWidth,closeTop,closeWidth,buttonHeight);
   InvalidateRect(calendar.window,nullptr,FALSE);
  }
  void calendarScrollTo(int next){
@@ -288,10 +292,35 @@
    counts=std::to_wstring(calendar.completed[index])+L"/"+std::to_wstring(calendar.skipped[index]);
   if(!counts.empty()){
    RECT lower=box;lower.top=top.bottom;
+    lower.bottom=std::max(lower.top,lower.bottom-calendarPx(5));
    SelectObject(draw.hDC,body);
    SetTextColor(draw.hDC,countInk);
    DrawTextW(draw.hDC,counts.c_str(),-1,&lower,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
   }
+   if(!outside&&!disabled&&!historyUnavailable&&
+      (calendar.completed[index]||calendar.skipped[index])){
+    const int total=int(calendar.completed[index]+calendar.skipped[index]);
+    const int inner=std::max(1,int(box.right-box.left)-calendarPx(22));
+    const int full=std::min(inner,std::max(calendarPx(12),inner*std::min(total,4)/4));
+    const int segment=std::max(1,(full-calendarPx(3))/2),barHeight=std::max(1,calendarPx(2));
+    const int start=box.left+(int(box.right-box.left)-full)/2;
+    const int barY=box.bottom-calendarPx(5);
+    const COLORREF doneInk=colors.systemContrast?GetSysColor(COLOR_HIGHLIGHT):(colors.dark?RGB(133,224,191):RGB(13,104,77));
+    const COLORREF skippedInk=colors.systemContrast?GetSysColor(COLOR_HIGHLIGHT):(colors.dark?RGB(251,203,122):RGB(124,77,9));
+    const auto adjusted=[&](COLORREF candidate){
+     if(colors.systemContrast)return fluent::color(candidate);
+     return fluent::color(nativeColor(theme::readableAccentText(themeColor(candidate),themeColor(formCardColor()),3.0)));
+    };
+    Gdiplus::Graphics graphics(draw.hDC);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::GraphicsPath done;roundedRect(done,float(start),float(barY),float(segment),float(barHeight),float(barHeight));
+    Gdiplus::SolidBrush complete(adjusted(doneInk));
+    if(calendar.completed[index])graphics.FillPath(&complete,&done);
+    Gdiplus::GraphicsPath skipped;roundedRect(skipped,float(start+segment+calendarPx(3)),float(barY),float(segment),float(barHeight),float(barHeight));
+    Gdiplus::Pen skippedPen(adjusted(skippedInk),float(std::max(1,calendarPx(1))));
+    skippedPen.SetDashStyle(Gdiplus::DashStyleDash);
+    if(calendar.skipped[index])graphics.DrawPath(&skippedPen,&skipped);
+    else if(!colors.systemContrast){Gdiplus::Pen quiet(fluent::color(mix(formCardColor(),colors.line,30)),float(std::max(1,calendarPx(1))));graphics.DrawPath(&quiet,&skipped);}
+   }
   if(focused&&colors.systemContrast){
    RECT focus=box;InflateRect(&focus,-calendarPx(2),-calendarPx(2));
    DrawFocusRect(draw.hDC,&focus);
@@ -382,10 +411,10 @@
    if(child)update_accessibility::attachButton(child,name);
    return child;
   };
-  calendar.monthLabel=create(L"STATIC",L"",SS_CENTER|SS_NOPREFIX);
-  calendar.previous=button(L"&Previous",CAL_PREVIOUS,L"Previous month");
+  calendar.monthLabel=create(L"STATIC",L"",SS_LEFT|SS_CENTERIMAGE|SS_NOPREFIX);
+  calendar.previous=button(L"‹",CAL_PREVIOUS,L"Previous month");
   calendar.todayButton=button(L"&Today",CAL_TODAY,L"Go to today");
-  calendar.next=button(L"&Next",CAL_NEXT,L"Next month");
+  calendar.next=button(L"›",CAL_NEXT,L"Next month");
   constexpr const wchar_t* weekdays[]={L"Mon",L"Tue",L"Wed",L"Thu",L"Fri",L"Sat",L"Sun"};
   for(std::size_t i=0;i<calendar.weekday.size();++i)
    calendar.weekday[i]=create(L"STATIC",weekdays[i],SS_CENTER|SS_NOPREFIX);

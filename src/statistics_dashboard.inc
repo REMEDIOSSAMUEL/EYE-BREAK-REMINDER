@@ -88,7 +88,7 @@
   button(StatisticsCalendar,L"Calendar history");
   button(StatisticsExport,L"Export CSV");
   add(StatisticsChartTitle,L"Break activity");
-  add(StatisticsLegend,L"Completed (solid)   ·   Skipped / interrupted (dotted)");
+  add(StatisticsLegend,L"Completed (solid bars)   ·   Skipped / interrupted (hatched)");
   add(StatisticsChart,L"Break activity chart",L"STATIC",SS_OWNERDRAW|SS_NOTIFY);
   combo(StatisticsBucketLabel,StatisticsBucket,L"Inspect chart interval");
   add(StatisticsBucketValue,L"");

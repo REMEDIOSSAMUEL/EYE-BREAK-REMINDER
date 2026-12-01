@@ -56,7 +56,8 @@ void createOverview() {
   {{OVERVIEW_TITLE,L"Overview"},{OVERVIEW_TODAY,L"Today"},
    {OVERVIEW_TOTAL,L""},{OVERVIEW_TOTAL_LABEL,L"Completed breaks"},{OVERVIEW_RATE,L""},
    {OVERVIEW_REMINDERS,L"Intelligent reminders"},{OVERVIEW_REMINDER_STATUS,L""}}})
-  control(L"STATIC",label.second,SS_LEFT|SS_NOPREFIX,label.first,0);
+  control(L"STATIC",label.second,SS_LEFT|SS_NOPREFIX|
+   (label.first==OVERVIEW_REMINDER_STATUS?SS_OWNERDRAW:0),label.first,0);
  control(L"BUTTON",L"View history",BS_PUSHBUTTON,OVERVIEW_HISTORY,0);
  control(L"BUTTON",L"Open settings",BS_PUSHBUTTON,OVERVIEW_SETTINGS,0);
  overviewBar=CreateWindowExW(0,L"SCROLLBAR",nullptr,WS_CHILD|SBS_VERT,0,0,1,1,main,nullptr,instance,nullptr);
@@ -77,17 +78,80 @@ void refreshOverviewToday() {
 void refreshOverviewReminders(const Snapshot& snapshot) {
  HWND label=find(OVERVIEW_REMINDER_STATUS);
  if(!label)return;
- std::wstring idle=L"Idle detection off";
- if(settings.idleDetection){
-  idle=snapshot.idle&&!snapshot.paused?L"Idle pause active":L"Idle detection on";
-  idle+=L" · "+std::to_wstring(settings.idleThresholdMinutes)+L" min";
- }
- const wchar_t* fullscreen=!settings.fullscreenDetection?L"Full-screen detection off":
-  snapshot.pending&&snapshot.fullscreen?L"Reminder deferred · Full screen":
-  snapshot.fullscreen?L"Full-screen application detected":L"Full-screen detection on";
- const auto value=idle+L"\n"+fullscreen;
+ std::wstring value=L"Idle detection\t";
+ value+=settings.idleDetection?L"On":L"Off";
+ value+=L"\nInactivity threshold\t"+std::to_wstring(settings.idleThresholdMinutes)+L" min";
+ value.append(L"\nIdle pause\t");
+ value.append(snapshot.idle&&!snapshot.paused?L"Active":L"Inactive");
+ value+=L"\nFull-screen detection\t";
+ value+=settings.fullscreenDetection?L"On":L"Off";
+ value+=L"\nReminder deferral\t";
+ value+=snapshot.pending?L"Deferred":L"Not deferred";
  if(windowText(label)!=value)SetWindowTextW(label,value.c_str());
+  InvalidateRect(label,nullptr,FALSE);
 }
+ void paintOverviewReminderStatus(const DRAWITEMSTRUCT& draw){
+  const auto value=windowText(draw.hwndItem);
+  const int saved=SaveDC(draw.hDC);
+  if(!saved)return;
+  FillRect(draw.hDC,&draw.rcItem,formCardBrush);
+  SetBkMode(draw.hDC,TRANSPARENT);
+  const HFONT font=reinterpret_cast<HFONT>(SendMessageW(draw.hwndItem,WM_GETFONT,0,0));
+  const int rowHeight=std::max(px(20),int(draw.rcItem.bottom-draw.rcItem.top)/5);
+  const int iconSize=std::max(px(11),rowHeight/2),left=px(2),gap=px(8),rightPad=px(2);
+  std::size_t start=0;int row=0;
+  while(start<=value.size()&&row<5){
+   const auto end=value.find(L'\n',start);
+   const auto count=(end==std::wstring::npos?value.size():end)-start;
+   const std::wstring line=value.substr(start,count);
+   const auto split=line.find(L'\t');
+   const std::wstring label=line.substr(0,split),status=split==std::wstring::npos?L"":line.substr(split+1);
+   RECT bounds{draw.rcItem.left,draw.rcItem.top+row*rowHeight,draw.rcItem.right,
+    std::min<LONG>(draw.rcItem.bottom,draw.rcItem.top+(row+1)*rowHeight)};
+   if(!status.empty()){
+    COLORREF ink=colors.secondary;bool active=false,enabled=false;
+    if(label==L"Idle detection"||label==L"Full-screen detection")enabled=status==L"On";
+    else active=status==L"Active"||status==L"Deferred";
+    if(enabled)ink=colors.contrast?colors.foreground:(colors.dark?RGB(133,224,191):RGB(13,104,77));
+    if(active)ink=colors.contrast?colors.foreground:(colors.dark?RGB(251,203,122):RGB(124,77,9));
+    const int x=draw.rcItem.left+left,cy=(bounds.top+bounds.bottom)/2;
+    Gdiplus::Graphics graphics(draw.hDC);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    Gdiplus::Pen symbol(fluent::color(colors.contrast?colors.foreground:ink),float(std::max(1,px(1.3))));
+    symbol.SetStartCap(Gdiplus::LineCapRound);symbol.SetEndCap(Gdiplus::LineCapRound);
+    const float d=float(iconSize),cx=float(x)+d/2.0f,fy=float(cy)-d/2.0f;
+    if(label==L"Reminder deferral"&&active){
+     graphics.DrawEllipse(&symbol,cx-d*.36f,fy+d*.15f,d*.72f,d*.72f);
+     graphics.DrawLine(&symbol,cx,fy+d*.31f,cx,fy+d*.5f);
+     graphics.DrawLine(&symbol,cx,fy+d*.5f,cx+d*.16f,fy+d*.58f);
+    }else if(active){
+     graphics.DrawEllipse(&symbol,cx-d*.36f,fy+d*.15f,d*.72f,d*.72f);
+     graphics.DrawLine(&symbol,cx,fy+d*.32f,cx,fy+d*.54f);
+    }else if(enabled){
+     graphics.DrawEllipse(&symbol,cx-d*.37f,fy+d*.13f,d*.74f,d*.74f);
+     graphics.DrawLine(&symbol,cx-d*.18f,fy+d*.51f,cx-d*.03f,fy+d*.64f);
+     graphics.DrawLine(&symbol,cx-d*.03f,fy+d*.64f,cx+d*.23f,fy+d*.34f);
+    }else{
+     Gdiplus::Pen muted(fluent::color(colors.line),float(std::max(1,px(1.3))));
+     graphics.DrawEllipse(&muted,cx-d*.34f,fy+d*.16f,d*.68f,d*.68f);
+    }
+    RECT labelRect{draw.rcItem.left+left+iconSize+gap,bounds.top,draw.rcItem.right-rightPad,bounds.bottom};
+    SetTextColor(draw.hDC,colors.foreground);SelectObject(draw.hDC,font?font:GetStockObject(DEFAULT_GUI_FONT));
+    DrawTextW(draw.hDC,label.c_str(),int(label.size()),&labelRect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+    SIZE extent{};GetTextExtentPoint32W(draw.hDC,status.c_str(),int(status.size()),&extent);
+    const int badgePad=px(7),badgeWidth=extent.cx+badgePad*2,badgeHeight=std::max(px(18),rowHeight-px(3));
+    RECT badge{draw.rcItem.right-rightPad-badgeWidth,cy-badgeHeight/2,draw.rcItem.right-rightPad,cy-badgeHeight/2+badgeHeight};
+    if(!colors.contrast){
+     Gdiplus::GraphicsPath shape;roundedRect(shape,float(badge.left),float(badge.top),float(badge.right-badge.left),float(badge.bottom-badge.top),float(badgeHeight));
+     const COLORREF wash=(enabled||active)?mix(formCardColor(),ink,colors.dark?22:10):mix(formCardColor(),colors.line,12);
+     Gdiplus::SolidBrush background(fluent::color(wash));graphics.FillPath(&background,&shape);
+    }else{HBRUSH edge=CreateSolidBrush(colors.line);FrameRect(draw.hDC,&badge,edge);DeleteObject(edge);}
+    SetTextColor(draw.hDC,colors.contrast?colors.foreground:ink);
+    DrawTextW(draw.hDC,status.c_str(),int(status.size()),&badge,DT_SINGLELINE|DT_VCENTER|DT_CENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+   }
+   ++row;if(end==std::wstring::npos)break;start=end+1;
+  }
+  RestoreDC(draw.hDC,saved);
+ }
 COLORREF statusInk() const {
  if(colors.contrast)return colors.foreground;
  const bool dark=colors.dark;
@@ -254,11 +318,7 @@ void layoutOverview(int width,int height,int buttonHeight,Move move) {
  const int valueHeight=px(42*textScale);
  const int todayHeight=inset*2+line*2+valueHeight+rateHeight+buttonHeight+px(20);
  const int reminderHeading=std::max(line,measureHeight(row(OVERVIEW_REMINDERS,headingFont),L"Intelligent reminders",detailWidth)+px(4));
- int detailHeight=0;
- for(const wchar_t* value:{L"Idle detection on · 15 min\nFull-screen application detected",
-  L"Idle pause active · 15 min\nReminder deferred · Full screen"}){
-  detailHeight=std::max(detailHeight,measureHeight(find(OVERVIEW_REMINDER_STATUS),value,detailWidth)+px(7));
- }
+ const int detailHeight=px(23*textScale)*5;
  const int reminderHeight=inset*2+reminderHeading+detailHeight+buttonHeight+px(12);
  const HWND status=row(TIMER_STATE,tabFont);
  const int statusHeight=std::max(px(29*textScale),measureHeight(status,

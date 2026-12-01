@@ -1248,7 +1248,7 @@ public:
    const int switchPadding=item->kind==Kind::Check&&!colors.contrast?px(18):0;
    f.textHeight=[this,handle=item->handle,text,switchPadding](int width){return measureHeight(handle,text,width-switchPadding);};f.sameRow=item->sameRow;f.indent=item->indent;f.spin=item->buddySpin!=nullptr;f.keep=item->keep;
    // Inline rows: time fields fit "00:00" plus their margins and frame, buttons fit their caption, labels their text.
-   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(32);else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
+   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(48);else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
    if(f.kind==Kind::Field&&!f.spin){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(_wcsicmp(cls,L"ComboBox")==0)sizeSettingsCombo(item->handle);}
    form.push_back(std::move(f));}
   // Pass 1 lays the form out across the whole shell. Only if it is taller than the viewport does a scroll bar appear (inside the
@@ -1906,11 +1906,18 @@ public:
     auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);
     if(draw&&draw->CtlID==ABOUT_ICON){
      const RECT& rect=draw->rcItem;
-     const int size=std::max(1,std::min(a.px(30),int(rect.bottom-rect.top)));
+      const int size=std::max(1,std::min(a.px(34),int(rect.bottom-rect.top)-a.px(8)));
      FillRect(draw->hDC,&rect,a.formCardBrush);
-     DrawIconEx(draw->hDC,rect.left,rect.top+(rect.bottom-rect.top-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
+      if(!a.colors.contrast){
+       Gdiplus::Graphics graphics(draw->hDC);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+       Gdiplus::GraphicsPath plate;roundedRect(plate,float(rect.left+1),float(rect.top+1),float(rect.right-rect.left-2),float(rect.bottom-rect.top-2),float(a.px(13)));
+       Gdiplus::SolidBrush fill(fluent::color(mix(a.colors.surface,a.colors.workAccent,12)));
+       Gdiplus::Pen edge(fluent::color(a.cardBorderColor()));graphics.FillPath(&fill,&plate);graphics.DrawPath(&edge,&plate);
+      }
+      DrawIconEx(draw->hDC,rect.left+(int(rect.right-rect.left)-size)/2,rect.top+(int(rect.bottom-rect.top)-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
      return TRUE;
     }
+     if(draw&&draw->CtlID==OVERVIEW_REMINDER_STATUS){a.paintOverviewReminderStatus(*draw);return TRUE;}
     return a.drawAccentSwatch(draw)?TRUE:FALSE;
    }
    case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));
