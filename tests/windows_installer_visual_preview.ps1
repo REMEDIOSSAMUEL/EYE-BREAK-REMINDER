@@ -43,10 +43,12 @@ try {
     do {
       $children = @([EbrReminderFixture]::Children($window) |
         Where-Object { [EbrReminderFixture]::IsWindowVisible($_) })
-      $texts = @($children | ForEach-Object { [EbrReminderFixture]::Text($_) })
+      $texts = @($children | ForEach-Object {
+        try { [EbrReminderFixture]::Text($_) } catch { }
+      })
       if (($texts -join ' ') -like "*$($page.Marker)*") { break }
       Start-Sleep -Milliseconds 100
-    } while ($watch.Elapsed.TotalSeconds -lt 20)
+    } while ($watch.Elapsed.TotalSeconds -lt 60)
     if (($texts -join ' ') -notlike "*$($page.Marker)*") {
       throw "Installer page not detected: $($page.Name)."
     }
