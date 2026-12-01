@@ -187,6 +187,10 @@ try {
     for ($id=130;$id -le 134;$id++) {
       Click $id
       Capture "$mode-settings-$id"
+      if (-not $PublishedBaseline -and $id -eq 130) {
+        if (-not [EbrReminderFixture]::Focus((Control 100))) { throw 'Interval input did not receive keyboard focus.' }
+        Capture "$mode-settings-input-focused"
+      }
       if ($id -in 131,133,134) {
         Scroll-SettingsBottom
         Capture "$mode-settings-$id-bottom"
@@ -243,6 +247,17 @@ try {
           Click 12
           Click 133
           Capture "reminders-text-scale-$scale$suffix"
+          $monitorControl = Control 105
+          if (-not [EbrReminderFixture]::Focus($monitorControl)) { throw 'Preferred monitor did not receive keyboard focus.' }
+          $settingsPane = [EbrReminderFixture]::GetParent($monitorControl)
+          Wait-For {
+            $fieldBounds = [EbrReminderFixture+Rect]::new()
+            $paneBounds = [EbrReminderFixture+Rect]::new()
+            [EbrReminderFixture]::GetWindowRect($monitorControl,[ref]$fieldBounds) -and
+              [EbrReminderFixture]::GetWindowRect($settingsPane,[ref]$paneBounds) -and
+              $fieldBounds.Top -ge $paneBounds.Top -and $fieldBounds.Bottom -le $paneBounds.Bottom
+          } 'Focused reminder setting scrolls fully into view'
+          Capture "reminders-text-scale-$scale$suffix-focused"
           Stop-App
         }
       }
