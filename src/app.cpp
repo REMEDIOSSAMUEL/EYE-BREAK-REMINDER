@@ -587,33 +587,6 @@ public:
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,comboFaceProc,id);
   return DefSubclassProc(h,message,w,l);
  }
- // Keep headings as native static controls for accessibility while using
- // grayscale antialiasing for the large text in the double-buffered window.
- static LRESULT CALLBACK pageHeadingProc(HWND h,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
-  auto& a=*app;
-  if((message==WM_PAINT||message==WM_PRINTCLIENT)&&!a.colors.systemContrast){
-   PAINTSTRUCT paint{};
-   HDC dc=message==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
-   if(dc){
-    RECT bounds{};GetClientRect(h,&bounds);FillRect(dc,&bounds,a.backgroundBrush);
-    const std::wstring caption=windowText(h);
-    HFONT font=reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0));
-    Gdiplus::Graphics graphics(dc);
-    graphics.SetTextRenderingHint(Gdiplus::TextRenderingHintAntiAliasGridFit);
-    Gdiplus::Font face(dc,font);
-    Gdiplus::SolidBrush ink(fluent::color(a.colors.foreground));
-    Gdiplus::StringFormat format;
-    format.SetLineAlignment(Gdiplus::StringAlignmentCenter);
-    format.SetTrimming(Gdiplus::StringTrimmingEllipsisCharacter);
-    Gdiplus::RectF box(0,0,float(bounds.right),float(bounds.bottom));
-    graphics.DrawString(caption.c_str(),int(caption.size()),&face,box,&format,&ink);
-   }
-   if(message==WM_PAINT)EndPaint(h,&paint);
-   return 0;
-  }
-  if(message==WM_NCDESTROY)RemoveWindowSubclass(h,pageHeadingProc,id);
-  return DefSubclassProc(h,message,w,l);
- }
  // ---- settings content ----------------------------------------------------------------------------------------------
  HWND control(const wchar_t*cls,const wchar_t*text,DWORD style,int id,int onPage,Kind kind=Kind::Plain,HWND parent=nullptr,const wchar_t*accessibleLabel=nullptr){
   // The settings pane controls inherit page visibility from their parent.
@@ -1102,11 +1075,9 @@ public:
   SetWindowSubclass(find(COUNTDOWN),timerLabelProc,1,0);
   SetWindowSubclass(find(TIMER_STATE),timerLabelProc,1,0);
   createOverview();
-  SetWindowSubclass(find(OVERVIEW_TITLE),pageHeadingProc,1,0);
   pageHeading=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_LEFT|SS_NOPREFIX|SS_CENTERIMAGE,
     0,0,1,1,main,nullptr,instance,nullptr);
   if(!pageHeading)throw std::runtime_error("Page heading unavailable");
-  SetWindowSubclass(pageHeading,pageHeadingProc,1,0);
   refreshOverviewToday();
   checkbox(L"Save history on this device",HISTORY_TOGGLE,1,settings.history,main);control(L"BUTTON",L"Clear history",BS_PUSHBUTTON,CLEAR_HISTORY,1);
   {const wchar_t*names[SECTION_COUNT]={L"Intervals",L"Schedule",L"Alarm",L"Reminders",L"General",L"About"};
