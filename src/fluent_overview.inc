@@ -119,20 +119,39 @@ void refreshOverviewReminders(const Snapshot& snapshot) {
     Gdiplus::Pen symbol(fluent::color(colors.contrast?colors.foreground:ink),float(std::max(1,px(1.3))));
     symbol.SetStartCap(Gdiplus::LineCapRound);symbol.SetEndCap(Gdiplus::LineCapRound);
     const float d=float(iconSize),cx=float(x)+d/2.0f,fy=float(cy)-d/2.0f;
-    if(label==L"Reminder deferral"&&active){
-     graphics.DrawEllipse(&symbol,cx-d*.36f,fy+d*.15f,d*.72f,d*.72f);
-     graphics.DrawLine(&symbol,cx,fy+d*.31f,cx,fy+d*.5f);
-     graphics.DrawLine(&symbol,cx,fy+d*.5f,cx+d*.16f,fy+d*.58f);
-    }else if(active){
-     graphics.DrawEllipse(&symbol,cx-d*.36f,fy+d*.15f,d*.72f,d*.72f);
-     graphics.DrawLine(&symbol,cx,fy+d*.32f,cx,fy+d*.54f);
-    }else if(enabled){
-     graphics.DrawEllipse(&symbol,cx-d*.37f,fy+d*.13f,d*.74f,d*.74f);
-     graphics.DrawLine(&symbol,cx-d*.18f,fy+d*.51f,cx-d*.03f,fy+d*.64f);
-     graphics.DrawLine(&symbol,cx-d*.03f,fy+d*.64f,cx+d*.23f,fy+d*.34f);
-    }else{
-     Gdiplus::Pen muted(fluent::color(colors.line),float(std::max(1,px(1.3))));
-     graphics.DrawEllipse(&muted,cx-d*.34f,fy+d*.16f,d*.68f,d*.68f);
+    if(label==L"Idle detection"){
+     graphics.DrawEllipse(&symbol,cx-d*.38f,fy+d*.12f,d*.76f,d*.76f);
+     if(enabled){
+      graphics.DrawLine(&symbol,cx-d*.2f,fy+d*.5f,cx-d*.04f,fy+d*.65f);
+      graphics.DrawLine(&symbol,cx-d*.04f,fy+d*.65f,cx+d*.25f,fy+d*.32f);
+     }else{
+      graphics.DrawLine(&symbol,cx-d*.22f,fy+d*.72f,cx+d*.22f,fy+d*.28f);
+     }
+    }else if(label==L"Inactivity threshold"){
+     graphics.DrawEllipse(&symbol,cx-d*.38f,fy+d*.12f,d*.76f,d*.76f);
+     graphics.DrawLine(&symbol,cx,fy+d*.27f,cx,float(cy));
+     graphics.DrawLine(&symbol,cx,float(cy),cx+d*.2f,float(cy)+d*.08f);
+    }else if(label==L"Idle pause"){
+     if(active){
+      graphics.DrawLine(&symbol,cx-d*.2f,fy+d*.25f,cx-d*.2f,fy+d*.75f);
+      graphics.DrawLine(&symbol,cx+d*.2f,fy+d*.25f,cx+d*.2f,fy+d*.75f);
+     }else{
+      Gdiplus::PointF play[3]={{cx-d*.2f,fy+d*.2f},{cx+d*.28f,float(cy)},{cx-d*.2f,fy+d*.8f}};
+      graphics.DrawPolygon(&symbol,play,3);
+     }
+    }else if(label==L"Full-screen detection"){
+     graphics.DrawRectangle(&symbol,cx-d*.38f,fy+d*.16f,d*.76f,d*.52f);
+     graphics.DrawLine(&symbol,cx,fy+d*.68f,cx,fy+d*.82f);
+     graphics.DrawLine(&symbol,cx-d*.2f,fy+d*.84f,cx+d*.2f,fy+d*.84f);
+     if(!enabled)graphics.DrawLine(&symbol,cx-d*.35f,fy+d*.72f,cx+d*.34f,fy+d*.08f);
+    }else if(label==L"Reminder deferral"){
+     graphics.DrawArc(&symbol,cx-d*.3f,fy+d*.18f,d*.6f,d*.62f,200.0f,140.0f);
+     graphics.DrawLine(&symbol,cx-d*.3f,fy+d*.5f,cx+d*.3f,fy+d*.5f);
+     graphics.DrawEllipse(&symbol,cx-d*.08f,fy+d*.68f,d*.16f,d*.14f);
+     if(active){
+      graphics.DrawLine(&symbol,cx+d*.34f,fy+d*.16f,cx+d*.34f,fy+d*.37f);
+      graphics.DrawLine(&symbol,cx+d*.34f,fy+d*.37f,cx+d*.45f,fy+d*.43f);
+     }
     }
     const std::wstring visualLabel=label==L"Inactivity threshold"?L"Idle threshold":
      label==L"Full-screen detection"?L"Full-screen":
