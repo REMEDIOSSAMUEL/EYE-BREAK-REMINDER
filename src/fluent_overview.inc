@@ -134,12 +134,17 @@ void refreshOverviewReminders(const Snapshot& snapshot) {
      Gdiplus::Pen muted(fluent::color(colors.line),float(std::max(1,px(1.3))));
      graphics.DrawEllipse(&muted,cx-d*.34f,fy+d*.16f,d*.68f,d*.68f);
     }
-    RECT labelRect{draw.rcItem.left+left+iconSize+gap,bounds.top,draw.rcItem.right-rightPad,bounds.bottom};
-    SetTextColor(draw.hDC,colors.foreground);SelectObject(draw.hDC,font?font:GetStockObject(DEFAULT_GUI_FONT));
-    DrawTextW(draw.hDC,label.c_str(),int(label.size()),&labelRect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
+    const std::wstring visualLabel=label==L"Inactivity threshold"?L"Idle threshold":
+     label==L"Full-screen detection"?L"Full-screen":
+     label==L"Reminder deferral"?L"Deferral":label;
+    SelectObject(draw.hDC,font?font:GetStockObject(DEFAULT_GUI_FONT));
     SIZE extent{};GetTextExtentPoint32W(draw.hDC,status.c_str(),int(status.size()),&extent);
     const int badgePad=px(7),badgeWidth=extent.cx+badgePad*2,badgeHeight=std::max(px(18),rowHeight-px(3));
     RECT badge{draw.rcItem.right-rightPad-badgeWidth,cy-badgeHeight/2,draw.rcItem.right-rightPad,cy-badgeHeight/2+badgeHeight};
+    RECT labelRect{draw.rcItem.left+left+iconSize+gap,bounds.top,
+     std::max(draw.rcItem.left+left+iconSize+gap,badge.left-px(5)),bounds.bottom};
+    SetTextColor(draw.hDC,colors.foreground);
+    DrawTextW(draw.hDC,visualLabel.c_str(),int(visualLabel.size()),&labelRect,DT_SINGLELINE|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
     if(!colors.contrast){
      Gdiplus::GraphicsPath shape;roundedRect(shape,float(badge.left),float(badge.top),float(badge.right-badge.left),float(badge.bottom-badge.top),float(badgeHeight));
      const COLORREF wash=(enabled||active)?mix(formCardColor(),ink,colors.dark?22:10):mix(formCardColor(),colors.line,12);
