@@ -80,8 +80,9 @@ eye::updates::UpdateManifest transactionManifest(const EphemeralSigningKey&signe
     return manifest;
 }
 std::wstring asciiWide(const char*text);
-bool createGuiResourceMetadata(const char*directoryText,const char*portableDigest,const char*portableSizeText){
+bool createGuiResourceMetadata(const char*directoryText,const char*portableDigest,const char*portableSizeText,const char*versionText=nullptr){
     if(!directoryText||!portableDigest||!portableSizeText||!eye::updates::manifest_detail::lowerHex(portableDigest,64))return false;
+    const std::string version=versionText?versionText:"1.4.1";if(!eye::updates::manifest_detail::stableVersion(version))return false;
     char*end=nullptr;const unsigned long long portableSize=std::strtoull(portableSizeText,&end,10);
     if(!end||*end||!portableSize||portableSize>100ull*1024*1024)return false;
     const std::wstring directory=asciiWide(directoryText);
@@ -89,7 +90,7 @@ bool createGuiResourceMetadata(const char*directoryText,const char*portableDiges
     const wchar_t*names[]={L"EyeBreakReminder-UpdateManifest.json",L"EyeBreakReminder-UpdateManifest.sig",L"test-update-public-key.bin"};
     for(const auto*name:names)if(GetFileAttributesW((directory+L"\\"+name).c_str())!=INVALID_FILE_ATTRIBUTES)return false;
     EphemeralSigningKey signer;if(!signer.generate())return false;
-    auto manifest=transactionManifest(signer);if(manifest.assets.size()!=2)return false;
+    auto manifest=transactionManifest(signer,version);if(manifest.assets.size()!=2)return false;
     manifest.assets[0].size=100;manifest.assets[0].sha256=std::string(64,'a');
     manifest.assets[1].size=portableSize;manifest.assets[1].sha256=portableDigest;
     const bool written=writeSignedManifest(directory,signer,manifest);
@@ -401,6 +402,7 @@ int main(int argc,char**argv){
     if(argc==6&&std::string(argv[1])=="--verify-production-manifest")return verifyProductionManifestFiles(argv[2],argv[3],argv[4],argv[5]);
     if(argc==3&&std::string(argv[1])=="--hold-test-coordinator-mutex")return holdTestCoordinatorMutex(argv[2]);
     if(argc>1&&std::string(argv[1])=="--https-interruption")return runHttpsInterruption(argc,argv);
+    if(argc==6&&std::string(argv[1])=="--create-gui-resource-metadata")return createGuiResourceMetadata(argv[2],argv[3],argv[4],argv[5])?0:1;
     if(argc==5&&std::string(argv[1])=="--create-gui-resource-metadata")return createGuiResourceMetadata(argv[2],argv[3],argv[4])?0:1;
     if(argc==6&&std::string(argv[1])=="--sign-update-manifest")return signUpdateManifestForFiles(argv[2],argv[3],argv[4],argv[5])?0:1;
     if(argc==5&&std::string(argv[1])=="--sign-update-manifest")return signUpdateManifestForFiles(argv[2],argv[3],argv[4])?0:1;
