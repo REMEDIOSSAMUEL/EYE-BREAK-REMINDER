@@ -93,7 +93,9 @@ try {
         ForEach-Object { [EbrReminderFixture]::Text($_) })
       throw "$expected button unavailable on $($page.Name). Visible text: $($visible -join ' | ')"
     }
-    [void][EbrReminderFixture]::Send($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+    if (-not [EbrReminderFixture]::PostMessageW($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)) {
+      throw "Could not activate $expected on $($page.Name)."
+    }
   }
 } finally {
   if (-not $process.WaitForExit(20000)) { throw 'Installer did not exit after Finish.' }
