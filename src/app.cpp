@@ -1917,7 +1917,6 @@ public:
       DrawIconEx(draw->hDC,rect.left+(int(rect.right-rect.left)-size)/2,rect.top+(int(rect.bottom-rect.top)-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
      return TRUE;
     }
-     if(draw&&draw->CtlID==OVERVIEW_REMINDER_STATUS){a.paintOverviewReminderStatus(*draw);return TRUE;}
     return a.drawAccentSwatch(draw)?TRUE:FALSE;
    }
    case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));
@@ -1946,7 +1945,7 @@ public:
   case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/a.breakDpi);a.createBreakFonts(HIWORD(w));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
  static LRESULT CALLBACK mainProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;
   if(msg==a.activateMessage){a.showMain();return 0;}if(msg==a.quitMessage){a.exit();return 0;}if(msg==a.explorerMessage){a.addTray();a.updateTray();return 0;}
-  switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
+  switch(msg){case WM_DRAWITEM:{auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);if(draw&&draw->CtlID==OVERVIEW_REMINDER_STATUS){a.paintOverviewReminderStatus(*draw);return TRUE;}return FALSE;}case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
     case WM_SIZE:if(a.engine){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
     case WM_SIZING:if(!a.hidden&&a.renderTimerInterval>0&&(a.page==0||a.breakWindow)&&InterlockedExchange(&a.interactiveResize,1)==0)SetEvent(a.dueEvent);break;
     case WM_EXITSIZEMOVE:if(InterlockedExchange(&a.interactiveResize,0)!=0){SetEvent(a.dueEvent);a.refreshTimerDisplay();}a.updateRenderTimer();return 0;
