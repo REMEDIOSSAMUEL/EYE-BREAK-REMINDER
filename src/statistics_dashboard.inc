@@ -510,7 +510,7 @@
    const auto skipped=chartAccent(colors.workAccent);
    Gdiplus::SolidBrush completedBrush(chartAccent(colors.breakAccent));
    // The texture distinguishes outcomes even when both custom accents match.
-   Gdiplus::HatchBrush skippedBrush(Gdiplus::HatchStyle10Percent,skipped,fluent::color(formCardColor()));
+   Gdiplus::HatchBrush skippedBrush(Gdiplus::HatchStyleLightDownwardDiagonal,skipped,fluent::color(formCardColor()));
    Gdiplus::Pen skippedBorder(skipped,1.0f);
    Gdiplus::SolidBrush marker(fluent::color(colors.systemContrast?colors.focus:colors.foreground));
    for(int i=0;i<count;++i){
@@ -543,19 +543,31 @@
    }
   }
   const int labelTop=baseline+px(5);
-  const auto first=dashboardBucketName(buckets.front(),true),last=dashboardBucketName(buckets.back(),true);
   const auto flags=DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX;
-  if(count==1){
-   text(dc,first,{plot.left,labelTop,plot.right,client.bottom},smallFont,colors.foreground,flags|DT_CENTER);
-  }else{
-   const int center=(plot.left+plot.right)/2;
-   text(dc,first,{plot.left,labelTop,center,client.bottom},smallFont,colors.foreground,flags|DT_LEFT);
-   text(dc,last,{center,labelTop,plot.right,client.bottom},smallFont,colors.foreground,flags|DT_RIGHT);
+  const int labelLeft=client.left+inset,labelRight=client.right-inset;
+  const int labelGap=px(8);
+  auto tick=[&](int index,int maxWidth){
+   const auto caption=dashboardBucketName(buckets[std::size_t(index)],true);
+   const int first=plot.left+plotWidth*index/count,last=plot.left+plotWidth*(index+1)/count;
+   const int center=first+(last-first)/2;
+   const int width=std::min(maxWidth,measureWidth(item.hwndItem,caption,smallFont)+px(2));
+   const int left=std::clamp(center-width/2,labelLeft,labelRight-width);
+   return std::pair{caption,RECT{left,labelTop,left+width,client.bottom}};
+  };
+  auto paintTick=[&](const auto& value){
+   text(dc,value.first,value.second,smallFont,colors.foreground,flags|DT_CENTER);
+  };
+  const int available=labelRight-labelLeft;
+  const int endWidth=count==1?available:std::max(1,(available-labelGap)/2);
+  const auto firstTick=tick(0,endWidth);
+  paintTick(firstTick);
+  if(count>1){
+   const auto lastTick=tick(count-1,endWidth);
+   paintTick(lastTick);
    if(count>2){
-    const auto middle=dashboardBucketName(buckets[buckets.size()/2],true);
-    const int required=measureWidth(item.hwndItem,first,smallFont)+measureWidth(item.hwndItem,last,smallFont)+
-     2*measureWidth(item.hwndItem,middle,smallFont)+px(16);
-    if(plotWidth>required)text(dc,middle,{plot.left,labelTop,plot.right,client.bottom},smallFont,colors.foreground,flags|DT_CENTER);
+    const auto middleTick=tick(count/2,available);
+    if(middleTick.second.left>=firstTick.second.right+labelGap&&
+       middleTick.second.right+labelGap<=lastTick.second.left)paintTick(middleTick);
    }
   }
   RestoreDC(dc,saved);

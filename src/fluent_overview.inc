@@ -87,8 +87,10 @@ void refreshOverviewReminders(const Snapshot& snapshot) {
  value+=settings.fullscreenDetection?L"On":L"Off";
  value+=L"\nReminder deferral\t";
  value+=snapshot.pending?L"Deferred":L"Not deferred";
- if(windowText(label)!=value)SetWindowTextW(label,value.c_str());
+ if(windowText(label)!=value){
+  SetWindowTextW(label,value.c_str());
   InvalidateRect(label,nullptr,FALSE);
+ }
 }
  void paintOverviewReminderStatus(const DRAWITEMSTRUCT& draw){
   const auto value=windowText(draw.hwndItem);
@@ -327,9 +329,24 @@ void layoutOverview(int width,int height,int buttonHeight,Move move) {
  const auto col=pageColumn(width-scrollbar);
  const int top=pageContentTop()+px(14),gap=px(14),inset=px(16);
  const int line=px(22*textScale);
- const bool wide=col.width>=px(515+215*(textScale-1));
- const bool split=!wide&&col.width>=px(435*textScale);
- const int rightWidth=wide?std::max(px(208),col.width*33/100):split?(col.width-gap)/2:col.width;
+ const int reminderRowHeight=px(23*textScale);
+ const int reminderIconWidth=std::max(px(11),reminderRowHeight/2);
+ const int reminderRowSpacing=px(2)+reminderIconWidth+px(8)+px(5)+2*px(7)+px(2)+px(2);
+ const std::pair<const wchar_t*,const wchar_t*> reminderWidthSamples[]={
+  {L"Idle detection",L"Off"},{L"Idle threshold",L"15 min"},{L"Idle pause",L"Inactive"},
+  {L"Full-screen",L"Off"},{L"Deferral",L"Not deferred"}
+ };
+ int minimumDetailWidth=px(208);
+ const HWND reminderStatus=find(OVERVIEW_REMINDER_STATUS);
+ for(const auto& sample:reminderWidthSamples){
+  const int labelWidth=measureWidth(reminderStatus,sample.first,normalFont);
+  const int valueWidth=measureWidth(reminderStatus,sample.second,normalFont);
+  minimumDetailWidth=std::max(minimumDetailWidth,2*inset+reminderRowSpacing+labelWidth+valueWidth);
+ }
+ // Keep both the timer and the longest reminder label/value pair readable before placing them side by side.
+ const bool wide=col.width>=std::max(px(515+215*(textScale-1)),px(292+215*(textScale-1))+gap+minimumDetailWidth);
+ const bool split=!wide&&col.width>=std::max(px(435*textScale),2*minimumDetailWidth+gap);
+ const int rightWidth=wide?std::max(minimumDetailWidth,col.width*33/100):split?(col.width-gap)/2:col.width;
  const int timerWidth=wide?col.width-gap-rightWidth:col.width;
  const int detailWidth=rightWidth-2*inset;
  const int footerWidth=timerWidth-2*inset;
@@ -342,7 +359,7 @@ void layoutOverview(int width,int height,int buttonHeight,Move move) {
  const int valueHeight=px(42*textScale);
  const int todayHeight=inset*2+line*2+valueHeight+rateHeight+buttonHeight+px(20);
  const int reminderHeading=std::max(line,measureHeight(row(OVERVIEW_REMINDERS,headingFont),L"Intelligent reminders",detailWidth)+px(4));
- const int detailHeight=px(23*textScale)*5;
+ const int detailHeight=reminderRowHeight*5;
  const int reminderHeight=inset*2+reminderHeading+detailHeight+buttonHeight+px(12);
  const HWND status=row(TIMER_STATE,tabFont);
  const int statusHeight=std::max(px(29*textScale),measureHeight(status,

@@ -300,6 +300,25 @@ try {
           Capture "reminders-text-scale-$scale$suffix-focused"
           Stop-App
         }
+        if ($scale -eq 150) {
+          Open-App $theme 'text-scale-150-breakpoint' 790 700
+          $statusControl = Control 51
+          $settingsAction = Control 53
+          if (-not [EbrReminderFixture]::Focus($settingsAction)) { throw 'Could not focus the Overview reminder settings action.' }
+          $statusBounds = [EbrReminderFixture+Rect]::new()
+          $windowBounds = [EbrReminderFixture+Rect]::new()
+          Wait-For {
+            [EbrReminderFixture]::GetWindowRect($statusControl,[ref]$statusBounds) -and
+              [EbrReminderFixture]::GetWindowRect($script:main,[ref]$windowBounds) -and
+              $statusBounds.Top -ge $windowBounds.Top -and $statusBounds.Bottom -le $windowBounds.Bottom
+          } 'Overview reminder rows scroll fully into view near the 150 percent layout breakpoint'
+          $minimumReadableWidth = [Math]::Ceiling(215 * [EbrReminderFixture]::GetDpiForWindow($script:main) / 96.0)
+          if (($statusBounds.Right - $statusBounds.Left) -lt $minimumReadableWidth) {
+            throw 'Overview reminder rows are too narrow to show the labels and badges at 150 percent text scaling.'
+          }
+          Capture 'overview-reminders-text-scale-150-breakpoint'
+          Stop-App
+        }
       }
     } finally {
       if ($null -eq $oldScale) { $key.DeleteValue('TextScaleFactor',$false) }

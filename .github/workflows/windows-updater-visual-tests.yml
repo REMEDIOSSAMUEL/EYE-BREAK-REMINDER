@@ -60,6 +60,7 @@ jobs:
             }
           }
           "EBR_UPDATE_VISUAL_PACKAGE_ROOT=$root" >> $env:GITHUB_ENV
+          "EBR_UPDATE_VISUAL_VERSION=$expectedVersion" >> $env:GITHUB_ENV
       - uses: msys2/setup-msys2@66cd2cce69caa17b53920067426061ca1de3a884 # v2.32.0
         with:
           msystem: MINGW64
@@ -78,12 +79,20 @@ jobs:
         shell: pwsh
         run: |
           $ErrorActionPreference = 'Stop'
-          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'ebr-v160-updater-visual-predecessor')
-          $base = 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0'
+          $root = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'ebr-updater-visual-predecessor')
+          $tag = 'v1.6.0'
           $baseline = [ordered]@{
             'EyeBreakReminder.exe' = 'DC8C5F305366857225E727616F515D2EC133B9250B2C12A9BBF030DFDB1DBA66'
             'EyeBreakReminder-Setup-x64.exe' = 'D26BB44DAC093DA6FD27CCCD8CC7EF215EDE4732D23F17A904C131D6A62A029D'
           }
+          if ($env:EBR_UPDATE_VISUAL_VERSION -ceq '2.0.1') {
+            $tag = 'v2.0.0'
+            $baseline = [ordered]@{
+              'EyeBreakReminder.exe' = '620771B028A432CA6987722AB8D5CC6530ECDC9A21D57C38E39729B7315016AE'
+              'EyeBreakReminder-Setup-x64.exe' = 'AACED2CD7D458CBAF442979176E94A343EC5D1AE574F757A1F909329CE6C4591'
+            }
+          }
+          $base = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/$tag"
           foreach ($name in $baseline.Keys) {
             $path = Join-Path $root.FullName $name
             # Keep the exact release asset and digest check while avoiding stale signed redirects.
@@ -100,7 +109,7 @@ jobs:
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: eye-break-reminder-v2.0.0-updater-ui-${{ github.run_id }}
+          name: eye-break-reminder-updater-ui-${{ github.run_id }}
           path: |
             build/v1.4.0-updater-evidence/*.png
             build/v1.4.0-updater-evidence/updater-acceptance-results.json

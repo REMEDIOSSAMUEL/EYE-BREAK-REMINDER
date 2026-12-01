@@ -753,7 +753,7 @@ public:
    if(state.kind==UpdateModalKind::Choice){m.sectionHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Installation options",inner)+modalDpiPx(state,4));const int radioWidth=std::max(80,inner-modalDpiPx(state,34));m.preserveHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Preserve my settings (Recommended)",radioWidth)+modalDpiPx(state,8));m.cleanHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.normalFont,L"Clean install — reset previous settings",radioWidth)+modalDpiPx(state,8));fixed+=m.sectionHeight+m.preserveHeight+m.cleanHeight+m.gap;
     if(!state.releaseNotes.empty()){m.notesLabelHeight=std::max(modalDpiPx(state,22),modalMeasureText(state,state.normalFont,L"Release notes",inner)+modalDpiPx(state,4));fixed+=m.notesLabelHeight+m.gap;int room=std::max(0,maxHeight-fixed);m.notesHeight=std::min(modalDpiPx(state,170),room);if(room>=modalDpiPx(state,50))m.notesHeight=std::max(modalDpiPx(state,50),m.notesHeight);fixed+=m.notesHeight;}
     }else if(state.kind==UpdateModalKind::CleanInstall){const int checkboxWidth=std::max(80,inner-modalDpiPx(state,34));m.cleanHeight=std::max(modalDpiPx(state,36),modalMeasureText(state,state.normalFont,L"Also delete existing history and statistics",checkboxWidth)+modalDpiPx(state,10));fixed+=m.cleanHeight+m.gap;
-    }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"Ready to install. The download is complete and its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,20);fixed+=m.progressHeight+m.gap;}
+    }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"The package is verified. Its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,14);fixed+=m.progressHeight+m.gap;}
    m.height=std::clamp(fixed,modalDpiPx(state,180),std::max(modalDpiPx(state,180),maxHeight));return m;
   }
   static void layoutModal(UpdateModalState&state){if(!state.window)return;RECT client{};GetClientRect(state.window,&client);const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);RECT work{};MONITORINFO info{};info.cbSize=sizeof(info);if(GetMonitorInfoW(MonitorFromWindow(state.window,MONITOR_DEFAULTTONEAREST),&info))work=info.rcWork;const int maxHeight=std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,80));ModalMetrics m=modalMetrics(state,width,maxHeight);int y=pad;MoveWindow(state.heading,pad,y,inner,m.headingHeight,TRUE);y+=m.headingHeight+gap;MoveWindow(state.body,pad,y,inner,m.bodyHeight,TRUE);y+=m.bodyHeight+gap;
@@ -791,8 +791,9 @@ public:
     case WM_DPICHANGED:{state->dpi=HIWORD(w);modalCreateFonts(*state);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(child==state->heading?state->headingFont:state->normalFont),TRUE);auto*r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(*state);return TRUE;}
     case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
      if(done){
-      const wchar_t* heading=ok?L"Ready to install":state->download->cancelled?L"Download cancelled":L"Download failed";
+      const wchar_t* heading=ok?L"Ready to install.":state->download->cancelled?L"Download cancelled":L"Download failed.";
       if(state->headingText!=heading){state->headingText=heading;SetWindowTextW(state->heading,heading);}
+      if(!ok&&IsWindowVisible(state->progressBar))ShowWindow(state->progressBar,SW_HIDE);
      }
      if(state->bodyText!=status){state->bodyText=std::move(status);SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);}
      if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);}return TRUE;}return FALSE;
@@ -837,8 +838,9 @@ public:
    return state.result!=IDCANCEL;
   }  static std::wstring progressText(const DownloadDialogState&state){
    std::lock_guard<std::mutex>lock(state.mutex);if(state.done.load()){
-    if(state.result.ok)return L"Ready to install. The download is complete and its SHA-256 digest matches GitHub.\n\nDownloaded: "+updates::presentation::formatDataSize(state.progress.received)+L" / "+updates::presentation::formatDataSize(state.progress.total)+L" (100%)\n\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";
-    return (state.result.cancelled?L"Download cancelled. ":L"Download failed. ")+wide(state.result.error)+L"\n\nThe currently installed application and its settings are unchanged.";
+    if(state.result.ok)return L"The package is verified. Its SHA-256 digest matches GitHub.\n\nDownloaded: "+updates::presentation::formatDataSize(state.progress.received)+L" / "+updates::presentation::formatDataSize(state.progress.total)+L" (100%)\n\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";
+    const auto reason=state.result.error.empty()?L"The download was stopped before verification.":wide(state.result.error);
+    return reason+L"\n\nThe currently installed application and its settings are unchanged.";
    }
     const auto p=state.progress;std::wstring text=state.cancelled.load()?L"Cancelling download…":state.phase+L"…";text+=L"\n\nDownloaded: "+updates::presentation::formatDataSize(p.received)+L" / "+updates::presentation::formatDataSize(p.total);
    if(p.total)text+=L" ("+std::to_wstring(std::min<std::uint64_t>(100,p.received*100/p.total))+L"%)";
@@ -847,7 +849,7 @@ public:
   }
   std::wstring releaseNotes(const std::string&notes){return updates::presentation::markdownPlainText(wide(notes));}
    UpdateChoiceResult showUpdateChoice(const updates::ReleaseDetails&release,const updates::SelectedAsset&asset,bool ready){
-    UpdateModalState state;state.owner=this;state.kind=UpdateModalKind::Choice;state.ready=ready;state.headingText=L"Eye Break Reminder Update Available";state.bodyText=L"Current version: "+installedVersion()+L"\nAvailable version: "+wide(release.tag)+L"\nDownload size: "+updates::presentation::formatDataSize(asset.asset.size)+L"\n\nA newer stable version of Eye Break Reminder is available.";
+    UpdateModalState state;state.owner=this;state.kind=UpdateModalKind::Choice;state.ready=ready;state.headingText=L"Eye Break Reminder Update Available";state.bodyText=L"Current version: "+installedVersion()+L"\nAvailable version: "+wide(release.tag)+L"\nDownload size: "+updates::presentation::formatDataSize(asset.asset.size);
     if(ready)state.bodyText+=L"\n\nThe update has already been downloaded and verified.";
     state.releaseNotes=releaseNotes(release.notes);state.releaseUrl=wide(release.releaseUrl);state.primaryText=ready?L"Install Update":L"Download && Install";
     if(!runUpdateModal(state)){
@@ -1532,7 +1534,7 @@ public:
  void trayMenu(POINT anchor){
   if(IsWindowVisible(trayMenuOwner))return;
   auto s=engine->snapshot();HMENU menu=CreatePopupMenu();if(!menu)return;
-  AppendMenuW(menu,MF_STRING,1,L"Open Eye Break Reminder");AppendMenuW(menu,MF_STRING,2,s.paused?L"Resume timer":L"Pause timer");AppendMenuW(menu,MF_STRING|(s.phase==Phase::Break?MF_GRAYED:0),3,L"Take a break now");AppendMenuW(menu,MF_STRING|(settings.alarm?MF_CHECKED:0),4,settings.alarm?L"Alarm on":L"Alarm muted");AppendMenuW(menu,MF_STRING,5,L"Settings");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,6,L"Exit");
+  AppendMenuW(menu,MF_STRING,1,L"Open Eye Break Reminder");AppendMenuW(menu,MF_STRING,2,s.paused?L"Resume timer":L"Pause timer");AppendMenuW(menu,MF_STRING|(s.phase==Phase::Break?MF_GRAYED:0),3,L"Take a break now");AppendMenuW(menu,MF_STRING,4,settings.alarm?L"Mute alarm":L"Unmute alarm");AppendMenuW(menu,MF_STRING,5,L"Settings");AppendMenuW(menu,MF_SEPARATOR,0,nullptr);AppendMenuW(menu,MF_STRING,6,L"Exit");
   // Capture the icon bounds before foreground activation closes the overflow panel.
   NOTIFYICONIDENTIFIER identity{};identity.cbSize=sizeof(identity);identity.hWnd=main;identity.uID=trayData.uID;
   RECT iconBounds{};bool haveIcon=SUCCEEDED(Shell_NotifyIconGetRect(&identity,&iconBounds));
@@ -1906,7 +1908,7 @@ public:
     auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);
     if(draw&&draw->CtlID==ABOUT_ICON){
      const RECT& rect=draw->rcItem;
-      const int size=std::max(1,std::min(a.px(34),int(rect.bottom-rect.top)-a.px(8)));
+      const int size=std::max(1,std::min(a.px(34),int(rect.bottom-rect.top)-a.px(2)));
      FillRect(draw->hDC,&rect,a.formCardBrush);
       if(!a.colors.contrast){
        Gdiplus::Graphics graphics(draw->hDC);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
@@ -2020,7 +2022,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
   bool authorizedUpdateStart=false;
   if(arguments){
 #ifdef EYEBREAK_TEST_BUILD
-   if(argumentCount==2&&(wcscmp(arguments[1],L"--test-coordinator-success")==0||wcscmp(arguments[1],L"--test-coordinator-failure")==0)){const bool success=wcscmp(arguments[1],L"--test-coordinator-success")==0;LocalFree(arguments);return updates::runCoordinatorVisualFixture(success);}
+   if((argumentCount==2||argumentCount==3)&&(wcscmp(arguments[1],L"--test-coordinator-success")==0||wcscmp(arguments[1],L"--test-coordinator-failure")==0)){
+    const bool success=wcscmp(arguments[1],L"--test-coordinator-success")==0;
+    const bool dark=argumentCount==2||wcscmp(arguments[2],L"light")!=0;
+    LocalFree(arguments);return updates::runCoordinatorVisualFixture(success,dark);
+   }
 #endif
    if(argumentCount>=2&&wcscmp(arguments[1],L"--update-coordinator")==0){int result=argumentCount==3?updates::runCoordinator(arguments[2]):2;LocalFree(arguments);return result;}
    if(argumentCount>=2&&wcscmp(arguments[1],L"--update-recover")==0){

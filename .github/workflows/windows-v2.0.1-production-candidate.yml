@@ -82,7 +82,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [fluent, statistics, intelligent-reminders, forced-colors, established-resource-soak]
+        scope: [fluent, statistics, intelligent-reminders, forced-colors, installer, established-resource-soak]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -125,7 +125,7 @@ jobs:
         shell: pwsh
         run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath candidate/release/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-v201-candidate-evidence"
       - name: Capture installer pages from the exact candidate
-        if: matrix.scope == 'fluent'
+        if: matrix.scope == 'installer'
         shell: pwsh
         run: ./tests/windows_installer_visual_preview.ps1 -InstallerPath candidate/release/EyeBreakReminder-Setup-x64.exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-v201-candidate-evidence/installer"
       - name: Verify intelligent reminder regression coverage

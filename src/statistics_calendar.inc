@@ -62,7 +62,8 @@
   const int cardPad=calendarPx(10),cardWidth=std::max(7,width-2*cardPad);
   const int line=calendarPx(std::max(23.0,23.0*textScale));
   const int buttonHeight=calendarPx(std::max(33.0,28.0*textScale));
-  const int cellHeight=2*line,cellGap=calendarPx(3);
+  const int activityInset=calendarPx(4);
+  const int cellHeight=2*line+activityInset,cellGap=calendarPx(3);
   const int navArrow=std::min(calendarPx(40*std::sqrt(textScale)),std::max(calendarPx(30),width/9));
   const int todayWidth=std::min(calendarPx(76*std::sqrt(textScale)),std::max(calendarPx(56),width/4));
   const int dateHeight=std::max(line,measureHeight(calendar.dateTitle,windowText(calendar.dateTitle),cardWidth));
@@ -292,7 +293,7 @@
    counts=std::to_wstring(calendar.completed[index])+L"/"+std::to_wstring(calendar.skipped[index]);
   if(!counts.empty()){
    RECT lower=box;lower.top=top.bottom;
-    lower.bottom=std::max(lower.top,lower.bottom-calendarPx(5));
+   lower.bottom=std::max(lower.top,lower.bottom-calendarPx(9));
    SelectObject(draw.hDC,body);
    SetTextColor(draw.hDC,countInk);
    DrawTextW(draw.hDC,counts.c_str(),-1,&lower,DT_SINGLELINE|DT_CENTER|DT_VCENTER|DT_NOPREFIX|DT_END_ELLIPSIS);
@@ -304,9 +305,10 @@
     const int full=std::min(inner,std::max(calendarPx(12),inner*std::min(total,4)/4));
     const int segment=std::max(1,(full-calendarPx(3))/2),barHeight=std::max(1,calendarPx(2));
     const int start=box.left+(int(box.right-box.left)-full)/2;
-    const int barY=box.bottom-calendarPx(5);
-    const COLORREF doneInk=colors.systemContrast?GetSysColor(COLOR_HIGHLIGHT):(colors.dark?RGB(133,224,191):RGB(13,104,77));
-    const COLORREF skippedInk=colors.systemContrast?GetSysColor(COLOR_HIGHLIGHT):(colors.dark?RGB(251,203,122):RGB(124,77,9));
+    const int barY=box.bottom-calendarPx(8);
+    const auto systemInk=GetSysColor(selected||pressed?COLOR_HIGHLIGHTTEXT:COLOR_WINDOWTEXT);
+    const COLORREF doneInk=colors.systemContrast?systemInk:(colors.dark?RGB(133,224,191):RGB(13,104,77));
+    const COLORREF skippedInk=colors.systemContrast?systemInk:(colors.dark?RGB(251,203,122):RGB(124,77,9));
     const auto adjusted=[&](COLORREF candidate){
      if(colors.systemContrast)return fluent::color(candidate);
      return fluent::color(nativeColor(theme::readableAccentText(themeColor(candidate),themeColor(formCardColor()),3.0)));
@@ -319,7 +321,6 @@
     Gdiplus::Pen skippedPen(adjusted(skippedInk),float(std::max(1,calendarPx(1))));
     skippedPen.SetDashStyle(Gdiplus::DashStyleDash);
     if(calendar.skipped[index])graphics.DrawPath(&skippedPen,&skipped);
-    else if(!colors.systemContrast){Gdiplus::Pen quiet(fluent::color(mix(formCardColor(),colors.line,30)),float(std::max(1,calendarPx(1))));graphics.DrawPath(&quiet,&skipped);}
    }
   if(focused&&colors.systemContrast){
    RECT focus=box;InflateRect(&focus,-calendarPx(2),-calendarPx(2));
@@ -422,7 +423,7 @@
    calendar.cell[i]=create(L"BUTTON",L"",BS_OWNERDRAW,CAL_CELL+i);
    if(calendar.cell[i])update_accessibility::attach(calendar.cell[i],update_accessibility::Kind::Button);
   }
-  calendar.legend=create(L"STATIC",L"* Today   \x00b7   ( ) Outside month   \x00b7   \x2013 Future date\nCounts show completed / skipped or interrupted",SS_LEFT|SS_NOPREFIX);
+  calendar.legend=create(L"STATIC",L"* Today   \x00b7   ( ) Outside month   \x00b7   \x2013 Future date\nCompleted / skipped or interrupted (solid / dashed)",SS_LEFT|SS_NOPREFIX);
   calendar.dateTitle=create(L"STATIC",L"",SS_LEFT|SS_NOPREFIX);
   calendar.details=create(L"STATIC",L"",SS_LEFT|SS_NOPREFIX);
   calendar.list=create(WC_LISTVIEWW,L"Recorded eye breaks for selected date",WS_TABSTOP|LVS_REPORT|LVS_OWNERDATA|LVS_SINGLESEL|LVS_SHOWSELALWAYS|LVS_NOSORTHEADER,CAL_LIST);
