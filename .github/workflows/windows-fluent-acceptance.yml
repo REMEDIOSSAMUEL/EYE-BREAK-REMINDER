@@ -57,21 +57,22 @@ jobs:
       - name: Download and verify the exact published predecessor
         shell: pwsh
         run: |
-          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v160"
+          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v200"
           $exe = Join-Path $directory.FullName 'EyeBreakReminder.exe'
           # A distinct request avoids reuse of an expired cached signed redirect.
-          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.0/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Invoke-WebRequest $releaseUrl -OutFile $exe
-          if ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne 'dc8c5f305366857225e727616f515d2ec133b9250b2c12a9bbf030dfdb1dba66') {
-            throw 'Exact published v1.6.0 executable digest mismatch.'
+          if ((Get-Item -LiteralPath $exe).Length -ne 2820608 -or
+              (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne '620771b028a432ca6987722ab8d5cc6530ecdc9a21d57c38e39729b7315016ae') {
+            throw 'Exact published v2.0.0 executable identity mismatch.'
           }
-      - name: Capture published v1.6.0 on the disposable desktop
+      - name: Capture published v2.0.0 on the disposable desktop
         shell: pwsh
-        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v160/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v1.6.0" -PublishedBaseline
+        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v200/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.0" -PublishedV200
       - name: Check the successor on the same desktop
         if: success() || failure()
         shell: pwsh
-        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.0-development"
+        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.1-development"
       - name: Capture development installer pages
         if: success() || failure()
         shell: pwsh
@@ -102,7 +103,7 @@ jobs:
         run: |
           $exe = 'successor/EyeBreakReminder.exe'
           $evidence = Join-Path $env:RUNNER_TEMP 'fluent-intelligent-evidence'
-          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedVersion 2.0.0 -ReminderCycles 5
+          & ./tests/windows_intelligent_reminders_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedVersion (Get-Content VERSION -Raw).Trim() -ReminderCycles 5
           $report = Get-Content -LiteralPath (Join-Path $evidence 'acceptance.json') -Raw | ConvertFrom-Json
           $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
           if ($report.Status -cne 'PASS' -or $report.SHA256 -cne $hash) {

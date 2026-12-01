@@ -36,9 +36,10 @@ jobs:
           $ErrorActionPreference = 'Stop'
           $names = @('EyeBreakReminder.exe', 'EyeBreakReminder-Setup-x64.exe')
           $root = if ($env:FROZEN_PROVENANCE -ceq 'true') { 'package/release' } else { 'package' }
+          $expectedVersion = (Get-Content VERSION -Raw).Trim()
           if ($env:FROZEN_PROVENANCE -ceq 'true') {
             $provenance = Get-Content package/candidate-evidence/candidate-provenance.json -Raw | ConvertFrom-Json
-            if ($provenance.Status -cne 'PASS' -or $provenance.Version -cne '2.0.0' -or
+            if ($provenance.Status -cne 'PASS' -or $provenance.Version -cne $expectedVersion -or
                 $provenance.SourceCommit -cne $env:GITHUB_SHA -or $provenance.RunId -cne $env:GITHUB_RUN_ID -or
                 $provenance.Branch -cne $env:GITHUB_REF_NAME -or $provenance.Repository -cne $env:GITHUB_REPOSITORY) {
               throw 'Wrong frozen candidate provenance.'
@@ -54,7 +55,7 @@ jobs:
           }
           foreach ($name in $names) {
             $version = (Get-Item -LiteralPath (Join-Path $root $name)).VersionInfo
-            if ($version.ProductVersion -cne '2.0.0' -or $version.FileVersion -cne '2.0.0.0') {
+            if ($version.ProductVersion -cne $expectedVersion -or $version.FileVersion -cne "$expectedVersion.0") {
               throw "Unexpected version metadata for $name."
             }
           }

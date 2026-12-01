@@ -673,8 +673,14 @@ try{
   $visualScenario=$Scenario-in@('VisualHotfix','VisualFluent')
   if($visualScenario){
     $baselineVersion=if($Scenario-eq'VisualFluent'){'1.6.0'}else{'1.4.1'}
-    $visualVersion=if($Scenario-eq'VisualFluent'){'2.0.0'}else{'1.4.2'}
-    $fixtureVersion=if($Scenario-eq'VisualFluent'){'2.0.1'}else{'1.4.3'}
+    if($Scenario-eq'VisualFluent'){
+      $visualVersion=(Get-Content -LiteralPath (Join-Path $PSScriptRoot '../VERSION') -Raw).Trim()
+      $versionParts=$visualVersion.Split('.')
+      if($versionParts.Count-ne3-or$versionParts[0]-notmatch'^\d+$'-or$versionParts[1]-notmatch'^\d+$'-or$versionParts[2]-notmatch'^\d+$'){
+        throw 'The Fluent updater visual fixture requires a three-part numeric product version.'
+      }
+      $fixtureVersion="$($versionParts[0]).$($versionParts[1]).$([int]$versionParts[2]+1)"
+    }else{$visualVersion='1.4.2';$fixtureVersion='1.4.3'}
     foreach($file in @($BaselineInstaller,$BaselineExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$baselineVersion) "v$baselineVersion baseline file version" $file }
     foreach($file in @($UpdateInstaller,$UpdateExecutable)){ Assert ((Get-Item -LiteralPath $file).VersionInfo.ProductVersion-ceq$visualVersion) "v$visualVersion candidate file version" $file }
   }else{Assert ((Get-Item -LiteralPath $BaselineInstaller).VersionInfo.ProductVersion-eq'1.4.0') 'baseline installer file version';Assert ((Get-Item -LiteralPath $UpdateInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'test update installer file version';Assert ((Get-Item -LiteralPath $UpdateExecutable).VersionInfo.ProductVersion-eq'1.4.1') 'test update standalone file version';Assert ((Get-Item -LiteralPath $FailingInstaller).VersionInfo.ProductVersion-eq'1.4.1') 'controlled failing installer has the expected version resource'}

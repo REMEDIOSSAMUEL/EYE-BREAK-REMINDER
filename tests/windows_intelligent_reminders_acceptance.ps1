@@ -3,7 +3,7 @@ param(
   [Parameter(Mandatory)][string]$EvidenceDirectory,
   [ValidateRange(5,110)][int]$ReminderCycles = 6,
   [ValidateRange(2,12)][int]$IdleCycles = 2,
-  [ValidateSet('1.5.0','1.6.0','2.0.0')][string]$ExpectedVersion = '1.5.0',
+  [ValidateSet('1.5.0','1.6.0','2.0.0','2.0.1')][string]$ExpectedVersion = '1.5.0',
   [switch]$Baseline
 )
 $ErrorActionPreference = 'Stop'

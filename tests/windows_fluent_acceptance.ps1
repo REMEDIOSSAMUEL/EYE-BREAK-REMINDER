@@ -1,7 +1,8 @@
 param(
   [Parameter(Mandatory)][string]$ExecutablePath,
   [Parameter(Mandatory)][string]$EvidenceDirectory,
-  [switch]$PublishedBaseline
+  [switch]$PublishedBaseline,
+  [switch]$PublishedV200
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -14,7 +15,11 @@ if (-not $evidence.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase
 $exe = (Resolve-Path -LiteralPath $ExecutablePath).Path
 $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
 $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
-if ($PublishedBaseline) {
+if ($PublishedV200) {
+  if ($version -cne '2.0.0' -or $hash -cne '620771b028a432ca6987722ab8d5cc6530ecdc9a21d57c38e39729b7315016ae') {
+    throw 'Published v2.0.0 baseline executable identity does not match.'
+  }
+} elseif ($PublishedBaseline) {
   if ($version -cne '1.6.0' -or $hash -cne 'dc8c5f305366857225e727616f515d2ec133b9250b2c12a9bbf030dfdb1dba66') {
     throw 'Published baseline executable identity does not match.'
   }
@@ -106,6 +111,27 @@ function Capture([string]$Name,[IntPtr]$Root=$script:main) {
   } finally { $graphics.Dispose(); $image.Dispose() }
 }
 
+function Capture-ScreenWindow([string]$Name,[IntPtr]$Root) {
+  Wait-For { [EbrReminderFixture]::IsWindowVisible($Root) } "visible native window for $Name"
+  Start-Sleep -Milliseconds 250
+  $rect = [EbrReminderFixture+Rect]::new()
+  if (-not [EbrReminderFixture]::GetWindowRect($Root,[ref]$rect)) { throw "Bounds unavailable: $Name" }
+  $width = $rect.Right-$rect.Left
+  $height = $rect.Bottom-$rect.Top
+  if ($width -lt 80 -or $height -lt 40) { throw "Unexpected window bounds for $Name ($width x $height)." }
+  $image = [Drawing.Bitmap]::new($width,$height)
+  $graphics = [Drawing.Graphics]::FromImage($image)
+  try {
+    $graphics.CopyFromScreen($rect.Left,$rect.Top,0,0,$image.Size)
+    $colors = [Collections.Generic.HashSet[int]]::new()
+    for ($y=2; $y -lt $image.Height; $y+=5) {
+      for ($x=2; $x -lt $image.Width; $x+=5) { $null = $colors.Add($image.GetPixel($x,$y).ToArgb()) }
+    }
+    if ($colors.Count -lt 6) { throw "Rendered window appears blank: $Name" }
+    $image.Save((Join-Path $evidence "$Name.png"),[Drawing.Imaging.ImageFormat]::Png)
+  } finally { $graphics.Dispose(); $image.Dispose() }
+}
+
 function Sample([string]$Stage) {
   $app.Refresh()
   $cpu = $app.TotalProcessorTime.TotalMilliseconds
@@ -174,15 +200,16 @@ try {
     $mode = if ($theme -eq 2) {'dark'} else {'light'}
     Open-App $theme $mode
     Capture "$mode-overview"
-    if (-not $PublishedBaseline -and ([EbrReminderFixture]::Text((Control 48)) -cne '2' -or [EbrReminderFixture]::Text((Control 54)) -cne 'Completed breaks')) {
+    if (-not ($PublishedBaseline -or $PublishedV200) -and ([EbrReminderFixture]::Text((Control 48)) -cne '2' -or [EbrReminderFixture]::Text((Control 54)) -cne 'Completed breaks')) {
       throw 'Today does not reconcile with the three synthetic outcomes.'
     }
-    if (-not $PublishedBaseline) {
+    if (-not ($PublishedBaseline -or $PublishedV200)) {
       $reminderRows = [EbrReminderFixture]::Text((Control 51))
-      foreach ($expected in @('Idle detection','Off','Inactivity threshold','15 min','Idle pause','Inactive',
+      foreach ($expected in @('Idle detection','Off','Inactivity threshold','Idle pause','Inactive',
           'Full-screen detection','Reminder deferral','Not deferred')) {
         if (-not $reminderRows.Contains($expected)) { throw "Overview reminder status is missing '$expected'." }
       }
+      if ($reminderRows -notmatch 'Inactivity threshold\s+\d+ min') { throw 'Overview reminder status has no configured inactivity threshold.' }
     }
     if ($theme -eq 2) { Sample 'visible-countdown' }
     if (-not [EbrReminderFixture]::Focus((Control 20))) { throw 'Could not focus Pause.' }
@@ -194,7 +221,7 @@ try {
     for ($id=130;$id -le 134;$id++) {
       Click $id
       Capture "$mode-settings-$id"
-      if (-not $PublishedBaseline -and $id -eq 130) {
+      if (-not ($PublishedBaseline -or $PublishedV200) -and $id -eq 130) {
         if (-not [EbrReminderFixture]::Focus((Control 100))) { throw 'Interval input did not receive keyboard focus.' }
         Capture "$mode-settings-input-focused"
       }
@@ -222,6 +249,12 @@ try {
       $null = [EbrReminderFixture]::PostMessageW($main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)
       Wait-For { -not [EbrReminderFixture]::IsWindowVisible($main) } 'close to tray'
       Sample 'tray-hidden'
+      $menuAnchor = [IntPtr]((120 -shl 16) -bor 120)
+      $null = [EbrReminderFixture]::PostMessageW($main,0x8001,$menuAnchor,[IntPtr]0x007B)
+      Wait-For { (Find-Window '#32768') -ne [IntPtr]::Zero } 'native tray menu'
+      Capture-ScreenWindow 'dark-tray-menu' (Find-Window '#32768')
+      [EbrReminderFixture]::PressKey(0x1B)
+      Wait-For { (Find-Window '#32768') -eq [IntPtr]::Zero } 'native tray menu dismissal'
       for ($cycle=0;$cycle -lt 10;$cycle++) {
         $null = [EbrReminderFixture]::PostMessageW($main,$showId,[IntPtr]::Zero,[IntPtr]::Zero)
         Wait-For { [EbrReminderFixture]::IsWindowVisible($main) } 'restore from tray'
@@ -232,7 +265,7 @@ try {
     }
     Stop-App
   }
-  if (-not $PublishedBaseline) {
+  if (-not ($PublishedBaseline -or $PublishedV200)) {
     $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
     $oldScale = $key.GetValue('TextScaleFactor')
     $oldKind = if ($null -ne $oldScale) { $key.GetValueKind('TextScaleFactor') }
