@@ -57,11 +57,22 @@ try {
       $image.Save((Join-Path $evidence "$($page.Name).png"),[Drawing.Imaging.ImageFormat]::Png)
     } finally { $graphics.Dispose(); $image.Dispose() }
     if ($page.Name -ne '03-components') {
-      $next = @($children | Where-Object {
-        [EbrReminderFixture]::Class($_) -eq 'Button' -and
-        [EbrReminderFixture]::Text($_) -match '(?i)^\s*&?Next\s*>?\s*$'
-      } | Select-Object -First 1)
-      if (-not $next.Count) { throw "Next button unavailable on $($page.Name)." }
+      $watch.Restart()
+      do {
+        $next = @([EbrReminderFixture]::Children($window) | Where-Object {
+          [EbrReminderFixture]::IsWindowVisible($_) -and
+          [EbrReminderFixture]::Class($_) -eq 'Button' -and
+          [EbrReminderFixture]::Text($_) -match '(?i)^\s*&?Next\s*>?\s*$'
+        } | Select-Object -First 1)
+        if ($next.Count) { break }
+        Start-Sleep -Milliseconds 100
+      } while ($watch.Elapsed.TotalSeconds -lt 10)
+      if (-not $next.Count) {
+        $visible = @([EbrReminderFixture]::Children($window) |
+          Where-Object { [EbrReminderFixture]::IsWindowVisible($_) } |
+          ForEach-Object { [EbrReminderFixture]::Text($_) })
+        throw "Next button unavailable on $($page.Name). Visible text: $($visible -join ' | ')"
+      }
       [void][EbrReminderFixture]::Send($next[0],0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
     }
   }
