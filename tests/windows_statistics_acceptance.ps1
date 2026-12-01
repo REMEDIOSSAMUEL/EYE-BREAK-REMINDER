@@ -512,7 +512,14 @@ try {
     Capture "$($visualTheme.Name)-multi-day-dashboard"
     Click 1024
     $cal = Calendar
-    if ($now.Day -le 7) { Click 5100 $cal }
+    if ($now.Day -le 7) {
+      Click 5100 $cal
+      $lastMonthDay = $now.Date.AddDays(-$now.Day)
+      $monthStart = $lastMonthDay.AddDays(1-$lastMonthDay.Day)
+      $mondayOffset = ([int]$monthStart.DayOfWeek + 6) % 7
+      Click (5120 + $mondayOffset + $lastMonthDay.Day - 1) $cal
+    }
+    Check ((Calendar-Rows $cal) -gt 0) "$($visualTheme.Name) multi-day calendar shows selected-day records"
     Capture "$($visualTheme.Name)-multi-day-calendar" $cal
     Stop-App
   }
