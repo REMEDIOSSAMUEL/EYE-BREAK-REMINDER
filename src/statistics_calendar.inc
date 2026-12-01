@@ -256,7 +256,7 @@
     roundedRect(shape,float(box.left+1),float(box.top+1),float(box.right-box.left-2),float(box.bottom-box.top-2),float(calendarPx(11)));
     Gdiplus::SolidBrush brush(fluent::color(fill));
     if(selected||hot||pressed)graphics.FillPath(&brush,&shape);
-    if(selected){
+    if(selected&&!focused){
      Gdiplus::Pen selectedEdge(outline(colors.workAccent),float(calendarPx(1)));
      graphics.DrawPath(&selectedEdge,&shape);
     }
@@ -315,9 +315,7 @@
   FillRect(draw.hdc,&bounds,surfaceBrush);
   const auto edge=static_cast<HBRUSH>(GetStockObject(DC_BRUSH));
   SetDCBrushColor(draw.hdc,colors.line);
-  const RECT right{bounds.right-1,bounds.top,bounds.right,bounds.bottom};
   const RECT bottom{bounds.left,bounds.bottom-1,bounds.right,bounds.bottom};
-  FillRect(draw.hdc,&right,edge);
   FillRect(draw.hdc,&bottom,edge);
   SelectObject(draw.hdc,calendar.font?calendar.font:GetStockObject(DEFAULT_GUI_FONT));
   SetTextColor(draw.hdc,colors.foreground);
