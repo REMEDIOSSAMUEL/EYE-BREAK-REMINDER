@@ -102,7 +102,7 @@ public static class EbrMotion {
     return WritePreference(0x1043,0,enabled ? new IntPtr(1) : IntPtr.Zero,2);
   }
   public static bool SetDragFullWindows(bool enabled) {
-    return WritePreference(0x0025,0,enabled ? new IntPtr(1) : IntPtr.Zero,2);
+    return WritePreference(0x0025,enabled ? 1u : 0u,IntPtr.Zero,2);
   }
   [DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr window, int bar);
   [StructLayout(LayoutKind.Sequential)] public struct ClientBounds { public int Left, Top, Right, Bottom; }
@@ -280,6 +280,10 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
       if ($dragFullWindows -eq 0) {
         if (-not [EbrMotion]::SetDragFullWindows($true)) { throw 'Could not enable live window contents for the disposable resize capture.' }
         $dragFullWindowsChanged = $true
+        $applied = 0
+        if (-not [EbrMotion]::ReadPreference(0x0026,0,[ref]$applied,0) -or $applied -eq 0) {
+          throw 'The disposable runner did not apply live window contents for resizing.'
+        }
       }
     }
     if ($ffmpeg) {
@@ -450,9 +454,15 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
                       ($drag.FinalSize.Height -ne $drag.InitialSize.Height -and $drag.FinalSize.ClientHeight -ne $drag.InitialSize.ClientHeight)
       $drag.Status = if ($changed.Count) { 'Verified' } elseif ($finalChanged) { 'Changed after drag release only' } else { 'Window and client dimensions did not change' }
     }
-    if ($dragFullWindowsChanged) {
-      if (-not [EbrMotion]::SetDragFullWindows($dragFullWindows -ne 0)) { throw 'Could not restore the disposable runner drag-full-windows preference.' }
-      $dragFullWindowsChanged = $false
+    if ($Resize) {
+      if ($dragFullWindowsChanged) {
+        if (-not [EbrMotion]::SetDragFullWindows($dragFullWindows -ne 0)) { throw 'Could not restore the disposable runner drag-full-windows preference.' }
+        $dragFullWindowsChanged = $false
+      }
+      $restoredPreference = 0
+      if (-not [EbrMotion]::ReadPreference(0x0026,0,[ref]$restoredPreference,0) -or $restoredPreference -ne $dragFullWindows) {
+        throw 'The disposable runner drag-full-windows preference was not restored.'
+      }
       $drag.PreferenceRestored = $true
     }
     $process.Refresh()
