@@ -494,6 +494,28 @@ try {
     $last.Threads -le $first.Threads+1 -and $last.PrivateBytes -le $first.PrivateBytes+12MB) 'Repeated dashboard/calendar operations release native resources'
   Check ([IO.File]::ReadAllText($historyPath) -ceq $stressSeed) 'Stress operations preserve the retained history bytes'
   Stop-App
+
+  # A separate disposable profile fixture makes multi-day chart and calendar
+  # activity visible without changing the exact-count regression fixture above.
+  $visualRows = [Collections.Generic.List[string]]::new()
+  for ($dayOffset = 0; $dayOffset -lt 7; ++$dayOffset) {
+    $date = $now.Date.AddDays(-$dayOffset).AddHours(12)
+    $eventTime = ([DateTimeOffset]::new($date)).ToUnixTimeSeconds()
+    $visualRows.Add("$eventTime 1 20")
+    if (($dayOffset % 2) -eq 0) { $visualRows.Add("$eventTime 0 5") }
+  }
+  $visualSeed = ($visualRows -join [char]10) + [char]10
+  foreach ($visualTheme in @(@{ Code=1; Name='light' },@{ Code=2; Name='dark' })) {
+    Start-App $visualTheme.Code $visualSeed
+    Click 11
+    Select-Combo 1002 1
+    Capture "$($visualTheme.Name)-multi-day-dashboard"
+    Click 1024
+    $cal = Calendar
+    if ($now.Day -le 7) { Click 5100 $cal }
+    Capture "$($visualTheme.Name)-multi-day-calendar" $cal
+    Stop-App
+  }
   if ($exportFailure) { throw $exportFailure }
 } catch {
   $failure = $_
