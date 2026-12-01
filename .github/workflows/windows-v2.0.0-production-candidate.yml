@@ -124,6 +124,10 @@ jobs:
         if: matrix.scope == 'fluent'
         shell: pwsh
         run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath candidate/release/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-v200-candidate-evidence"
+      - name: Capture installer pages from the exact candidate
+        if: matrix.scope == 'fluent'
+        shell: pwsh
+        run: ./tests/windows_installer_visual_preview.ps1 -InstallerPath candidate/release/EyeBreakReminder-Setup-x64.exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-v200-candidate-evidence/installer"
       - name: Verify intelligent reminder regression coverage
         if: matrix.scope == 'intelligent-reminders'
         shell: pwsh
