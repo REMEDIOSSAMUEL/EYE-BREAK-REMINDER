@@ -134,8 +134,8 @@ function Sample([string]$Stage) {
   })
 }
 
-function Open-App([int]$Theme,[string]$Name,[int]$Width=970,[int]$Height=775,[int]$Accent=7952087) {
-  $settings = @('workMinutes=20','breakSeconds=30',"theme=$Theme",'alarm=0','notifications=0',
+function Open-App([int]$Theme,[string]$Name,[int]$Width=970,[int]$Height=775,[int]$Accent=7952087,[int]$WorkMinutes=20) {
+  $settings = @("workMinutes=$WorkMinutes",'breakSeconds=30',"theme=$Theme",'alarm=0','notifications=0',
     'autoStart=1','startup=0','tray=1','trayExplained=1','restore=0','history=1','autoCheckUpdates=0',
     'autoDownloadUpdates=0','idleDetection=0','fullscreenDetection=0',"width=$Width","height=$Height",
     'customWorkAccent=1',"workAccentColor=$Accent",'customBreakAccent=1','breakAccentColor=1547139')
@@ -251,6 +251,13 @@ try {
       else { $key.SetValue('TextScaleFactor',$oldScale,$oldKind) }
       $key.Dispose()
     }
+    Open-App 2 'timer-progress' 970 775 7952087 1
+    Capture 'overview-progress-start'
+    Start-Sleep -Seconds 28
+    Capture 'overview-progress-middle'
+    Start-Sleep -Seconds 22
+    Capture 'overview-progress-near-end'
+    Stop-App
     Open-App 0 'follow-windows'
     Capture 'follow-windows-overview'
     Click 12
