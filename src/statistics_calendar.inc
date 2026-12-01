@@ -256,13 +256,16 @@
     roundedRect(shape,float(box.left+1),float(box.top+1),float(box.right-box.left-2),float(box.bottom-box.top-2),float(calendarPx(11)));
     Gdiplus::SolidBrush brush(fluent::color(fill));
     if(selected||hot||pressed)graphics.FillPath(&brush,&shape);
-    if(selected||today){
-     Gdiplus::Pen border(outline(today?colors.breakAccent:colors.workAccent),float(calendarPx(1)));
-     graphics.DrawPath(&border,&shape);
+    if(today&&!selected){
+     Gdiplus::SolidBrush indicator(outline(colors.breakAccent));
+     const float dot=float(calendarPx(4));
+     graphics.FillEllipse(&indicator,float((box.left+box.right)/2)-dot/2,
+      float(box.bottom-calendarPx(5)),dot,dot);
     }
     if(focused){
-     Gdiplus::Pen focus(outline(colors.foreground),float(calendarPx(2)));
-     graphics.DrawPath(&focus,&shape);
+     RECT focus=box;
+     fluent::focusOutline(draw.hDC,focus,int(GetDpiForWindow(draw.hwndItem)),
+      selected?colors.workButtonText:colors.focus,false);
     }
    }
   }

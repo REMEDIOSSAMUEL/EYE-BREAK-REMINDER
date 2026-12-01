@@ -28,7 +28,7 @@ constexpr UINT TRAY_MESSAGE=WM_APP+1, ENGINE_MESSAGE=WM_APP+2, PREVIEW_REFRESH=W
 constexpr UINT UPDATE_RESULT=WM_APP+7, DEFERRED_UPDATE=WM_APP+8, HISTORY_SAVE_FAILED=WM_APP+9;
 constexpr int NAV_TIMER=10,NAV_HISTORY=11,NAV_SETTINGS=12,PAUSE=20,RESET=21,TAKE_BREAK=22,COMPLETE=23,SKIP=24,SNOOZE1=25,SNOOZE3=26,SNOOZE5=27;
 constexpr int NAV_ABOUT=13,OVERVIEW_TITLE=46,OVERVIEW_TODAY=47,OVERVIEW_TOTAL=48,OVERVIEW_RATE=49;
-constexpr int OVERVIEW_REMINDERS=50,OVERVIEW_REMINDER_STATUS=51,OVERVIEW_HISTORY=52,OVERVIEW_SETTINGS=53;
+constexpr int OVERVIEW_REMINDERS=50,OVERVIEW_REMINDER_STATUS=51,OVERVIEW_HISTORY=52,OVERVIEW_SETTINGS=53,OVERVIEW_TOTAL_LABEL=54;
 constexpr int COUNTDOWN=40,TIMER_STATE=41,COUNT_CAPTION=42,BREAK_TITLE=43,BREAK_INSTRUCTION=44,BREAK_GUIDANCE=45,HISTORY_TOGGLE=30,CLEAR_HISTORY=31,ALARM_TOGGLE=32,WORK=100,BREAK_SECONDS=101,SOUND=102,VOLUME=103,MODE=104,MONITOR=105,THEME=106,REPEAT=107,NOTIFY=108,SNOOZE=109,AUTO_START=110,STARTUP=111,TRAY=112,RESTORE=113,PAUSE_LOCK=114,SELECT_MONITOR=115,PREVIEW=116,STOP_AUDIO=117,RESET_SETTINGS=118,VOLUME_VALUE=119;
 constexpr int SCHEDULE_TOGGLE=120,PRESET_WEEKDAYS=121,PRESET_EVERYDAY=122,SCHEDULE_STATUS=123,BREAK_COLORS=124;
 constexpr int WORK_ACCENT_SWATCH=125,BREAK_ACCENT_SWATCH=126,CHOOSE_WORK_ACCENT=127,CHOOSE_BREAK_ACCENT=128,RESET_ACCENT_COLORS=129;
@@ -50,7 +50,8 @@ using Kind=geometry::FormKind;
 struct Control {HWND handle{};int id=0;int page=0;Kind kind=Kind::Plain;HWND buddySpin{};int x=0,y=0,w=0,h=0,spinWidth=0,rowHeight=0,section=0,group=-1;bool sameRow=false,indent=false,keep=false;};
 struct Placement {HWND handle{};int x=0,y=0,w=0,h=0;};
 struct TimerGeometry {int left=0,top=0,diameter=0,ringX=0,ringY=0,ringDiameter=0;};
-struct TimerPresentation {std::wstring countdown,caption,status;double progress=0;};
+enum class TimerStatus { Running, Paused, Idle, Deferred, Break, Schedule, Snooze };
+struct TimerPresentation {std::wstring countdown,caption,status;double progress=0;TimerStatus kind=TimerStatus::Running;};
 struct Colors {
  COLORREF background{},surface{},hover{},foreground{},secondary{},line{};
  COLORREF defaultWorkAccent{},defaultBreakAccent{},workAccent{},breakAccent{},focus{},workButtonText{},breakButtonText{};
@@ -76,7 +77,7 @@ void testUpdateDiagnostic(const char*event){
 }
 class Application {
 public:
- HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{},pageHeading{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
+ HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{},pageHeading{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},numberFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
  Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
  std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{};std::vector<Monitor> displays;
@@ -140,7 +141,8 @@ public:
   const HWND parent=GetParent(button);
   const bool switchStyle=checkbox&&parent==settingsPane&&!colors.contrast&&id!=UPDATE_MODAL_HISTORY;
   const bool onCard=parent==settingsPane||parent==breakWindow||(parent==main&&page==0);
-  bool primary=id==TAKE_BREAK||id==COMPLETE||id==PREVIEW||id==UPDATE_INSTALL_BUTTON||id==UPDATE_CONFIRM_BUTTON||id==IDYES||id==IDOK;
+  const bool manualPause=parent==main&&page==0&&engine->snapshot().paused;
+  bool primary=(id==TAKE_BREAK&&!manualPause)||(id==PAUSE&&manualPause)||id==COMPLETE||id==PREVIEW||id==UPDATE_INSTALL_BUTTON||id==UPDATE_CONFIRM_BUTTON||id==IDYES||id==IDOK;
   COLORREF accent=activeAccent();
   COLORREF fill=(checkbox||radio)?colors.background:(primary&&enabled?accent:(selected||hot?colors.hover:colors.surface));
   COLORREF ink=enabled?colors.foreground:colors.secondary;if(primary&&enabled)ink=activeButtonText();
@@ -185,7 +187,9 @@ public:
   UINT flags=wraps?DT_WORDBREAK|(checkbox||radio?DT_LEFT:DT_CENTER):DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS;LRESULT cues=SendMessageW(button,WM_QUERYUISTATE,0,0);if(cues&UISF_HIDEACCEL)flags|=DT_HIDEPREFIX;
   if(wraps){RECT measured=textRect;DrawTextW(draw->hdc,caption,-1,&measured,flags|DT_CALCRECT);int height=measured.bottom-measured.top;textRect.top=rect.top+std::max(0,(int(rect.bottom-rect.top)-height)/2);}
   SetTextColor(draw->hdc,ink);SetBkMode(draw->hdc,TRANSPARENT);DrawTextW(draw->hdc,caption,-1,&textRect,flags);
-  if((draw->uItemState&CDIS_FOCUS)&&!(cues&UISF_HIDEFOCUS)){RECT focus=rect;InflateRect(&focus,-bpx(4),-bpx(4));if(colors.contrast){HPEN pen=CreatePen(PS_SOLID,bpx(2),colors.focus);HGDIOBJ oldPen=SelectObject(draw->hdc,pen),oldBrush=SelectObject(draw->hdc,GetStockObject(NULL_BRUSH));Rectangle(draw->hdc,focus.left,focus.top,focus.right,focus.bottom);SelectObject(draw->hdc,oldBrush);SelectObject(draw->hdc,oldPen);DeleteObject(pen);}else DrawFocusRect(draw->hdc,&focus);}RestoreDC(draw->hdc,saved);
+  if((draw->uItemState&CDIS_FOCUS)&&!(cues&UISF_HIDEFOCUS))
+   fluent::focusOutline(draw->hdc,rect,scale,primary&&enabled&&!pressed?ink:colors.focus,colors.contrast);
+  RestoreDC(draw->hdc,saved);
   return CDRF_SKIPDEFAULT;
  }
  bool drawAccentSwatch(DRAWITEMSTRUCT*draw){
@@ -285,11 +289,13 @@ public:
   if(tabFont)DeleteObject(tabFont);
   if(smallFont)DeleteObject(smallFont);
   if(titleFont)DeleteObject(titleFont);
+  if(numberFont)DeleteObject(numberFont);
   normalFont=CreateFontW(fontHeight(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   headingFont=CreateFontW(fontHeight(13),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   tabFont=CreateFontW(fontHeight(11),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
   smallFont=CreateFontW(fontHeight(10),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  titleFont=CreateFontW(fontHeight(24),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
+  titleFont=CreateFontW(fontHeight(24),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
+  numberFont=CreateFontW(fontHeight(25),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
   for(auto& c:controls){
    const HFONT font=c.id==COUNTDOWN&&countFont?countFont:c.kind==Kind::Heading?headingFont:normalFont;
    SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
@@ -310,8 +316,16 @@ public:
   colors.workAccent=colors.defaultWorkAccent;colors.breakAccent=colors.defaultBreakAccent;colors.focus=nativeColor(palette.focus);
   colors.workButtonText=nativeColor(palette.workButtonText);colors.breakButtonText=nativeColor(palette.breakButtonText);
   if(!colors.contrast){
-   if(settings.customWorkAccent){colors.workAccent=nativeColor(settings.workAccentColor);colors.workButtonText=nativeColor(theme::readableButtonText(settings.workAccentColor));}
-   if(settings.customBreakAccent){colors.breakAccent=nativeColor(settings.breakAccentColor);colors.breakButtonText=nativeColor(theme::readableButtonText(settings.breakAccentColor));}
+   if(settings.customWorkAccent){
+    const auto display=theme::readableAccentText(settings.workAccentColor,palette.surface,3.0);
+    colors.workAccent=nativeColor(display);
+    colors.workButtonText=nativeColor(theme::readableButtonText(display));
+   }
+   if(settings.customBreakAccent){
+    const auto display=theme::readableAccentText(settings.breakAccentColor,palette.surface,3.0);
+    colors.breakAccent=nativeColor(display);
+    colors.breakButtonText=nativeColor(theme::readableButtonText(display));
+   }
   }
   if(colors.systemContrast){
    colors.background=colors.surface=GetSysColor(COLOR_WINDOW);colors.hover=GetSysColor(COLOR_BTNFACE);colors.foreground=GetSysColor(COLOR_WINDOWTEXT);
@@ -324,8 +338,8 @@ public:
   if(surfaceBrush)DeleteObject(surfaceBrush);
   surfaceBrush=CreateSolidBrush(colors.surface);
   formCardBrush=surfaceBrush;
-  BOOL dark=colors.dark&&!colors.systemContrast;DwmSetWindowAttribute(main,20,&dark,sizeof(dark));int rounded=2;DwmSetWindowAttribute(main,33,&rounded,sizeof(rounded));int backdrop=1;DwmSetWindowAttribute(main,38,&backdrop,sizeof(backdrop));
-  if(breakWindow){DwmSetWindowAttribute(breakWindow,20,&dark,sizeof(dark));DwmSetWindowAttribute(breakWindow,33,&rounded,sizeof(rounded));}
+  fluent::windowFrame(main,colors.dark,colors.systemContrast);
+  fluent::windowFrame(breakWindow,colors.dark,colors.systemContrast);
   for(auto&c:controls){themeControl(c.handle);if(c.buddySpin)themeControl(c.buddySpin);InvalidateRect(c.handle,nullptr,TRUE);}
   {bool darkUi=colors.dark&&!colors.systemContrast;if(settingsPane)SetWindowTheme(settingsPane,darkUi?L"DarkMode_Explorer":nullptr,nullptr);}
   for(auto h:nav)if(h)InvalidateRect(h,nullptr,TRUE);
@@ -345,12 +359,14 @@ public:
  int timerLabelWidth(const TimerGeometry&ring,int top,int height)const{return geometry::circleLabelWidth(ring.ringDiameter,px(4),top-ring.ringY,height);}
  void drawTimerRing(Gdiplus::Graphics&graphics,const TimerGeometry&ring,double progress)const{
   auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};
-  Gdiplus::Pen track(rgba(cardBorderColor()),float(px(6))),accent(rgba(activeAccent()),float(px(6)));
+  const auto trackColor=colors.contrast?colors.line:mix(colors.surface,colors.line,27);
+  const float weight=float(px(9));
+  Gdiplus::Pen track(rgba(trackColor),weight),accent(rgba(activeAccent()),weight);
   accent.SetStartCap(Gdiplus::LineCapRound);accent.SetEndCap(Gdiplus::LineCapRound);
   graphics.DrawEllipse(&track,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter);
   progress=std::clamp(progress,0.0,1.0);
   const bool needsOutline=theme::contrastRatio(themeColor(activeAccent()),themeColor(colors.surface))<3.0;
-  Gdiplus::Pen outline(rgba(colors.foreground),float(px(8)));
+  Gdiplus::Pen outline(rgba(colors.foreground),weight+float(px(2)));
   outline.SetStartCap(Gdiplus::LineCapRound);outline.SetEndCap(Gdiplus::LineCapRound);
   auto stroke=[&](Gdiplus::Pen&pen){
    if(progress>=1.0)graphics.DrawEllipse(&pen,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter);
@@ -358,13 +374,18 @@ public:
   };
   if(needsOutline)stroke(outline);
   stroke(accent);
+  if(progress==0&&!colors.contrast){
+   Gdiplus::SolidBrush start(rgba(activeAccent()));
+   graphics.FillEllipse(&start,float(ring.ringX)+float(ring.ringDiameter)/2.f-weight/2.f,
+    float(ring.ringY)-weight/2.f,weight,weight);
+  }
  }
  // One content column (the Settings shell) shared by the tab bar, the section row, the page heading, the scroll viewport and the
  // History list. The settings scroll bar lives inside this column, at its right edge.
  using Column=geometry::Column;
  Column column(int clientWidth)const{return geometry::contentColumn(clientWidth,int(dpi));}
  static COLORREF mix(COLORREF base,COLORREF tint,int tintPercent){auto channel=[&](int b,int t){return (b*(100-tintPercent)+t*tintPercent)/100;};return RGB(channel(GetRValue(base),GetRValue(tint)),channel(GetGValue(base),GetGValue(tint)),channel(GetBValue(base),GetBValue(tint)));}
- static void roundedRect(Gdiplus::GraphicsPath&path,float x,float y,float w,float h,float d){d=std::min(d,std::min(w,h));path.AddArc(x,y,d,d,180,90);path.AddArc(x+w-d,y,d,d,270,90);path.AddArc(x+w-d,y+h-d,d,d,0,90);path.AddArc(x,y+h-d,d,d,90,90);path.CloseFigure();}
+ static void roundedRect(Gdiplus::GraphicsPath&path,float x,float y,float w,float h,float d){fluent::roundedPath(path,x,y,w,h,d);}
  LRESULT drawTab(NMCUSTOMDRAW* draw,HWND button,int id,bool selected,bool hot,bool pressed){
   const int scale=int(GetDpiForWindow(button));
   const auto dp=[&](int distance){return std::max(1,MulDiv(distance,scale,96));};
@@ -410,12 +431,7 @@ public:
    text(draw->hdc,windowText(button),area,reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0)),ink,flags);
    RestoreDC(draw->hdc,saved);
   }
-  if(focused){
-   InflateRect(&bounds,-dp(3),-dp(3));
-   HBRUSH edge=CreateSolidBrush(colors.contrast?colors.focus:accentText());
-   FrameRect(draw->hdc,&bounds,edge);
-   DeleteObject(edge);
-  }
+  if(focused)fluent::focusOutline(draw->hdc,bounds,scale,colors.focus,colors.contrast);
   return CDRF_SKIPDEFAULT;
  }
  // The volume slider is custom drawn so it matches the rest of the page: a thin track with an accent fill and a round thumb.
@@ -672,7 +688,7 @@ public:
     // DWLP_MSGRESULT is ignored for WM_CTLCOLOR* and leaves default grey fills.
     case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),false,true,true);
     case WM_CTLCOLOREDIT:return state->owner->color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true,false);
-     case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:{state->owner->applyTheme();BOOL dark=state->owner->colors.dark&&!state->owner->colors.systemContrast;DwmSetWindowAttribute(hwnd,20,&dark,sizeof(dark));if(state->notesText)SetWindowTheme(state->notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);InvalidateRect(hwnd,nullptr,TRUE);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)InvalidateRect(child,nullptr,TRUE);return TRUE;}
+     case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:{state->owner->applyTheme();BOOL dark=state->owner->colors.dark&&!state->owner->colors.systemContrast;fluent::windowFrame(hwnd,state->owner->colors.dark,state->owner->colors.systemContrast);if(state->notesText)SetWindowTheme(state->notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);InvalidateRect(hwnd,nullptr,TRUE);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)InvalidateRect(child,nullptr,TRUE);return TRUE;}
     case WM_COMMAND:{const int id=LOWORD(w);
      if((state->kind==UpdateModalKind::Notice&&id==IDOK)||(state->kind==UpdateModalKind::Confirm&&id==IDYES)){
       finishModal(*state,id);
@@ -696,7 +712,7 @@ public:
    const int corners=2;DwmSetWindowAttribute(dialog,33,&corners,sizeof(corners));
    const bool simple=state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm;
    if(simple)SetWindowTextW(dialog,L"Eye Break Reminder");
-   BOOL dark=state.owner->colors.dark&&!state.owner->colors.systemContrast;DwmSetWindowAttribute(dialog,20,&dark,sizeof(dark));RECT work{};MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;state.dpi=GetDpiForWindow(dialog);DWORD style=DWORD(GetWindowLongPtrW(dialog,GWL_STYLE)),exstyle=DWORD(GetWindowLongPtrW(dialog,GWL_EXSTYLE));const int desiredWidth=std::min(modalDpiPx(state,int(std::round((simple?490:620)*std::sqrt(state.owner->textScale)))),int(work.right-work.left)-modalDpiPx(state,40));ModalMetrics metrics=modalMetrics(state,desiredWidth,std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,100)));RECT outer{0,0,metrics.width,metrics.height};AdjustWindowRectExForDpi(&outer,style,FALSE,exstyle,state.dpi);const int outerWidth=outer.right-outer.left,outerHeight=outer.bottom-outer.top;RECT parent{};GetWindowRect(owner,&parent);int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;x=std::clamp(x,int(work.left),int(work.right)-outerWidth);y=std::clamp(y,int(work.top),int(work.bottom)-outerHeight);SetWindowPos(dialog,nullptr,x,y,outerWidth,outerHeight,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(state);ShowWindow(dialog,SW_SHOWNORMAL);UpdateWindow(dialog);SetForegroundWindow(dialog);SetActiveWindow(dialog);HWND focus=state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::Notice?state.primary:state.secondary;SetFocus(focus);
+   fluent::windowFrame(dialog,state.owner->colors.dark,state.owner->colors.systemContrast);RECT work{};MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);if(GetMonitorInfoW(MonitorFromWindow(owner,MONITOR_DEFAULTTONEAREST),&monitor))work=monitor.rcWork;state.dpi=GetDpiForWindow(dialog);DWORD style=DWORD(GetWindowLongPtrW(dialog,GWL_STYLE)),exstyle=DWORD(GetWindowLongPtrW(dialog,GWL_EXSTYLE));const int desiredWidth=std::min(modalDpiPx(state,int(std::round((simple?490:620)*std::sqrt(state.owner->textScale)))),int(work.right-work.left)-modalDpiPx(state,40));ModalMetrics metrics=modalMetrics(state,desiredWidth,std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,100)));RECT outer{0,0,metrics.width,metrics.height};AdjustWindowRectExForDpi(&outer,style,FALSE,exstyle,state.dpi);const int outerWidth=outer.right-outer.left,outerHeight=outer.bottom-outer.top;RECT parent{};GetWindowRect(owner,&parent);int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;x=std::clamp(x,int(work.left),int(work.right)-outerWidth);y=std::clamp(y,int(work.top),int(work.bottom)-outerHeight);SetWindowPos(dialog,nullptr,x,y,outerWidth,outerHeight,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(state);ShowWindow(dialog,SW_SHOWNORMAL);UpdateWindow(dialog);SetForegroundWindow(dialog);SetActiveWindow(dialog);HWND focus=state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::Notice?state.primary:state.secondary;SetFocus(focus);
    MSG message{};while(!state.finished){BOOL received=GetMessageW(&message,nullptr,0,0);if(received<=0){if(received==0)PostQuitMessage(int(message.wParam));finishModal(state,IDCANCEL);break;}if(!IsDialogMessageW(dialog,&message)){TranslateMessage(&message);DispatchMessageW(&message);}if(owner&&!IsWindow(owner)&&!state.finished)finishModal(state,IDCANCEL);}
    if(state.window)DestroyWindow(state.window);
    if(state.result==IDCANCEL)testUpdateDiagnostic("modal-ended-cancelled\n");
@@ -975,6 +991,8 @@ public:
   }
   control(L"STATIC",L"",SS_CENTER|SS_NOPREFIX,TIMER_STATE,0);control(L"STATIC",L"Next eye break",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNT_CAPTION,0);control(L"STATIC",L"20:00",SS_CENTER|SS_CENTERIMAGE|SS_ENDELLIPSIS,COUNTDOWN,0);
   control(L"BUTTON",L"Take a break now",BS_DEFPUSHBUTTON,TAKE_BREAK,0);control(L"BUTTON",L"Pause",BS_PUSHBUTTON,PAUSE,0);control(L"BUTTON",L"Reset",BS_PUSHBUTTON,RESET,0);
+  SetWindowSubclass(find(COUNTDOWN),timerLabelProc,1,0);
+  SetWindowSubclass(find(TIMER_STATE),timerLabelProc,1,0);
   createOverview();
   pageHeading=CreateWindowExW(0,L"STATIC",L"",WS_CHILD|SS_LEFT|SS_NOPREFIX|SS_CENTERIMAGE,
     0,0,1,1,main,nullptr,instance,nullptr);
@@ -1034,8 +1052,9 @@ public:
   for(int i=0;i<int(nav.size());++i)
    move(nav[i],px(8),i==3?std::max(navTop+3*(row+px(5)),h-row-px(12)):navTop+i*(row+px(5)),rail-px(16),row);
   if(navTooltip)SendMessageW(navTooltip,TTM_ACTIVATE,rail<=px(62),0);
-  if(page==0)layoutOverview(col,h,bh,move);
+  if(page==0)layoutOverview(w,h,bh,move);
   else{
+   ShowWindow(overviewBar,SW_HIDE);
    const wchar_t* heading=page==1?L"History and insights":settingsSection==SECTION_COUNT-1?L"About":L"Settings";
    if(windowText(pageHeading)!=heading)SetWindowTextW(pageHeading,heading);
    SendMessageW(pageHeading,WM_SETFONT,reinterpret_cast<WPARAM>(titleFont),FALSE);
@@ -1179,10 +1198,15 @@ public:
   auto over=[&](HWND window){RECT r{};return window&&IsWindowVisible(window)&&GetWindowRect(window,&r)&&PtInRect(&r,point);};
   if(page==2&&over(settingsPane)){wheelSettings(delta);return true;}
   if(page==1&&over(dashboardWindow)){dashboardWheel(delta);return true;}
+  if(page==0&&overviewMaximum>0&&over(main)){
+   overviewScroll.wheel(delta,wheelAmount(overviewViewport*.9,px(22)),false);
+   positionOverviewScroll();return true;
+  }
   return false;
  }
  // Keyboard focus changes bring the focused control into view, relative to the scroll target.
  void ensureFocused(HWND h){
+  if(page==0){ensureOverviewVisible(h);return;}
   if(page!=2||!h||!settingsPane)return;
   RECT client{};GetClientRect(settingsPane,&client);
   for(auto&c:controls)if(c.page==2&&(c.handle==h||c.buddySpin==h||IsChild(c.handle,h))){
@@ -1199,14 +1223,11 @@ public:
    breakMoved();return;}
  }
  void text(HDC dc,const std::wstring&str,RECT area,HFONT font,COLORREF color,UINT flags=DT_LEFT|DT_WORDBREAK){SelectObject(dc,font);SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);DrawTextW(dc,str.c_str(),int(str.size()),&area,flags);}
- std::wstring timerFooterText()const{return L"20 min · Work      20 ft · Look away      20 sec · Rest\nYour schedule: "+std::to_wstring(settings.workMinutes)+L" min work, "+std::to_wstring(settings.breakSeconds)+L" sec rest.";}
- int timerFooterTextHeight(int width){
-  if(!main||!normalFont)return px(40*textScale);
-  HDC dc=GetDC(main);if(!dc)return px(40*textScale);
-  auto previous=SelectObject(dc,normalFont);const auto value=timerFooterText();RECT bounds{0,0,std::max(1,width),0};
-  DrawTextW(dc,value.c_str(),int(value.size()),&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX);
-  SelectObject(dc,previous);ReleaseDC(main,dc);return std::max(px(40*textScale),int(bounds.bottom-bounds.top));
+ std::wstring overviewSchedule() const {
+  return L"Your schedule · "+std::to_wstring(settings.workMinutes)+L" min work · "+
+   std::to_wstring(settings.breakSeconds)+L" sec rest";
  }
+ static constexpr auto overviewAdvice=L"20-20-20 · Every 20 min, look 20 ft away for 20 sec.";
  int minimumTimerClientHeight() const {
   return px(365+91*std::min(textScale,1.5));
  }
@@ -1310,7 +1331,7 @@ public:
     paintCard(dc,overview.today);
     paintCard(dc,overview.reminders);
     paintOverviewRing(dc,overview.ring);
-    text(dc,timerFooterText(),overview.footer,normalFont,colors.secondary,DT_CENTER|DT_WORDBREAK);
+    paintOverviewDetails(dc);
    }
   }
   if(bitmap){
@@ -1331,7 +1352,7 @@ public:
   return change?L"Outside operating hours. Next operating period: "+scheduleTime(change)+L".":std::wstring(L"Outside operating hours.");
  }
  const wchar_t* environmentalStatus(const Snapshot&s,bool tray=false)const{
-  if(s.pending&&s.fullscreen)return tray?L"Reminder deferred — full-screen application":L"Deferred — full screen";
+  if(s.pending&&s.fullscreen)return tray?L"Reminder deferred — full-screen application":L"Deferred — full screen · Reminder pending";
   if(s.pending&&s.idle)return tray?L"Reminder pending — computer inactive":L"Pending — computer inactive";
   if(s.pending)return L"Break reminder pending";
   return s.idle?L"Paused — computer inactive":nullptr;
@@ -1347,7 +1368,10 @@ public:
  static const wchar_t* captionText(const Snapshot&s){return s.phase==Phase::Break?L"Break time remaining":s.held?L"On hold":L"Next eye break";}
   bool updateAccessibleTimer(){auto snap=engine->snapshot();refreshOverviewReminders(snap);
    const auto progress=snap.pending?std::min(0.985,snap.progress()):snap.progress();
-   TimerPresentation next{timeText(snap.remaining),captionText(snap),stateText(snap),progress};
+   const auto kind=snap.paused?TimerStatus::Paused:snap.phase==Phase::Break?TimerStatus::Break:
+    snap.held?TimerStatus::Schedule:snap.pending?TimerStatus::Deferred:snap.idle?TimerStatus::Idle:
+    snap.phase==Phase::Snooze?TimerStatus::Snooze:TimerStatus::Running;
+   TimerPresentation next{timeText(snap.remaining),captionText(snap),stateText(snap),progress,kind};
    bool changed=next.countdown!=timerPresentation.countdown||next.caption!=timerPresentation.caption||next.status!=timerPresentation.status||next.progress!=timerPresentation.progress;timerPresentation=std::move(next);
    auto set=[&](int id,const std::wstring&value){HWND h=find(id);if(!h)return;wchar_t old[160]{};GetWindowTextW(h,old,160);if(value!=old){SetWindowTextW(h,value.c_str());InvalidateRect(h,nullptr,FALSE);}};
    set(COUNTDOWN,timerPresentation.countdown);set(COUNT_CAPTION,timerPresentation.caption);set(TIMER_STATE,timerPresentation.status);return changed;}
@@ -1615,7 +1639,8 @@ public:
   };
   const auto normal=make(14*textScale,FW_NORMAL,L"Segoe UI Variable");
   const auto title=make(25*textScale,FW_SEMIBOLD,L"Segoe UI Variable");
-  const auto countdown=make(56*std::sqrt(textScale),FW_BOLD,L"Consolas");
+  const auto countdown=CreateFontW(-int(std::lround(66*std::sqrt(textScale)*breakDpi/96)),0,0,0,
+   FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
   if(!normal||!title||!countdown){
    for(const auto font:{normal,title,countdown})if(font)DeleteObject(font);
    return;
@@ -1646,9 +1671,10 @@ public:
   SendMessageW(breakWindow,WM_SETICON,ICON_BIG,reinterpret_cast<LPARAM>(icon));SendMessageW(breakWindow,WM_SETICON,ICON_SMALL,reinterpret_cast<LPARAM>(icon));
   // Snoozing schedules an automatic reminder, so a break outside operating hours offers no snooze.
   breakSnooze=settings.snooze&&!engine->snapshot().held;
-  auto button=[&](const wchar_t* name,int id){HWND child=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|(id==COMPLETE?BS_DEFPUSHBUTTON:BS_PUSHBUTTON)|BS_MULTILINE,0,0,0,0,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);update_accessibility::attachButton(child);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(breakFont),TRUE);return child;};button(L"I'm back",COMPLETE);button(L"Skip",SKIP);if(breakSnooze){button(L"Snooze 1 min",SNOOZE1);button(L"3 min",SNOOZE3);button(L"5 min",SNOOZE5);}
+  auto button=[&](const wchar_t* name,int id){HWND child=CreateWindowExW(0,L"BUTTON",name,WS_CHILD|WS_VISIBLE|WS_TABSTOP|(id==COMPLETE?BS_DEFPUSHBUTTON:BS_PUSHBUTTON)|BS_MULTILINE,0,0,0,0,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);update_accessibility::attachButton(child);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(breakFont),TRUE);return child;};button(L"I'm back",COMPLETE);button(L"Skip",SKIP);if(breakSnooze){button(L"Snooze 1 min",SNOOZE1);button(L"Snooze 3 min",SNOOZE3);button(L"Snooze 5 min",SNOOZE5);}
   auto caption=[&](const wchar_t*name,int id,HFONT font){HWND child=CreateWindowExW(0,L"STATIC",name,WS_CHILD|WS_VISIBLE|SS_CENTER|(id==COUNTDOWN?SS_CENTERIMAGE:0),0,0,1,1,breakWindow,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),instance,nullptr);SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);};
   caption(L"Taking an eye break",BREAK_TITLE,breakTitleFont);caption(L"Look at something at least 20 feet / 6 metres away.",BREAK_INSTRUCTION,breakFont);caption(timeText(engine->snapshot().remaining).c_str(),COUNTDOWN,breakCountFont);caption(L"Keep looking into the distance.",BREAK_GUIDANCE,breakFont);
+  SetWindowSubclass(GetDlgItem(breakWindow,COUNTDOWN),timerLabelProc,1,0);
   layoutBreak();applyTheme();ShowWindow(breakWindow,SW_SHOW);SetForegroundWindow(breakWindow);FLASHWINFO flash{sizeof(flash),breakWindow,FLASHW_TRAY,3,0};FlashWindowEx(&flash);SetFocus(GetDlgItem(breakWindow,COMPLETE));updateRenderTimer();
  }
  void layoutBreak(){
@@ -1656,10 +1682,10 @@ public:
   // Do not build a deferred-position batch from null HWNDs; Windows leaks a USER object when that batch fails.
   if(!breakWindow||!GetDlgItem(breakWindow,BREAK_TITLE)||!GetDlgItem(breakWindow,COMPLETE))return;
   RECT r{};GetClientRect(breakWindow,&r);int scale=int(GetDpiForWindow(breakWindow));auto bpx=[&](double n){return int(n*scale/96.0);};
-  int pad=bpx(28),gap=bpx(12),bh=bpx(40*textScale),width=std::min(bpx(380*textScale),int(r.right)-2*pad),x=(r.right-width)/2,y=pad;
+  int pad=bpx(30),gap=bpx(10),bh=bpx(40*textScale),width=std::min(bpx(452*textScale),int(r.right)-2*pad),x=(r.right-width)/2,y=pad;
   breakItems.clear();
   auto place=[&](int id,int height){breakItems.push_back({GetDlgItem(breakWindow,id),x,y,width,height});y+=height+gap;};
-  int titleHeight=bpx(42*textScale);
+  int titleHeight=bpx(36*textScale);
   HDC titleDc=GetDC(breakWindow);
   if(titleDc){
    HGDIOBJ previous=SelectObject(titleDc,breakTitleFont);RECT titleBounds{0,0,width,0};
@@ -1670,16 +1696,18 @@ public:
   auto captionHeight=[&](const wchar_t* text,HFONT font){
    int height=0;HDC dc=GetDC(breakWindow);
    if(dc){HGDIOBJ previous=SelectObject(dc,font);RECT bounds{0,0,width,0};int measured=DrawTextW(dc,text,-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_CENTER|DT_NOPREFIX);SelectObject(dc,previous);ReleaseDC(breakWindow,dc);if(measured>0)height=int(bounds.bottom)+bpx(8);}
-   // Preserve the original breathing room through 150% text scaling. At larger
-   // scales, size caption rows to their wrapped text instead of reserving a
-   // 48-DIP row multiplied by the text scale, which can push the heading above
-   // the viewport even when each caption occupies only one line.
-   int minimum=bpx(48*std::min(textScale,1.5));return std::max(minimum,height);
+   return std::max(bpx(26*textScale),height);
   };
-  place(BREAK_TITLE,titleHeight);place(BREAK_INSTRUCTION,captionHeight(L"Look at something at least 20 feet / 6 metres away.",breakFont));place(COUNTDOWN,bpx(96*std::sqrt(textScale)));place(BREAK_GUIDANCE,captionHeight(L"Keep looking into the distance.",breakFont));place(COMPLETE,bh);
-  int skipWidth=breakSnooze?width/4:width;breakItems.push_back({GetDlgItem(breakWindow,SKIP),x,y,skipWidth-4,bh});
-  if(breakSnooze){int widths[3]={width/3,width/5,width-width/4-width/3-width/5};int left=x+width/4;int ids[3]={SNOOZE1,SNOOZE3,SNOOZE5};for(int i=0;i<3;++i){breakItems.push_back({GetDlgItem(breakWindow,ids[i]),left,y,widths[i]-4,bh});left+=widths[i];}}
-  breakHeight=y+bh+pad;
+  place(BREAK_TITLE,titleHeight);place(BREAK_INSTRUCTION,captionHeight(L"Look at something at least 20 feet / 6 metres away.",breakFont));place(COUNTDOWN,bpx(93*std::sqrt(textScale)));y+=bpx(9);place(BREAK_GUIDANCE,captionHeight(L"Keep looking into the distance.",breakFont));place(COMPLETE,bh);
+  const std::vector<int> actions=breakSnooze?std::vector<int>{SKIP,SNOOZE1,SNOOZE3,SNOOZE5}:std::vector<int>{SKIP};
+  std::vector<int> widths;
+  for(int id:actions){const auto button=GetDlgItem(breakWindow,id);widths.push_back(measureWidth(button,windowText(button))+bpx(24));}
+  int lastRow=0;
+  for(const auto& item:geometry::segmentRows(widths,x,width,bpx(6),bpx(46))){
+   lastRow=std::max(lastRow,item.row);
+   breakItems.push_back({GetDlgItem(breakWindow,actions[item.index]),item.x,y+item.row*(bh+bpx(6)),item.width,bh});
+  }
+  breakHeight=y+lastRow*(bh+bpx(6))+bh+pad;
   if(settings.mode==2&&r.bottom>breakHeight){
    const int offset=(int(r.bottom)-breakHeight)/2;
    for(auto& item:breakItems)item.y+=offset;
@@ -1717,7 +1745,7 @@ public:
   const int id=child?GetDlgCtrlID(child):0;
   const HWND parent=child?GetParent(child):nullptr;
   const bool overviewLabel=parent==main&&page==0&&(id==COUNTDOWN||id==TIMER_STATE||id==COUNT_CAPTION||
-   (id>=OVERVIEW_TODAY&&id<=OVERVIEW_REMINDER_STATUS));
+   id==OVERVIEW_TOTAL_LABEL||(id>=OVERVIEW_TODAY&&id<=OVERVIEW_REMINDER_STATUS));
   const bool card=form||overviewLabel||(breakWindow&&parent==breakWindow);
   HBRUSH brush=card?formCardBrush:input?surfaceBrush:backgroundBrush;
   const auto background=card||input?formCardColor():colors.background;
@@ -1727,7 +1755,7 @@ public:
   if(child&&!dimmed){
    if(id==TIMER_STATE||id==BREAK_TITLE){
     ink=colors.contrast?activeAccent():nativeColor(theme::readableAccentText(themeColor(activeAccent()),themeColor(background)));
-   }else if(id==COUNT_CAPTION||id==BREAK_INSTRUCTION||id==BREAK_GUIDANCE||id==OVERVIEW_RATE||
+   }else if(id==COUNT_CAPTION||id==BREAK_INSTRUCTION||id==BREAK_GUIDANCE||id==OVERVIEW_RATE||id==OVERVIEW_TOTAL_LABEL||
       id==OVERVIEW_REMINDER_STATUS||GetWindowLongPtrW(child,GWLP_USERDATA)==1)ink=colors.secondary;
   }
   SetTextColor(dc,ink);
@@ -1802,6 +1830,7 @@ public:
    case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){a.createFonts();if(a.breakWindow)a.createBreakFonts(a.breakDpi);a.applyTheme();a.layout();a.layoutBreak();a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();}return 0;
    case WM_TIMECHANGE:_tzset();a.timeChanged();return 0;
    case WM_DISPLAYCHANGE:if(a.page==2)a.buildSettings();return 0;
+   case WM_VSCROLL:if(l&&reinterpret_cast<HWND>(l)==a.overviewBar){a.scrollOverview(LOWORD(w));return 0;}break;
    case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
@@ -1853,6 +1882,7 @@ public:
   if(tabFont)DeleteObject(tabFont);
   if(smallFont)DeleteObject(smallFont);
   if(titleFont)DeleteObject(titleFont);
+  if(numberFont)DeleteObject(numberFont);
   if(countFont)DeleteObject(countFont);
   CloseHandle(stopEvent);CloseHandle(dueEvent);DeleteCriticalSection(&deadlineLock);return 0;
  }

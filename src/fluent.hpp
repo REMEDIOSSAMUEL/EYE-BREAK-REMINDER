@@ -1,11 +1,93 @@
 #pragma once
 
+#include <dwmapi.h>
+#include <iterator>
+
+
 // Original 24-unit line icons, rendered at the control's current DPI.
 namespace eye::fluent {
 enum class Icon { Overview, History, Settings, About, Calendar, Audio, Reminder, Appearance, Export };
 
 inline Gdiplus::Color color(COLORREF value) {
     return {255, GetRValue(value), GetGValue(value), GetBValue(value)};
+}
+
+// Explicit caption and text colours must agree when Windows changes the
+// contrast scheme. Reset both attributes together when normal themes return.
+inline void windowFrame(HWND window, bool dark, bool forcedColors) {
+    if (!window) return;
+    const BOOL immersive = dark && !forcedColors;
+    const DWORD corners = forcedColors ? 1 : 2;
+    const COLORREF automatic = 0xFFFFFFFF;
+    const COLORREF caption = forcedColors ? GetSysColor(COLOR_ACTIVECAPTION) : automatic;
+    const COLORREF ink = forcedColors ? GetSysColor(COLOR_CAPTIONTEXT) : automatic;
+    DwmSetWindowAttribute(window, 20, &immersive, sizeof(immersive));
+    DwmSetWindowAttribute(window, 33, &corners, sizeof(corners));
+    DwmSetWindowAttribute(window, 35, &caption, sizeof(caption));
+    DwmSetWindowAttribute(window, 36, &ink, sizeof(ink));
+}
+
+inline void roundedPath(Gdiplus::GraphicsPath& path, float x, float y,
+                        float width, float height, float diameter) {
+    diameter = std::min({diameter, width, height});
+    if (diameter <= 0) return;
+    path.AddArc(x, y, diameter, diameter, 180, 90);
+    path.AddArc(x + width - diameter, y, diameter, diameter, 270, 90);
+    path.AddArc(x + width - diameter, y + height - diameter, diameter, diameter, 0, 90);
+    path.AddArc(x, y + height - diameter, diameter, diameter, 90, 90);
+    path.CloseFigure();
+}
+
+inline void focusOutline(HDC dc, RECT bounds, int dpi, COLORREF ink, bool square) {
+    const int inset = std::max(2, MulDiv(4, dpi, 96));
+    InflateRect(&bounds, -inset, -inset);
+    const float width = float(bounds.right - bounds.left - 1);
+    const float height = float(bounds.bottom - bounds.top - 1);
+    if (width <= 0 || height <= 0) return;
+    Gdiplus::Graphics graphics(dc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+    const float weight = float(std::max(1, MulDiv(2, dpi, 96)));
+    Gdiplus::Pen pen(color(ink), weight);
+    if (square) graphics.DrawRectangle(&pen, float(bounds.left), float(bounds.top), width, height);
+    else {
+        Gdiplus::GraphicsPath path;
+        roundedPath(path, float(bounds.left), float(bounds.top), width, height, float(inset * 2));
+        graphics.DrawPath(&pen, &path);
+    }
+}
+
+inline void countdown(HDC dc, RECT bounds, const std::wstring& value, HFONT font, COLORREF ink) {
+    const int saved = SaveDC(dc);
+    if (!saved) return;
+    SelectObject(dc, font);
+    SetTextColor(dc, ink);
+    SetBkMode(dc, TRANSPARENT);
+    const int length = int(value.size());
+    SIZE extent{};
+    int advances[16]{}, digits[10]{};
+    if (length > 0 && length <= int(std::size(advances)) &&
+        GetTextExtentExPointW(dc, value.data(), length, 0, nullptr, advances, &extent) &&
+        GetCharWidth32W(dc, L'0', L'9', digits)) {
+        const int cell = *std::max_element(std::begin(digits), std::end(digits));
+        int total = 0;
+        for (int i = length - 1; i >= 0; --i) {
+            const int width = advances[i] - (i ? advances[i - 1] : 0);
+            const bool digit = value[i] >= L'0' && value[i] <= L'9';
+            advances[i] = digit ? cell : width;
+            total += advances[i];
+        }
+        int x = bounds.left + (bounds.right - bounds.left - total) / 2;
+        const int y = bounds.top + (bounds.bottom - bounds.top - extent.cy) / 2;
+        for (int i = 0; i < length; ++i) {
+            const bool digit = value[i] >= L'0' && value[i] <= L'9';
+            const int adjust = digit ? (cell - digits[value[i] - L'0']) / 2 : 0;
+            ExtTextOutW(dc, x + adjust, y, ETO_CLIPPED, &bounds, value.data() + i, 1, nullptr);
+            x += advances[i];
+        }
+    } else {
+        DrawTextW(dc, value.c_str(), length, &bounds, DT_CENTER | DT_VCENTER | DT_SINGLELINE | DT_NOPREFIX);
+    }
+    RestoreDC(dc, saved);
 }
 
 inline void icon(Gdiplus::Graphics& graphics, Icon glyph, float x, float y, float size, COLORREF ink) {

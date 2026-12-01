@@ -162,7 +162,7 @@ try {
     $mode = if ($theme -eq 2) {'dark'} else {'light'}
     Open-App $theme $mode
     Capture "$mode-overview"
-    if (-not $PublishedBaseline -and [EbrReminderFixture]::Text((Control 48)) -cne '2 completed') {
+    if (-not $PublishedBaseline -and ([EbrReminderFixture]::Text((Control 48)) -cne '2' -or [EbrReminderFixture]::Text((Control 54)) -cne 'Completed breaks')) {
       throw 'Today does not reconcile with the three synthetic outcomes.'
     }
     if ($theme -eq 2) { Sample 'visible-countdown' }

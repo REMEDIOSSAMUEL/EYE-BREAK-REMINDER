@@ -26,6 +26,12 @@ VIAddVersionKey /LANG=1033 "FileVersion" "2.0.0.0"
 VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.0"
 !define MUI_ICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_UNICON "${EB_PROJECT_ROOT}\assets\App.ico"
+!define MUI_WELCOMEFINISHPAGE_BITMAP "${EB_PROJECT_ROOT}\assets\installer-wizard.bmp"
+!define MUI_WELCOMEFINISHPAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_HEADERIMAGE
+!define MUI_HEADERIMAGE_RIGHT
+!define MUI_HEADERIMAGE_BITMAP "${EB_PROJECT_ROOT}\assets\installer-header.bmp"
+!define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install Eye Break Reminder"
 !define MUI_WELCOMEPAGE_TEXT "Eye Break Reminder installs for your Windows account.$\r$\n$\r$\nSelect Next to choose its location and shortcut options."

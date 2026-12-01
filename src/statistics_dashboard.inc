@@ -87,7 +87,7 @@
   button(StatisticsCalendar,L"Calendar history");
   button(StatisticsExport,L"Export CSV");
   add(StatisticsChartTitle,L"Break activity");
-  add(StatisticsLegend,L"Completed (solid)   ·   Skipped / interrupted (striped)");
+  add(StatisticsLegend,L"Completed (solid)   ·   Skipped / interrupted (dotted)");
   add(StatisticsChart,L"Break activity chart",L"STATIC",SS_OWNERDRAW|SS_NOTIFY);
   combo(StatisticsBucketLabel,StatisticsBucket,L"Inspect chart interval");
   add(StatisticsBucketValue,L"");
@@ -509,7 +509,7 @@
    const auto skipped=chartAccent(colors.workAccent);
    Gdiplus::SolidBrush completedBrush(chartAccent(colors.breakAccent));
    // The texture distinguishes outcomes even when both custom accents match.
-   Gdiplus::HatchBrush skippedBrush(Gdiplus::HatchStyleForwardDiagonal,skipped,fluent::color(formCardColor()));
+   Gdiplus::HatchBrush skippedBrush(Gdiplus::HatchStyle10Percent,skipped,fluent::color(formCardColor()));
    Gdiplus::Pen skippedBorder(skipped,1.0f);
    Gdiplus::SolidBrush marker(fluent::color(colors.systemContrast?colors.focus:colors.foreground));
    for(int i=0;i<count;++i){
