@@ -192,7 +192,10 @@ public:
   }
   wchar_t caption[512]{};GetWindowTextW(button,caption,512);RECT textRect=rect;InflateRect(&textRect,-bpx(12),-bpx(4));if(switchStyle){textRect.left=rect.left;textRect.right=rect.right-bpx(52);}else if(checkbox||radio)textRect.left=rect.left+bpx(radio&&(id==UPDATE_PRESERVE_RADIO||id==UPDATE_CLEAN_RADIO)?40:32);
   if(glyph&&!checkbox&&!radio)textRect.left+=bpx(19);
-  int saved=SaveDC(draw->hdc);SelectObject(draw->hdc,reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0)));
+  int saved=SaveDC(draw->hdc);
+  const auto buttonFont=primary&&parent==main&&tabFont?tabFont:
+   reinterpret_cast<HFONT>(SendMessageW(button,WM_GETFONT,0,0));
+  SelectObject(draw->hdc,buttonFont);
   const bool wraps=checkbox||radio||(style&BS_MULTILINE)!=0;
   UINT flags=wraps?DT_WORDBREAK|(checkbox||radio?DT_LEFT:DT_CENTER):DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS;LRESULT cues=SendMessageW(button,WM_QUERYUISTATE,0,0);if(cues&UISF_HIDEACCEL)flags|=DT_HIDEPREFIX;
   if(wraps){RECT measured=textRect;DrawTextW(draw->hdc,caption,-1,&measured,flags|DT_CALCRECT);int height=measured.bottom-measured.top;textRect.top=rect.top+std::max(0,(int(rect.bottom-rect.top)-height)/2);}
@@ -327,12 +330,12 @@ public:
   colors.workButtonText=nativeColor(palette.workButtonText);colors.breakButtonText=nativeColor(palette.breakButtonText);
   if(!colors.contrast){
    if(settings.customWorkAccent){
-    const auto display=theme::readableAccentText(settings.workAccentColor,palette.surface,4.5);
+    const auto display=theme::readableAccentText(settings.workAccentColor,palette.surface,theme::accentDisplayContrast(settings.workAccentColor));
     colors.workAccent=nativeColor(display);
     colors.workButtonText=nativeColor(theme::readableButtonText(display));
    }
    if(settings.customBreakAccent){
-    const auto display=theme::readableAccentText(settings.breakAccentColor,palette.surface,4.5);
+    const auto display=theme::readableAccentText(settings.breakAccentColor,palette.surface,theme::accentDisplayContrast(settings.breakAccentColor));
     colors.breakAccent=nativeColor(display);
     colors.breakButtonText=nativeColor(theme::readableButtonText(display));
    }

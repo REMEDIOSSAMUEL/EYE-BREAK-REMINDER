@@ -88,6 +88,13 @@ inline Color readableButtonText(Color background) {
 
 // Status text can share the selected accent's hue without sacrificing readable text contrast. The saved accent itself is never
 // changed; only this text rendering colour is moved the shortest distance in sRGB towards black or white when needed.
+inline double accentDisplayContrast(Color accent) {
+    const unsigned red = (accent >> 16) & 0xffu;
+    const unsigned green = (accent >> 8) & 0xffu;
+    const unsigned blue = accent & 0xffu;
+    return std::max({red, green, blue}) - std::min({red, green, blue}) < 20 ? 7.0 : 4.5;
+}
+
 inline Color readableAccentText(Color accent, Color background, double minimumContrast = 4.5) {
     if (contrastRatio(accent, background) >= minimumContrast) return accent;
     const Color endpoints[] = {rgb(0, 0, 0), rgb(255, 255, 255)};
