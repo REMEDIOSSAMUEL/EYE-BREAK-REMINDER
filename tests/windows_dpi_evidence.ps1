@@ -161,7 +161,7 @@ function Test-EffectiveScale([string]$Label,[IntPtr]$Main,[Drawing.Rectangle]$Di
     if (@($choices | Where-Object { $_.Current.Name -match "^$originalPercent%" }).Count -ne 1) {
       throw "The original live DPI ($originalPercent%) does not have one restorable choice."
     }
-    foreach ($percent in @(125,150)) {
+    foreach ($percent in @(125,150,175)) {
       if ($percent -eq $originalPercent) { continue }
       # The previous transition may have rebuilt the Settings dropdown.
       $settings = Find-DisplaySettingsScale
@@ -173,26 +173,39 @@ function Test-EffectiveScale([string]$Label,[IntPtr]$Main,[Drawing.Rectangle]$Di
       $expectedDpi = [Math]::Round(96*$percent/100)
       Wait-For { [EbrReminderFixture]::GetDpiForWindow($Main) -eq $expectedDpi } "$percent% effective display scale"
       if (-not [EBR_DISPLAY_NATIVE]::Responsive($Main)) { throw "$Label stopped responding after the live DPI transition." }
-      $null = [EbrReminderFixture]::Activate($Main)
-      Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $Main } "$Label foreground at $percent%"
-      Select-Page $Main 10
-      Start-Sleep -Milliseconds 240
-      Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-overview" $DisplayBounds
-      Select-Page $Main 12
-      Start-Sleep -Milliseconds 180
-      Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-settings" $DisplayBounds
       ++$verified
-      $scaleTransitions.Add([pscustomobject]@{
+      $transition = [pscustomobject]@{
         Executable=$Label
         Width=$DisplayBounds.Width
         Height=$DisplayBounds.Height
         BeforeDpi=$beforeDpi
         AfterDpi=[EbrReminderFixture]::GetDpiForWindow($Main)
         ScalePercent=$percent
+        ScreenshotStatus='Pending'
         Method='Windows Settings built-in Scale selection while the same application process was running'
-      })
+      }
+      $scaleTransitions.Add($transition)
+      try {
+        # Remove only the verified Settings window from the capture area.
+        $null = [EbrDpiEvidence]::ShowWindow($settings.Window,6)
+        $null = [EbrDpiEvidence]::ShowWindow($Main,3)
+        Wait-For {
+          $null = [EbrReminderFixture]::Activate($Main)
+          [EbrReminderFixture]::GetForegroundWindow() -eq $Main
+        } "$Label foreground at $percent%"
+        Select-Page $Main 10
+        Start-Sleep -Milliseconds 240
+        Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-overview" $DisplayBounds
+        Select-Page $Main 12
+        Start-Sleep -Milliseconds 180
+        Capture "$($DisplayBounds.Width)x$($DisplayBounds.Height)-$Label-$percent-percent-dpi-settings" $DisplayBounds
+        $transition.ScreenshotStatus = 'Captured'
+      } catch {
+        $transition.ScreenshotStatus = $_.Exception.Message
+        Write-Host ('Native DPI changed but desktop capture for {0} at {1}% was incomplete: {2}' -f $Label,$percent,$transition.ScreenshotStatus)
+      }
     }
-    if (-not $verified) { $reason='The hosted Settings dropdown did not offer a distinct 125% or 150% built-in choice.' }
+    if (-not $verified) { $reason='The hosted Settings dropdown did not offer a distinct 125%, 150% or 175% built-in choice.' }
   } catch {
     $reason = $_.Exception.Message
     Write-Host ('Effective DPI probe for {0}: {1}' -f $Label,$reason)
