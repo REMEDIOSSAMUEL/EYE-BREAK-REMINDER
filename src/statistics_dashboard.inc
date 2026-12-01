@@ -12,7 +12,8 @@
  insights::Period dashboardPeriod=insights::Period::ThisWeek;
  std::optional<insights::Range> dashboardCustom;
  insights::Summary dashboardSummary;
- std::vector<Placement> dashboardItems;
+ std::vector<Placement> dashboardItems,dashboardVisibleItems;
+ ScrollModel dashboardScroller;
  std::array<RECT,4> dashboardCards{};
  RECT dashboardFilters{},dashboardActivity{};
  RECT dashboardPlot{};
@@ -270,14 +271,14 @@
    exportStatisticsCsv(dashboardSummary.dates);
   }
  }
- void dashboardPosition(){
+ void dashboardPosition(bool fresh=false){
   if(!dashboardWindow)return;
-  std::vector<Placement> visible;
-  for(const auto& item:dashboardItems)if(item.h){
-   visible.push_back({item.handle,item.x,item.y-dashboardOffset,item.w,item.h});
-  }
-  moveAll(visible,true);
-  InvalidateRect(dashboardWindow,nullptr,TRUE);
+  const int offset=dashboardScroller.pixel();
+  if(!fresh&&offset==dashboardOffset)return;
+  dashboardOffset=offset;
+  moveAll(dashboardVisibleItems,fresh,offset,!fresh);
+  if(!fresh)SetScrollPos(dashboardWindow,SB_VERT,offset,TRUE);
+  InvalidateRect(dashboardWindow,nullptr,FALSE);
  }
  void dashboardArrange(){
   if(!dashboardWindow||dashboardItems.empty())return;
@@ -405,35 +406,31 @@
   dashboardActivity={pad,activityTop,pad+inner,y};
   dashboardHeight=y+rowGap;
   int view=std::max(1,int(client.bottom));
-  dashboardOffset=std::clamp(dashboardOffset,0,std::max(0,dashboardHeight-view));
-  SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,dashboardHeight-1,UINT(view),dashboardOffset,0};
+  dashboardScroller.setRange(std::max(0,dashboardHeight-view));
+  SCROLLINFO scroll{sizeof(scroll),SIF_RANGE|SIF_PAGE|SIF_POS,0,dashboardHeight-1,UINT(view),dashboardScroller.pixel(),0};
   SetScrollInfo(dashboardWindow,SB_VERT,&scroll,TRUE);
+  dashboardVisibleItems.clear();
   for(const auto& item:dashboardItems){
    const bool shouldShow=item.h!=0;
    const bool showing=(GetWindowLongPtrW(item.handle,GWL_STYLE)&WS_VISIBLE)!=0;
+   if(shouldShow)dashboardVisibleItems.push_back(item);
    if(shouldShow!=showing)ShowWindow(item.handle,shouldShow?SW_SHOW:SW_HIDE);
   }
-  dashboardPosition();
+  dashboardPosition(true);
  }
  void dashboardLayout(int x,int y,int w,int h){
   if(!dashboardWindow)return;
   MoveWindow(dashboardWindow,x,y,w,std::max(h,1),TRUE);
   dashboardArrange();
  }
- void dashboardScrollTo(int offset){
-  RECT client{};
-  GetClientRect(dashboardWindow,&client);
-  int next=std::clamp(offset,0,std::max(0,dashboardHeight-int(client.bottom)));
-  if(next==dashboardOffset)return;
-  dashboardOffset=next;
-  SetScrollPos(dashboardWindow,SB_VERT,dashboardOffset,TRUE);
+ void dashboardMoved(){
   dashboardPosition();
+  if(dashboardScroller.animating())startScroll();
  }
  void dashboardWheel(int delta){
-  RECT client{};
-  GetClientRect(dashboardWindow,&client);
-  const int movement=int(std::round(wheelAmount(client.bottom*0.9,px(20))*delta/WHEEL_DELTA));
-  dashboardScrollTo(dashboardOffset-movement);
+  RECT client{};GetClientRect(dashboardWindow,&client);
+  dashboardScroller.wheel(delta,wheelAmount(client.bottom*.9,px(20)),animateWheel(delta));
+  dashboardMoved();
  }
  void dashboardEnsureFocused(HWND focus){
   if(!dashboardWindow||GetParent(focus)!=dashboardWindow)return;
@@ -442,8 +439,10 @@
   for(const auto& item:dashboardItems)if(item.handle==focus){
    const int pad=px(4);
    const int top=item.y-pad,bottom=item.y+item.h+pad;
-   if(top<dashboardOffset)dashboardScrollTo(top);
-   else if(bottom>dashboardOffset+client.bottom)dashboardScrollTo(bottom-int(client.bottom));
+   if(top<dashboardOffset||top<dashboardScroller.target())dashboardScroller.jump(top);
+   else if(bottom>dashboardOffset+client.bottom||bottom>dashboardScroller.target()+client.bottom)
+    dashboardScroller.jump(std::min(top,bottom-int(client.bottom)));
+   dashboardPosition();
    break;
   }
  }
@@ -647,20 +646,7 @@
     return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true);
    case WM_MOUSEWHEEL:a.dashboardWheel(GET_WHEEL_DELTA_WPARAM(w));return 0;
    case WM_VSCROLL:{
-    SCROLLINFO scroll{sizeof(scroll),SIF_ALL,0,0,0,0,0};
-    GetScrollInfo(window,SB_VERT,&scroll);
-    int next=a.dashboardOffset;
-    switch(LOWORD(w)){
-     case SB_LINEUP:next-=a.px(24);break;
-     case SB_LINEDOWN:next+=a.px(24);break;
-     case SB_PAGEUP:next-=int(scroll.nPage);break;
-     case SB_PAGEDOWN:next+=int(scroll.nPage);break;
-     case SB_THUMBTRACK:case SB_THUMBPOSITION:next=scroll.nTrackPos;break;
-     case SB_TOP:next=0;break;
-     case SB_BOTTOM:next=a.dashboardHeight;break;
-     default:return 0;
-    }
-    a.dashboardScrollTo(next);
+    if(a.barScroll(a.dashboardScroller,window,LOWORD(w),a.px(24)))a.dashboardMoved();
     return 0;
    }
   }

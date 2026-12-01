@@ -10,6 +10,7 @@
 #include "statistics.hpp"
 #include "fluent.hpp"
 #include "direct_text.hpp"
+#include <chrono>
 #include <array>
 #include <atomic>
 #include <commdlg.h>
@@ -43,7 +44,7 @@ constexpr UINT_PTR UPDATE_MODAL_BREAK_TIMER=23;
 // 2 Remove}; PERIOD_BASE + day*10 + 9 is the day's Add period button.
 constexpr int DAY_BASE=280,PERIOD_BASE=300,PERIOD_END=PERIOD_BASE+70;
 constexpr UINT_PTR RENDER=1,CHECKPOINT=2,SCROLL=3;
-constexpr int SECTION_BASE=130,SECTION_COUNT=6,INTERVALS_SECTION=0,SCHEDULE_SECTION=1;
+constexpr int SECTION_BASE=130,SECTION_COUNT=6,SECTION_PICKER=136,INTERVALS_SECTION=0,SCHEDULE_SECTION=1;
 constexpr const wchar_t* DAY_NAMES[7]={L"Monday",L"Tuesday",L"Wednesday",L"Thursday",L"Friday",L"Saturday",L"Sunday"};
 // Settings controls are typed so one layout engine can place them on a shared grid.
 using Kind=geometry::FormKind;
@@ -66,6 +67,7 @@ class Application;
 enum class UpdateModalKind {Choice,CleanInstall,Download,Notice,Confirm};
 struct UpdateModalState {
  Application* owner=nullptr;UpdateModalKind kind=UpdateModalKind::Choice;DownloadDialogState* download=nullptr;HWND window{},heading{},body{},options{},preserve{},clean{},notesLabel{},notesText{},deleteHistory{},primary{},secondary{},notesButton{},progressBar{};
+ bool changingDpi=false;
  std::wstring headingText,bodyText,releaseNotes,releaseUrl,primaryText;HFONT normalFont{},headingFont{};UINT dpi=96;bool ready=false,install=false,cleanInstall=false,removeHistory=false,finished=false,deferred=false,breakHidden=false;int result=IDCANCEL;
 };
 std::wstring startupUpdateNonce,startupCleanupDirectory;DWORD startupCoordinatorPid=0;
@@ -78,13 +80,17 @@ void testUpdateDiagnostic(const char*event){
 }
 class Application {
 public:
- HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{},pageHeading{};HICON icon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},numberFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;HBRUSH backgroundBrush{},surfaceBrush{};
+ HINSTANCE instance{};HWND main{},breakWindow{},trayMenuOwner{},navTooltip{},pageHeading{};HICON icon{},smallIcon{};HFONT normalFont{},headingFont{},tabFont{},smallFont{},titleFont{},numberFont{},countFont{},breakFont{},breakTitleFont{},breakCountFont{};int countSize=0;direct_text::Renderer directText;HBRUSH backgroundBrush{},surfaceBrush{};
  Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
- std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{};std::vector<Monitor> displays;
+ std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{},sectionPicker{};std::vector<Monitor> displays;
  Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
  int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};
- ScrollModel settingsScroller,breakScroller;std::vector<Placement> breakItems;bool scrollTimer=false,previewRefreshPosted=false;double scrollClock=0;
+ ScrollModel settingsScroller,breakScroller;
+ std::array<double,SECTION_COUNT> settingsScrollDips{};
+ bool restoreSectionScroll=false;
+ std::vector<Placement> settingsItems,breakItems;bool scrollTimer=false,previewRefreshPosted=false;
+ std::chrono::steady_clock::time_point scrollClock;
  HANDLE dueEvent{},stopEvent{};HANDLE worker{};volatile LONG interactiveResize=0,resizeRefreshPosted=0,resizeVisualInterval=250;UINT activateMessage=RegisterWindowMessageW(L"EyeBreakReminder.Activate.Native.1");UINT quitMessage=RegisterWindowMessageW(L"EyeBreakReminder.Exit.Native.1");UINT explorerMessage=RegisterWindowMessageW(L"TaskbarCreated");
  double deadline=0;CRITICAL_SECTION deadlineLock{};RECT normalBounds{};bool haveNormalBounds=false,breakSnooze=false;
  InputIdleClock inputIdleClock;
@@ -94,6 +100,9 @@ public:
  IAccPropServices* accessibility{};std::vector<HWND> annotated;
  std::atomic_bool updateCheckActive{false};std::thread updateCheckWorker;std::shared_ptr<UpdateDispatch> updateDispatch;std::wstring updateReleaseUrl;std::string dismissedUpdateVersion;std::optional<UpdateMessage> deferredAutomaticUpdate;bool updateExitPending=false;
  static Application* app;
+ UINT mainFontDpi{};
+ double mainFontScale=0;
+ bool applyingMainDpi=false,applyingBreakDpi=false;
  int px(double value)const{return geometry::scaled(value,int(dpi));}
  int fontHeight(int points)const{return -int(std::round(points*dpi/72.0*textScale));}
  static COLORREF nativeColor(theme::Color value){return RGB((value>>16)&0xffu,(value>>8)&0xffu,value&0xffu);}
@@ -111,7 +120,7 @@ public:
    if(HWND h=find(item.first)){SetWindowTextW(h,wide(theme::formatHexColor(themeColor(accentSwatch(item.second)))).c_str());InvalidateRect(h,nullptr,TRUE);}
   }
  }
- void paintUpdateProgress(HWND bar,UpdateModalState&modal){PAINTSTRUCT paint{};HDC dc=BeginPaint(bar,&paint);if(!dc)return;RECT rect{};GetClientRect(bar,&rect);FillRect(dc,&rect,formCardBrush);InflateRect(&rect,-1,-1);const int width=rect.right-rect.left,height=rect.bottom-rect.top;if(width>0&&height>0){PBRANGE range{};SendMessageW(bar,PBM_GETRANGE,TRUE,reinterpret_cast<LPARAM>(&range));const int maximum=std::max(1,range.iHigh-range.iLow),position=std::clamp(int(SendMessageW(bar,PBM_GETPOS,0,0))-range.iLow,0,maximum);bool complete=false;if(modal.download){std::lock_guard<std::mutex>lock(modal.download->mutex);complete=modal.download->done.load()&&modal.download->result.ok;}auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);const float x=float(rect.left),y=float(rect.top),w=float(width),h=float(height);Gdiplus::GraphicsPath track;roundedRect(track,x,y,w,h,std::min(w,h));Gdiplus::SolidBrush trackBrush(rgba(colors.hover));Gdiplus::Pen border(rgba(colors.line),1.0f);graphics.FillPath(&trackBrush,&track);const float fillWidth=w*float(position)/float(maximum);if(fillWidth>0){Gdiplus::GraphicsPath fill;roundedRect(fill,x,y,fillWidth,h,std::min(fillWidth,h));Gdiplus::SolidBrush fillBrush(rgba(complete?(colors.dark?RGB(100,211,148):RGB(32,126,69)):activeAccent()));graphics.FillPath(&fillBrush,&fill);}graphics.DrawPath(&border,&track);}EndPaint(bar,&paint);}
+ void paintUpdateProgress(HWND bar,UpdateModalState&modal){PAINTSTRUCT paint{};HDC dc=BeginPaint(bar,&paint);if(!dc)return;RECT rect{};GetClientRect(bar,&rect);FillRect(dc,&rect,formCardBrush);InflateRect(&rect,-1,-1);const int width=rect.right-rect.left,height=rect.bottom-rect.top;if(width>0&&height>0){PBRANGE range{};SendMessageW(bar,PBM_GETRANGE,TRUE,reinterpret_cast<LPARAM>(&range));const int maximum=std::max(1,range.iHigh-range.iLow),position=std::clamp(int(SendMessageW(bar,PBM_GETPOS,0,0))-range.iLow,0,maximum);bool complete=false;if(modal.download){std::lock_guard<std::mutex>lock(modal.download->mutex);complete=modal.download->done.load()&&modal.download->result.ok;}auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};Gdiplus::Graphics graphics(dc);graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);const float x=float(rect.left),y=float(rect.top),w=float(width),h=float(height);Gdiplus::GraphicsPath track;roundedRect(track,x,y,w,h,std::min(w,h));Gdiplus::SolidBrush trackBrush(rgba(colors.hover));Gdiplus::Pen border(rgba(colors.line),std::max(1.0f,float(modal.dpi)/96.0f));graphics.FillPath(&trackBrush,&track);const float fillWidth=w*float(position)/float(maximum);if(fillWidth>0){Gdiplus::GraphicsPath fill;roundedRect(fill,x,y,fillWidth,h,std::min(fillWidth,h));Gdiplus::SolidBrush fillBrush(rgba(complete?(colors.dark?RGB(100,211,148):RGB(32,126,69)):activeAccent()));graphics.FillPath(&fillBrush,&fill);}graphics.DrawPath(&border,&track);}EndPaint(bar,&paint);}
  static LRESULT CALLBACK updateProgressProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR subclass,DWORD_PTR reference){auto*modal=reinterpret_cast<UpdateModalState*>(reference);const bool themed=modal&&modal->owner&&!modal->owner->colors.systemContrast;if(message==WM_ERASEBKGND&&themed)return 1;if(message==WM_PAINT&&themed){modal->owner->paintUpdateProgress(hwnd,*modal);return 0;}if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,updateProgressProc,subclass);return DefSubclassProc(hwnd,message,w,l);}
  bool messageDialog(const wchar_t* heading,const wchar_t* body,bool confirmation=false){
   if(colors.systemContrast||!main||!IsWindowEnabled(main)){
@@ -300,28 +309,43 @@ public:
   }
   if(damaged)PostMessageW(main,WM_APP+3,0,0);
  }
+ static double systemTextScale(){
+  DWORD scale=100,size=sizeof(scale);
+  if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Accessibility",L"TextScaleFactor",
+      RRF_RT_REG_DWORD,nullptr,&scale,&size)!=ERROR_SUCCESS)scale=100;
+  return std::clamp(scale/100.0,1.0,2.25);
+ }
  void createFonts(){
-  DWORD scale=100,size=sizeof(scale);if(RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Accessibility",L"TextScaleFactor",RRF_RT_REG_DWORD,nullptr,&scale,&size)!=ERROR_SUCCESS)scale=100;textScale=std::clamp(scale/100.0,1.0,2.25);
-  if(normalFont)DeleteObject(normalFont);
-  if(headingFont)DeleteObject(headingFont);
-  if(tabFont)DeleteObject(tabFont);
-  if(smallFont)DeleteObject(smallFont);
-  if(titleFont)DeleteObject(titleFont);
-  if(numberFont)DeleteObject(numberFont);
-  normalFont=CreateFontW(fontHeight(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  headingFont=CreateFontW(fontHeight(13),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  tabFont=CreateFontW(fontHeight(11),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  smallFont=CreateFontW(fontHeight(10),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  titleFont=CreateFontW(fontHeight(24),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,ANTIALIASED_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
-  numberFont=CreateFontW(fontHeight(25),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
-  for(auto& c:controls){
-   const HFONT font=c.id==COUNTDOWN&&countFont?countFont:c.kind==Kind::Heading?headingFont:normalFont;
-   SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
+  textScale=systemTextScale();
+  if(mainFontDpi==dpi&&mainFontScale==textScale)return;
+  auto make=[&](int points,int weight,const wchar_t*face,DWORD quality=DEFAULT_QUALITY){
+   return CreateFontW(fontHeight(points),0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+    OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,quality,DEFAULT_PITCH,face);
+  };
+  constexpr auto face=L"Segoe UI Variable";
+  std::array<HFONT,6> next{make(11,FW_NORMAL,face),make(13,FW_SEMIBOLD,face),
+   make(11,FW_SEMIBOLD,face),make(10,FW_NORMAL,face),make(24,FW_SEMIBOLD,face),
+   make(25,FW_SEMIBOLD,L"Segoe UI")};
+  if(std::any_of(next.begin(),next.end(),[](HFONT font){return !font;})){
+   for(HFONT font:next)if(font)DeleteObject(font);
+   return;
   }
-  for(auto h:nav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);
-  for(auto h:sectionNav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);
+  const auto previous=std::array<HFONT,6>{normalFont,headingFont,tabFont,smallFont,titleFont,numberFont};
+  normalFont=next[0];headingFont=next[1];tabFont=next[2];smallFont=next[3];titleFont=next[4];numberFont=next[5];
+  mainFontDpi=dpi;mainFontScale=textScale;
+  for(auto& c:controls){
+   HFONT selected=reinterpret_cast<HFONT>(SendMessageW(c.handle,WM_GETFONT,0,0));
+   if(selected)for(std::size_t i=0;i<previous.size();++i)if(selected==previous[i]){selected=next[i];break;}
+   if(!selected)selected=c.kind==Kind::Heading?headingFont:normalFont;
+   SendMessageW(c.handle,WM_SETFONT,reinterpret_cast<WPARAM>(selected),FALSE);
+  }
+  for(auto h:nav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),FALSE);
+  for(auto h:sectionNav)if(h)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),FALSE);
+  if(pageHeading)SendMessageW(pageHeading,WM_SETFONT,reinterpret_cast<WPARAM>(titleFont),FALSE);
+  if(sectionPicker)SendMessageW(sectionPicker,WM_SETFONT,reinterpret_cast<WPARAM>(normalFont),FALSE);
   dashboardTheme();
   themeStatisticsCalendar();
+  for(HFONT font:previous)if(font)DeleteObject(font);
  }
  void applyTheme(){
   HIGHCONTRASTW high{};high.cbSize=sizeof(high);SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(high),&high,0);colors.systemContrast=(high.dwFlags&HCF_HIGHCONTRASTON)!=0;
@@ -362,6 +386,7 @@ public:
   {bool darkUi=colors.dark&&!colors.systemContrast;if(settingsPane)SetWindowTheme(settingsPane,darkUi?L"DarkMode_Explorer":nullptr,nullptr);if(overviewBar)SetWindowTheme(overviewBar,darkUi?L"DarkMode_Explorer":nullptr,nullptr);}
   for(auto h:nav)if(h)InvalidateRect(h,nullptr,TRUE);
   for(auto h:sectionNav)if(h)InvalidateRect(h,nullptr,TRUE);
+  if(sectionPicker){themeControl(sectionPicker);InvalidateRect(sectionPicker,nullptr,FALSE);}
   dashboardTheme();
   themeStatisticsCalendar();
   updateAccentSwatches();
@@ -378,17 +403,19 @@ public:
  void drawTimerRing(Gdiplus::Graphics&graphics,const TimerGeometry&ring,double progress)const{
   auto rgba=[](COLORREF color){return Gdiplus::Color(255,GetRValue(color),GetGValue(color),GetBValue(color));};
   const auto trackColor=colors.contrast?colors.line:mix(colors.surface,colors.line,27);
-  const float weight=float(px(9));
+  const float scale=float(dpi)/96.0f;
+  const float weight=9.0f*scale;
   Gdiplus::Pen track(rgba(trackColor),weight),accent(rgba(activeAccent()),weight);
   accent.SetStartCap(Gdiplus::LineCapRound);accent.SetEndCap(Gdiplus::LineCapRound);
-  graphics.DrawEllipse(&track,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter);
+  const float x=float(ring.ringX),y=float(ring.ringY),diameter=float(ring.ringDiameter);
+  graphics.DrawEllipse(&track,x,y,diameter,diameter);
   progress=std::clamp(progress,0.0,1.0);
   const bool needsOutline=theme::contrastRatio(themeColor(activeAccent()),themeColor(colors.surface))<3.0;
-  Gdiplus::Pen outline(rgba(colors.foreground),weight+float(px(2)));
+  Gdiplus::Pen outline(rgba(colors.foreground),weight+2.0f*scale);
   outline.SetStartCap(Gdiplus::LineCapRound);outline.SetEndCap(Gdiplus::LineCapRound);
   auto stroke=[&](Gdiplus::Pen&pen){
-   if(progress>=1.0)graphics.DrawEllipse(&pen,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter);
-   else if(progress>0.0)graphics.DrawArc(&pen,ring.ringX,ring.ringY,ring.ringDiameter,ring.ringDiameter,float(geometry::timerProgressStartDegrees),float(geometry::timerProgressSweep(progress)));
+   if(progress>=1.0)graphics.DrawEllipse(&pen,x,y,diameter,diameter);
+   else if(progress>0.0)graphics.DrawArc(&pen,x,y,diameter,diameter,float(geometry::timerProgressStartDegrees),float(geometry::timerProgressSweep(progress)));
   };
   if(needsOutline)stroke(outline);
   stroke(accent);
@@ -532,6 +559,14 @@ public:
     if(spin)InvalidateRect(spin,nullptr,FALSE);
     return result;
    }
+   case WM_DPICHANGED_AFTERPARENT:{
+    const auto result=DefSubclassProc(h,msg,w,l);
+    const int id=GetDlgCtrlID(h);
+    const int margin=spin?a.px(10):id>=PERIOD_BASE&&id<PERIOD_END?a.px(6):0;
+    if(margin)SendMessageW(h,EM_SETMARGINS,EC_LEFTMARGIN|EC_RIGHTMARGIN,MAKELPARAM(margin,margin));
+    SetWindowPos(h,nullptr,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOZORDER|SWP_NOACTIVATE|SWP_FRAMECHANGED);
+    return result;
+   }
    case WM_NCDESTROY:RemoveWindowSubclass(h,editProc,1);break;
   }
   return DefSubclassProc(h,msg,w,l);
@@ -614,6 +649,11 @@ public:
   if(message==WM_SETFOCUS||message==WM_KILLFOCUS||message==CB_SETCURSEL||message==WM_ENABLE){
    const LRESULT result=DefSubclassProc(h,message,w,l);InvalidateRect(h,nullptr,FALSE);return result;
   }
+  if(message==WM_DPICHANGED_AFTERPARENT){
+   const auto result=DefSubclassProc(h,message,w,l);
+   if(IsWindowVisible(h))a.sizeSettingsCombo(h);
+   return result;
+  }
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,comboFaceProc,id);
   return DefSubclassProc(h,message,w,l);
  }
@@ -623,10 +663,11 @@ public:
    PAINTSTRUCT paint{};
    HDC dc=message==WM_PAINT?BeginPaint(h,&paint):reinterpret_cast<HDC>(w);
    if(dc){
-    RECT bounds{};GetClientRect(h,&bounds);FillRect(dc,&bounds,a.backgroundBrush);
+    RECT bounds{};GetClientRect(h,&bounds);
     const auto label=windowText(h);
     const auto font=reinterpret_cast<HFONT>(SendMessageW(h,WM_GETFONT,0,0));
-    if(!direct_text::drawHeading(dc,bounds,label,font,a.colors.foreground)){
+    if(!a.directText.heading(dc,bounds,label,font,a.colors.foreground,a.colors.background)){
+     FillRect(dc,&bounds,a.backgroundBrush);
      const int saved=SaveDC(dc);
      a.text(dc,label,bounds,font,a.colors.foreground,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_END_ELLIPSIS|DT_NOPREFIX);
      RestoreDC(dc,saved);
@@ -635,6 +676,7 @@ public:
    if(message==WM_PAINT)EndPaint(h,&paint);
    return 0;
   }
+  if(message==WM_ERASEBKGND&&!a.colors.systemContrast)return 1;
   if(message==WM_NCDESTROY)RemoveWindowSubclass(h,headingTextProc,id);
   return DefSubclassProc(h,message,w,l);
  }
@@ -765,7 +807,23 @@ public:
   static constexpr int DOWNLOAD_INSTALL_BUTTON=12201,DOWNLOAD_CANCEL_BUTTON=12202;
   static int modalDpiPx(const UpdateModalState&state,int value){return std::max(1,MulDiv(value,int(state.dpi),96));}
   static int modalMeasureText(const UpdateModalState&state,HFONT font,const std::wstring&value,int width){if(value.empty())return 0;HDC dc=GetDC(state.owner->main);if(!dc)return modalDpiPx(state,24);HGDIOBJ previous=SelectObject(dc,font);RECT bounds{0,0,width,0};DrawTextW(dc,value.c_str(),-1,&bounds,DT_CALCRECT|DT_WORDBREAK|DT_NOPREFIX|DT_EDITCONTROL);SelectObject(dc,previous);ReleaseDC(state.owner->main,dc);return std::max(modalDpiPx(state,20),int(bounds.bottom-bounds.top)+modalDpiPx(state,5));}
-  static void modalCreateFonts(UpdateModalState&state){if(state.normalFont)DeleteObject(state.normalFont);if(state.headingFont)DeleteObject(state.headingFont);const double scale=state.owner->textScale;auto height=[&](double points){return -std::max(1,int(std::lround(points*double(state.dpi)/72.0*scale)));};state.normalFont=CreateFontW(height(11),0,0,0,FW_NORMAL,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");state.headingFont=CreateFontW(height(18),0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,CLEARTYPE_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");}
+  static void modalCreateFonts(UpdateModalState&state){
+   const double scale=state.owner->textScale;
+   auto create=[&](double points,int weight){
+    const int height=-std::max(1,int(std::lround(points*double(state.dpi)/72.0*scale)));
+    return CreateFontW(height,0,0,0,weight,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
+     OUT_DEFAULT_PRECIS,CLIP_DEFAULT_PRECIS,DEFAULT_QUALITY,DEFAULT_PITCH,L"Segoe UI Variable");
+   };
+   HFONT normal=create(11,FW_NORMAL),heading=create(18,FW_SEMIBOLD);
+   if(!normal||!heading){if(normal)DeleteObject(normal);if(heading)DeleteObject(heading);return;}
+   for(HWND child:{state.heading,state.body,state.options,state.preserve,state.clean,state.notesLabel,
+       state.notesText,state.deleteHistory,state.primary,state.secondary,state.notesButton,state.progressBar})
+    if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(child==state.heading?heading:normal),FALSE);
+   if(state.normalFont)DeleteObject(state.normalFont);
+   if(state.headingFont)DeleteObject(state.headingFont);
+   state.normalFont=normal;
+   state.headingFont=heading;
+  }
   static HWND modalControl(UpdateModalState&state,const wchar_t*cls,const wchar_t*text,DWORD style,int id,HFONT font){HWND h=CreateWindowExW(0,cls,text,WS_CHILD|WS_VISIBLE|style,0,0,1,1,state.window,reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),state.owner->instance,nullptr);if(!h)return nullptr;if(font)SendMessageW(h,WM_SETFONT,reinterpret_cast<WPARAM>(font),FALSE);bool accessible=true;if(_wcsicmp(cls,L"BUTTON")==0){state.owner->themeControl(h);accessible=update_accessibility::attachButton(h);}else if(_wcsicmp(cls,L"STATIC")==0||_wcsicmp(cls,L"EDIT")==0)accessible=update_accessibility::attach(h,update_accessibility::Kind::Text);else if(_wcsicmp(cls,PROGRESS_CLASSW)==0)accessible=update_accessibility::attach(h,update_accessibility::Kind::Progress,false,text);if(!accessible){DestroyWindow(h);return nullptr;}return h;}
   struct ModalMetrics {int width=0,height=0,pad=0,gap=0,headingHeight=0,bodyHeight=0,sectionHeight=0,preserveHeight=0,cleanHeight=0,notesLabelHeight=0,notesHeight=0,progressHeight=0,buttonHeight=0;};
   static ModalMetrics modalMetrics(UpdateModalState&state,int width,int maxHeight){ModalMetrics m;m.width=width;m.pad=modalDpiPx(state,24);m.gap=modalDpiPx(state,9);const int inner=std::max(100,width-2*m.pad);m.headingHeight=std::max(modalDpiPx(state,30),modalMeasureText(state,state.headingFont,state.headingText,inner));m.bodyHeight=modalMeasureText(state,state.normalFont,state.bodyText,inner);m.buttonHeight=std::max(modalDpiPx(state,36),int(std::lround(modalDpiPx(state,30)*state.owner->textScale)));int fixed=m.pad+m.headingHeight+m.gap+m.bodyHeight+m.gap+m.buttonHeight+m.pad;
@@ -775,29 +833,33 @@ public:
     }else if(state.kind==UpdateModalKind::Download){const std::wstring readyLayoutSample=L"The package is verified. Its SHA-256 digest matches GitHub.\r\n\r\nDownloaded: 100.0 MB / 100.0 MB (100%)\r\n\r\nSelect Install Update to continue, or Cancel to leave the current version unchanged.";const int previousBodyHeight=m.bodyHeight;m.bodyHeight=std::max({m.bodyHeight,modalDpiPx(state,78),modalMeasureText(state,state.normalFont,readyLayoutSample,inner)});fixed+=m.bodyHeight-previousBodyHeight;m.progressHeight=modalDpiPx(state,14);fixed+=m.progressHeight+m.gap;}
    m.height=std::clamp(fixed,modalDpiPx(state,180),std::max(modalDpiPx(state,180),maxHeight));return m;
   }
-  static void layoutModal(UpdateModalState&state){if(!state.window)return;RECT client{};GetClientRect(state.window,&client);const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);RECT work{};MONITORINFO info{};info.cbSize=sizeof(info);if(GetMonitorInfoW(MonitorFromWindow(state.window,MONITOR_DEFAULTTONEAREST),&info))work=info.rcWork;const int maxHeight=std::max(modalDpiPx(state,180),int(work.bottom-work.top)-modalDpiPx(state,80));ModalMetrics m=modalMetrics(state,width,maxHeight);int y=pad;MoveWindow(state.heading,pad,y,inner,m.headingHeight,TRUE);y+=m.headingHeight+gap;MoveWindow(state.body,pad,y,inner,m.bodyHeight,TRUE);y+=m.bodyHeight+gap;
-   if(state.kind==UpdateModalKind::Choice){MoveWindow(state.options,pad,y,inner,m.sectionHeight,TRUE);y+=m.sectionHeight;MoveWindow(state.preserve,pad,y,inner,m.preserveHeight,TRUE);y+=m.preserveHeight;MoveWindow(state.clean,pad,y,inner,m.cleanHeight,TRUE);y+=m.cleanHeight+gap;if(state.notesLabel){MoveWindow(state.notesLabel,pad,y,inner,m.notesLabelHeight,TRUE);y+=m.notesLabelHeight;MoveWindow(state.notesText,pad,y,inner,m.notesHeight,TRUE);}}
-    else if(state.kind==UpdateModalKind::CleanInstall){MoveWindow(state.deleteHistory,pad,y,inner,m.cleanHeight,TRUE);}
-    else if(state.kind==UpdateModalKind::Download){MoveWindow(state.progressBar,pad,y,inner,m.progressHeight,TRUE);}
-   const int buttonY=client.bottom-pad-m.buttonHeight;if(state.kind==UpdateModalKind::Choice){const int gap2=modalDpiPx(state,10),buttonWidth=(inner-2*gap2)/3;MoveWindow(state.primary,pad,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.secondary,pad+buttonWidth+gap2,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.notesButton,pad+2*(buttonWidth+gap2),buttonY,inner-2*(buttonWidth+gap2),m.buttonHeight,TRUE);}
+  static void layoutModal(UpdateModalState&state){if(!state.window)return;RECT client{};GetClientRect(state.window,&client);const int width=client.right,pad=modalDpiPx(state,24),gap=modalDpiPx(state,9),inner=std::max(100,width-2*pad);const ModalMetrics m=modalMetrics(state,width,client.bottom);
+   const auto move=[](HWND child,int x,int y,int w,int h){
+    if(child)SetWindowPos(child,nullptr,x,y,w,h,SWP_NOZORDER|SWP_NOACTIVATE|SWP_DEFERERASE);
+   };
+   int y=pad;move(state.heading,pad,y,inner,m.headingHeight);y+=m.headingHeight+gap;move(state.body,pad,y,inner,m.bodyHeight);y+=m.bodyHeight+gap;
+   if(state.kind==UpdateModalKind::Choice){move(state.options,pad,y,inner,m.sectionHeight);y+=m.sectionHeight;move(state.preserve,pad,y,inner,m.preserveHeight);y+=m.preserveHeight;move(state.clean,pad,y,inner,m.cleanHeight);y+=m.cleanHeight+gap;if(state.notesLabel){move(state.notesLabel,pad,y,inner,m.notesLabelHeight);y+=m.notesLabelHeight;move(state.notesText,pad,y,inner,m.notesHeight);}}
+    else if(state.kind==UpdateModalKind::CleanInstall){move(state.deleteHistory,pad,y,inner,m.cleanHeight);}
+    else if(state.kind==UpdateModalKind::Download){move(state.progressBar,pad,y,inner,m.progressHeight);}
+   const int buttonY=client.bottom-pad-m.buttonHeight;if(state.kind==UpdateModalKind::Choice){const int gap2=modalDpiPx(state,10),buttonWidth=(inner-2*gap2)/3;move(state.primary,pad,buttonY,buttonWidth,m.buttonHeight);move(state.secondary,pad+buttonWidth+gap2,buttonY,buttonWidth,m.buttonHeight);move(state.notesButton,pad+2*(buttonWidth+gap2),buttonY,inner-2*(buttonWidth+gap2),m.buttonHeight);}
    else if(state.kind==UpdateModalKind::Notice||state.kind==UpdateModalKind::Confirm){
     const int buttonWidth=std::min(inner/3,modalDpiPx(state,124)),gap2=modalDpiPx(state,10);
-    MoveWindow(state.primary,pad+inner-buttonWidth-(state.secondary?buttonWidth+gap2:0),buttonY,buttonWidth,m.buttonHeight,TRUE);
-    if(state.secondary)MoveWindow(state.secondary,pad+inner-buttonWidth,buttonY,buttonWidth,m.buttonHeight,TRUE);
-   }else{const int gap2=modalDpiPx(state,12),buttonWidth=(inner-gap2)/2;MoveWindow(state.primary,pad,buttonY,buttonWidth,m.buttonHeight,TRUE);MoveWindow(state.secondary,pad+buttonWidth+gap2,buttonY,inner-buttonWidth-gap2,m.buttonHeight,TRUE);}
+    move(state.primary,pad+inner-buttonWidth-(state.secondary?buttonWidth+gap2:0),buttonY,buttonWidth,m.buttonHeight);
+    if(state.secondary)move(state.secondary,pad+inner-buttonWidth,buttonY,buttonWidth,m.buttonHeight);
+   }else{const int gap2=modalDpiPx(state,12),buttonWidth=(inner-gap2)/2;move(state.primary,pad,buttonY,buttonWidth,m.buttonHeight);move(state.secondary,pad+buttonWidth+gap2,buttonY,inner-buttonWidth-gap2,m.buttonHeight);}
   }
   static void finishModal(UpdateModalState&state,int result){state.result=result;state.finished=true;if(state.window)DestroyWindow(state.window);}
   static bool createModalControls(UpdateModalState&state){state.headingText=updates::presentation::nativeLines(state.headingText);state.bodyText=updates::presentation::nativeLines(state.bodyText);state.releaseNotes=updates::presentation::nativeLines(state.releaseNotes);modalCreateFonts(state);auto make=[&](const wchar_t*cls,const wchar_t*text,DWORD style,int id,HFONT font){return modalControl(state,cls,text,style,id,font);};state.heading=make(L"STATIC",state.headingText.c_str(),SS_LEFT|SS_NOPREFIX,UPDATE_MODAL_HEADING,state.headingFont);state.body=make(L"STATIC",state.bodyText.c_str(),SS_LEFT|SS_NOPREFIX|SS_EDITCONTROL,UPDATE_MODAL_BODY,state.normalFont);
    if(state.kind==UpdateModalKind::Choice){state.options=make(L"STATIC",L"Installation options",SS_LEFT|SS_NOPREFIX,UPDATE_MODAL_OPTIONS,state.normalFont);state.preserve=make(L"BUTTON",L"&Preserve my settings (Recommended)",BS_AUTORADIOBUTTON|BS_MULTILINE|WS_TABSTOP|WS_GROUP,UPDATE_PRESERVE_RADIO,state.normalFont);state.clean=make(L"BUTTON",L"Clean &install — reset previous settings",BS_AUTORADIOBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_CLEAN_RADIO,state.normalFont);SendMessageW(state.preserve,BM_SETCHECK,BST_CHECKED,0);if(!state.releaseNotes.empty()){state.notesLabel=make(L"STATIC",L"Release notes",SS_LEFT|SS_NOPREFIX,UPDATE_MODAL_NOTES_LABEL,state.normalFont);state.notesText=make(L"EDIT",state.releaseNotes.c_str(),ES_MULTILINE|ES_READONLY|ES_AUTOVSCROLL|WS_VSCROLL|WS_TABSTOP|ES_NOHIDESEL,UPDATE_MODAL_NOTES_TEXT,state.normalFont);}}
    else if(state.kind==UpdateModalKind::CleanInstall)state.deleteHistory=make(L"BUTTON",L"Also delete existing history and statistics",BS_AUTOCHECKBOX|BS_MULTILINE|WS_TABSTOP,UPDATE_MODAL_HISTORY,state.normalFont);
-   if(state.kind==UpdateModalKind::Choice){state.primary=make(L"BUTTON",state.primaryText.c_str(),BS_DEFPUSHBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Remind Me Later",BS_PUSHBUTTON|WS_TABSTOP|WS_GROUP,UPDATE_LATER_BUTTON,state.normalFont);state.notesButton=make(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON|WS_TABSTOP,UPDATE_NOTES_BUTTON,state.normalFont);}
+   if(state.kind==UpdateModalKind::Choice){state.primary=make(L"BUTTON",state.primaryText.c_str(),BS_DEFPUSHBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Remind Me Later",BS_PUSHBUTTON|BS_MULTILINE|WS_TABSTOP|WS_GROUP,UPDATE_LATER_BUTTON,state.normalFont);state.notesButton=make(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_NOTES_BUTTON,state.normalFont);}
    else if(state.kind==UpdateModalKind::CleanInstall){state.primary=make(L"BUTTON",L"Confirm Clean Install",BS_PUSHBUTTON|BS_MULTILINE|WS_TABSTOP,UPDATE_CONFIRM_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Cancel",BS_DEFPUSHBUTTON|WS_TABSTOP|WS_GROUP,UPDATE_CONFIRM_CANCEL,state.normalFont);}
    else if(state.kind==UpdateModalKind::Notice){
     state.primary=make(L"BUTTON",L"OK",BS_DEFPUSHBUTTON|WS_TABSTOP,IDOK,state.normalFont);
    }else if(state.kind==UpdateModalKind::Confirm){
     state.primary=make(L"BUTTON",L"Yes",BS_PUSHBUTTON|WS_TABSTOP,IDYES,state.normalFont);
     state.secondary=make(L"BUTTON",L"Cancel",BS_DEFPUSHBUTTON|WS_TABSTOP,IDCANCEL,state.normalFont);
-   }else{state.progressBar=make(PROGRESS_CLASSW,L"Download progress",PBS_SMOOTH,UPDATE_MODAL_PROGRESS,state.normalFont);if(state.progressBar&&!state.owner->colors.systemContrast)SetWindowSubclass(state.progressBar,updateProgressProc,0xEB1421,reinterpret_cast<DWORD_PTR>(&state));state.primary=make(L"BUTTON",L"Install Update",BS_DEFPUSHBUTTON|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Cancel",BS_PUSHBUTTON|WS_TABSTOP|WS_GROUP,DOWNLOAD_CANCEL_BUTTON,state.normalFont);SendMessageW(state.progressBar,PBM_SETRANGE32,0,1000);EnableWindow(state.primary,FALSE);}
+   }else{state.progressBar=make(PROGRESS_CLASSW,L"Download progress",PBS_SMOOTH,UPDATE_MODAL_PROGRESS,state.normalFont);if(state.progressBar)SetWindowSubclass(state.progressBar,updateProgressProc,0xEB1421,reinterpret_cast<DWORD_PTR>(&state));state.primary=make(L"BUTTON",L"Install Update",BS_DEFPUSHBUTTON|WS_TABSTOP,UPDATE_INSTALL_BUTTON,state.normalFont);state.secondary=make(L"BUTTON",L"Cancel",BS_PUSHBUTTON|WS_TABSTOP|WS_GROUP,DOWNLOAD_CANCEL_BUTTON,state.normalFont);SendMessageW(state.progressBar,PBM_SETRANGE32,0,1000);EnableWindow(state.primary,FALSE);}
    if(!state.heading||!state.body||!state.primary||(state.kind!=UpdateModalKind::Notice&&!state.secondary)||(state.kind==UpdateModalKind::Choice&&(!state.options||!state.preserve||!state.clean||!state.notesButton||(!state.releaseNotes.empty()&&(!state.notesLabel||!state.notesText))))||(state.kind==UpdateModalKind::CleanInstall&&!state.deleteHistory)||(state.kind==UpdateModalKind::Download&&(!state.download||!state.progressBar)))return false;
    {const bool dark=state.owner->colors.dark&&!state.owner->colors.systemContrast;if(state.notesText)SetWindowTheme(state.notesText,dark?L"DarkMode_Explorer":nullptr,nullptr);}
    if(state.notesText)SendMessageW(state.notesText,EM_SETSEL,0,0);
@@ -806,9 +868,19 @@ public:
    return true;
   }
   static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}return TRUE;}if(!state)return FALSE;
-   switch(message){case WM_SIZE:layoutModal(*state);return TRUE;
-    case WM_DPICHANGED:{state->dpi=HIWORD(w);modalCreateFonts(*state);for(HWND child:{state->heading,state->body,state->options,state->preserve,state->clean,state->notesLabel,state->notesText,state->deleteHistory,state->primary,state->secondary,state->notesButton,state->progressBar})if(child)SendMessageW(child,WM_SETFONT,reinterpret_cast<WPARAM>(child==state->heading?state->headingFont:state->normalFont),TRUE);auto*r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);layoutModal(*state);return TRUE;}
-    case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
+   switch(message){case WM_SIZE:if(!state->changingDpi)layoutModal(*state);return TRUE;
+    case WM_DPICHANGED:{
+     state->changingDpi=true;
+     state->dpi=HIWORD(w);
+     modalCreateFonts(*state);
+     const auto*r=reinterpret_cast<const RECT*>(l);
+     SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER|SWP_NOACTIVATE);
+     state->changingDpi=false;
+     layoutModal(*state);
+     RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+     return TRUE;
+    }
+    case WM_TIMER:if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;if(displayPosition!=std::uint64_t(SendMessageW(state->progressBar,PBM_GETPOS,0,0)))SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
      if(done){
       const wchar_t* heading=ok?L"Ready to install.":state->download->cancelled?L"Download cancelled":L"Download failed.";
       if(state->headingText!=heading){state->headingText=heading;SetWindowTextW(state->heading,heading);}
@@ -1074,7 +1146,8 @@ public:
   hint(L"The work timer continues during full-screen use. A due reminder waits until you leave full-screen mode and can receive it.",true);
   label(L"Break window",Kind::Heading);
   combo(L"Break presentation",MODE,{L"Normal window",L"Compact reminder",L"Fullscreen reminder (opt in)"},settings.mode);combo(L"Preferred monitor",MONITOR,{L"Active display",L"Primary display",L"Selected display"},settings.monitor);
-  displays=monitors();std::vector<std::wstring> names;int chosen=0;for(std::size_t i=0;i<displays.size();++i){names.push_back(L"Display "+std::to_wstring(i+1)+(displays[i].primary?L" (primary)":L""));if(utf8(displays[i].device)==settings.selectedMonitor)chosen=int(i);}combo(L"Selected display",SELECT_MONITOR,names,chosen);
+  combo(L"Selected display",SELECT_MONITOR,{},0);
+  refreshDisplays();
   buildSection=4;label(L"Appearance",Kind::Heading);combo(L"Theme",THEME,{L"Follow Windows Theme",L"Light",L"Dark",L"High Contrast Dark",L"High Contrast Light"},settings.theme);
   checkbox(L"Use a distinct accent during eye breaks",BREAK_COLORS,2,settings.breakModeColors,settingsPane);
   label(L"Custom accent colours",Kind::Heading);
@@ -1113,6 +1186,20 @@ public:
   control(L"BUTTON",L"Reset all settings",BS_PUSHBUTTON,RESET_SETTINGS,2,Kind::Button,settingsPane);loading=false;refreshPreview();layout();
  }
 #pragma GCC diagnostic pop
+ void refreshDisplays(){
+  displays=monitors();
+  const HWND picker=find(SELECT_MONITOR);
+  if(!picker)return;
+  SendMessageW(picker,CB_RESETCONTENT,0,0);
+  int selectedDisplay=0;
+  for(std::size_t i=0;i<displays.size();++i){
+   const auto name=L"Display "+std::to_wstring(i+1)+(displays[i].primary?L" (primary)":L"");
+   SendMessageW(picker,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(name.c_str()));
+   if(utf8(displays[i].device)==settings.selectedMonitor)selectedDisplay=int(i);
+  }
+  SendMessageW(picker,CB_SETCURSEL,selectedDisplay,0);
+  if(IsWindowVisible(picker))sizeSettingsCombo(picker);
+ }
  void createControls(){
   dpi=GetDpiForWindow(main);createFonts();
   static constexpr const wchar_t* navNames[]={L"&Overview",L"&History and insights",L"&Settings",L"&About"};
@@ -1139,7 +1226,15 @@ public:
   refreshOverviewToday();
   checkbox(L"Save history on this device",HISTORY_TOGGLE,1,settings.history,main);control(L"BUTTON",L"Clear history",BS_PUSHBUTTON,CLEAR_HISTORY,1);
   {const wchar_t*names[SECTION_COUNT]={L"Intervals",L"Schedule",L"Alarm",L"Reminders",L"General",L"About"};
-   for(int i=0;i<SECTION_COUNT;++i){sectionNav[i]=CreateWindowExW(0,L"BUTTON",names[i],WS_CHILD|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(SECTION_BASE+i)),instance,nullptr);update_accessibility::attachButton(sectionNav[i]);SendMessageW(sectionNav[i],WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);}}
+   for(int i=0;i<SECTION_COUNT;++i){sectionNav[i]=CreateWindowExW(0,L"BUTTON",names[i],WS_CHILD|WS_TABSTOP|BS_AUTORADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(SECTION_BASE+i)),instance,nullptr);update_accessibility::attachButton(sectionNav[i]);SendMessageW(sectionNav[i],WM_SETFONT,reinterpret_cast<WPARAM>(smallFont),TRUE);}
+   sectionPicker=CreateWindowExW(0,L"COMBOBOX",L"",WS_CHILD|WS_GROUP|WS_TABSTOP|WS_VSCROLL|CBS_DROPDOWNLIST,
+    0,0,1,1,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(SECTION_PICKER)),instance,nullptr);
+   if(!sectionPicker)throw std::runtime_error("Settings category picker unavailable");
+   SetWindowSubclass(sectionPicker,comboFaceProc,1,0);
+   update_accessibility::attach(sectionPicker,update_accessibility::Kind::NamedComboBox,false,L"Settings category");
+   SendMessageW(sectionPicker,WM_SETFONT,reinterpret_cast<WPARAM>(normalFont),FALSE);
+   for(int i=0;i<SECTION_COUNT-1;++i)SendMessageW(sectionPicker,CB_ADDSTRING,0,reinterpret_cast<LPARAM>(names[i]));
+  }
   settingsPane=CreateWindowExW(WS_EX_CONTROLPARENT,L"EyeBreakReminder.Settings",L"Settings",WS_CHILD|WS_VSCROLL|WS_CLIPCHILDREN|WS_GROUP,0,0,1,1,main,nullptr,instance,nullptr);buildSettings();selectSection(0);switchPage(0);
  }
  // Settings show one section at a time; each section's controls are laid out and scrolled on their own.
@@ -1151,11 +1246,19 @@ public:
   }
  }
  void selectSection(int index){
-  settingsSection=std::clamp(index,0,SECTION_COUNT-1);
-  if(settingsSection!=SECTION_COUNT-1)previousSettingsSection=settingsSection;
+  const int section=std::clamp(index,0,SECTION_COUNT-1);
+  if(section!=settingsSection){
+   if(!restoreSectionScroll)settingsScrollDips[settingsSection]=settingsScroller.position()*96.0/dpi;
+   settingsSection=section;
+   restoreSectionScroll=true;
+   settingsScroller.jump(0);
+  }
+  if(settingsSection!=SECTION_COUNT-1){
+   previousSettingsSection=settingsSection;
+   SendMessageW(sectionPicker,CB_SETCURSEL,settingsSection,0);
+  }
   for(int i=0;i<SECTION_COUNT;++i){SendMessageW(sectionNav[i],BM_SETCHECK,i==settingsSection?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(sectionNav[i],nullptr,TRUE);}
   updateNavigationSelection();
-  settingsScroller.jump(0);
   if(page==2)layout();
  }
  void switchPage(int next){
@@ -1165,8 +1268,6 @@ public:
    SetWindowPos(dashboardWindow,nav.back(),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
   }
   settleScroll();
-  const bool settingsVisible=page==2&&settingsSection!=SECTION_COUNT-1;
-  for(int i=0;i<SECTION_COUNT;++i)ShowWindow(sectionNav[i],settingsVisible&&i<SECTION_COUNT-1?SW_SHOW:SW_HIDE);
   updateNavigationSelection();
   for(auto&c:controls)if(c.page!=2)ShowWindow(c.handle,c.page==page?SW_SHOW:SW_HIDE);
   if(page==0){
@@ -1187,10 +1288,14 @@ public:
   GetClientRect(main,&client);
   const int w=client.right,h=client.bottom,gap=px(12),bh=px(std::max(36.0,25.0*textScale));
   const Column col=pageColumn(w);
-  const int rail=railWidth(w),row=tabHeight(),navTop=px(62);
+  const int rail=railWidth(w);
+  const int navGap=px(5);
+  const int row=std::min(tabHeight(),std::max(px(31),(h-px(52)-3*navGap)/4));
+  const int navTop=std::clamp(h-4*row-3*navGap-px(12),px(46),px(62));
   for(int i=0;i<int(nav.size());++i)
-   move(nav[i],px(8),i==3?std::max(navTop+3*(row+px(5)),h-row-px(12)):navTop+i*(row+px(5)),rail-px(16),row);
-  if(navTooltip)SendMessageW(navTooltip,TTM_ACTIVATE,rail<=px(62),0);
+   move(nav[i],px(8),i==3?std::max(navTop+3*(row+navGap),h-row-px(12)):navTop+i*(row+navGap),rail-px(16),row);
+  if(navTooltip)SendMessageW(navTooltip,TTM_ACTIVATE,rail<=px(62)||
+   (colors.systemContrast&&rail<px(214*std::min(textScale,1.65))),0);
   if(page==0)layoutOverview(w,h,bh,move);
   else{
    ShowWindow(overviewBar,SW_HIDE);
@@ -1210,16 +1315,39 @@ public:
    move(find(HISTORY_TOGGLE),col.x,controlsTop,stack?col.width:col.width-clearWidth-gap,bh);
    move(find(CLEAR_HISTORY),col.x+col.width-clearWidth,footerTop,clearWidth,bh);
   }
-  const bool about=settingsSection==SECTION_COUNT-1;
-  for(int i=0;i<SECTION_COUNT;++i)ShowWindow(sectionNav[i],page==2&&!about&&i<SECTION_COUNT-1?SW_SHOW:SW_HIDE);
-  int pillTop=pageContentTop(),pillHeightNow=pillHeight(),pillGap=px(4);
-  int pillRows=1;
-  {std::vector<int> natural;for(int i=0;i<SECTION_COUNT-1;++i)natural.push_back(measureWidth(sectionNav[i],windowText(sectionNav[i]))+px(22));
-   for(auto&segment:geometry::segmentRows(natural,col.x,col.width,pillGap,px(40))){pillRows=std::max(pillRows,segment.row+1);move(sectionNav[segment.index],segment.x,pillTop+segment.row*(pillHeightNow+pillGap),segment.width,pillHeightNow);}}
-  int paneTop=about?pillTop:pillTop+pillRows*pillHeightNow+(pillRows-1)*pillGap+px(8);move(settingsPane,col.x,paneTop,col.width,std::max(px(40),h-paneTop-px(12)));
-  moveAll(moves,true);layoutSettings();
-  // Everything the parent paints itself (ring, headings, hint text, divider) depends on the size, so the whole client area is repainted.
-  RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+  const bool settingsVisible=page==2&&settingsSection!=SECTION_COUNT-1;
+  bool compactSections=false;
+  int paneTop=pageContentTop();
+  if(settingsVisible){
+   const int pillHeightNow=pillHeight(),pillGap=px(4);
+   std::vector<int> natural;
+   for(int i=0;i<SECTION_COUNT-1;++i)
+    natural.push_back(std::min(col.width,measureWidth(sectionNav[i],windowText(sectionNav[i]))+px(22)));
+   const auto segments=geometry::segmentRows(natural,col.x,col.width,pillGap,px(40));
+   const int rows=segments.back().row+1;
+   const int pillBottom=paneTop+rows*(pillHeightNow+pillGap)-pillGap;
+   compactSections=h-pillBottom<px(100)&&rows>1;
+   if(compactSections){
+    sizeSettingsCombo(sectionPicker);
+    move(sectionPicker,col.x,paneTop,col.width,fieldHeight()+px(160));
+    paneTop+=fieldHeight()+px(8);
+   }else{
+    for(const auto& segment:segments)
+     move(sectionNav[segment.index],segment.x,paneTop+segment.row*(pillHeightNow+pillGap),segment.width,pillHeightNow);
+    paneTop=pillBottom+px(8);
+   }
+  }
+  const HWND sectionFocus=GetFocus();
+  const bool hadSectionFocus=std::find(sectionNav.begin(),sectionNav.end(),sectionFocus)!=sectionNav.end();
+  ShowWindow(sectionPicker,compactSections?SW_SHOWNA:SW_HIDE);
+  for(int i=0;i<SECTION_COUNT;++i)
+   ShowWindow(sectionNav[i],settingsVisible&&!compactSections&&i<SECTION_COUNT-1?SW_SHOWNA:SW_HIDE);
+  if(compactSections&&hadSectionFocus)SetFocus(sectionPicker);
+  if(settingsVisible&&!compactSections&&sectionFocus==sectionPicker)SetFocus(sectionNav[settingsSection]);
+  if(page==2)move(settingsPane,col.x,paneTop,col.width,std::max(1,h-paneTop-px(12)));
+  moveAll(moves,true);
+  if(page==2)layoutSettings();
+  InvalidateRect(main,nullptr,FALSE);
  }
  // Computes content-space geometry once per layout; scrolling only re-applies the offset (positionSettings).
  std::vector<RECT> settingsCards;
@@ -1282,76 +1410,188 @@ public:
   RECT afterBar{};GetClientRect(settingsPane,&afterBar);
   if(afterBar.right!=shellWidth){placed=layoutSettingsCards(form,std::max(px(200),int(afterBar.right)));y=placed.height;}
   for(std::size_t i=0;i<items.size();++i){auto&c=*items[i];auto&b=placed.boxes[i];c.x=b.x;c.y=b.y;c.w=b.w;c.h=b.h;c.rowHeight=b.h;c.spinWidth=b.spinWidth;}
-  settingsHeight=y;settingsScroller.setRange(std::max(0,settingsHeight-int(pane.bottom)));positionSettings(true);
+  settingsItems.clear();
+  for(const auto& c:controls)if(c.page==2&&c.section==settingsSection){
+   settingsItems.push_back({c.handle,c.x,c.y,c.w,c.h});
+   if(c.buddySpin)settingsItems.push_back({c.buddySpin,c.x+c.w,c.y,c.spinWidth,c.rowHeight});
+  }
+  settingsHeight=y;
+  settingsScroller.setRange(std::max(0,settingsHeight-int(pane.bottom)));
+  if(restoreSectionScroll){
+   settingsScroller.jump(settingsScrollDips[settingsSection]*dpi/96.0);
+   restoreSectionScroll=false;
+  }
+  positionSettings(true);
  }
  // Moves every settings control to its cached position minus the scroll offset in one batch and syncs the scroll bar.
  void positionSettings(bool force=false){
   if(!settingsPane)return;
   int offset=settingsScroller.pixel();if(!force&&offset==settingsApplied)return;settingsApplied=offset;
-  std::vector<Placement> items;for(auto&c:controls)if(c.page==2&&c.section==settingsSection){items.push_back({c.handle,c.x,c.y-offset,c.w,c.h});if(c.buddySpin)items.push_back({c.buddySpin,c.x+c.w,c.y-offset,c.spinWidth,c.rowHeight});}
-  moveAll(items,force);RECT pane{};GetClientRect(settingsPane,&pane);
-  SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,settingsHeight-1),UINT(std::max(1L,pane.bottom)),offset,0};SetScrollInfo(settingsPane,SB_VERT,&info,TRUE);
+  moveAll(settingsItems,force,offset,!force);
+  if(force){
+   RECT pane{};GetClientRect(settingsPane,&pane);
+   SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,settingsHeight-1),UINT(std::max(1L,pane.bottom)),offset,0};
+   SetScrollInfo(settingsPane,SB_VERT,&info,TRUE);
+  }else SetScrollPos(settingsPane,SB_VERT,offset,TRUE);
   InvalidateRect(settingsPane,nullptr,FALSE);
  }
  // `fresh` = a real layout change (size or position changed): the windows are repainted completely at their new places. Scrolling passes
  // keep the cheaper copy-bits behaviour.
- static void moveAll(const std::vector<Placement>&items,bool fresh=false){
+ static void moveAll(const std::vector<Placement>&items,bool fresh=false,int offset=0,bool positionOnly=false){
   if(items.empty())return;
+  const UINT flags=SWP_NOZORDER|SWP_NOACTIVATE|(fresh?SWP_NOCOPYBITS:0)|(positionOnly?SWP_NOSIZE:0);
   HDWP batch=BeginDeferWindowPos(int(items.size()));
-  for(auto&i:items){if(!batch)break;batch=DeferWindowPos(batch,i.handle,nullptr,i.x,i.y,i.w,i.h,SWP_NOZORDER|SWP_NOACTIVATE|(fresh?SWP_NOCOPYBITS:0));}
-  if(batch){EndDeferWindowPos(batch);return;}
-  for(auto&i:items)SetWindowPos(i.handle,nullptr,i.x,i.y,i.w,i.h,SWP_NOZORDER|SWP_NOACTIVATE|(fresh?SWP_NOCOPYBITS:0));
+  for(const auto& i:items){if(!batch)break;batch=DeferWindowPos(batch,i.handle,nullptr,i.x,i.y-offset,i.w,i.h,flags);}
+  if(batch&&EndDeferWindowPos(batch))return;
+  for(const auto& i:items)SetWindowPos(i.handle,nullptr,i.x,i.y-offset,i.w,i.h,flags);
  }
  static bool animationsOn(){BOOL on=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&on,0);return on!=FALSE;}
  // Windows' "lines per wheel notch" setting; WHEEL_PAGESCROLL means one page per notch.
  static double wheelAmount(double pageAmount,double unit){UINT lines=3;SystemParametersInfoW(SPI_GETWHEELSCROLLLINES,0,&lines,0);return lines==WHEEL_PAGESCROLL?pageAmount:double(lines)*unit;}
- void startScroll(){if(scrollTimer||!main)return;scrollClock=monotonic();scrollTimer=SetTimer(main,SCROLL,16,nullptr)!=0;}
- // One timer serves every active animation and stops as soon as all of them have reached their targets.
+ // Fractional wheel input and precision touchpad input already provide intermediate positions.
+ static bool animateWheel(int delta){
+  INPUT_MESSAGE_SOURCE source{};
+  if(delta%WHEEL_DELTA!=0)return false;
+  if(GetCurrentInputMessageSource(&source)&&
+     (source.deviceType==IMDT_TOUCHPAD||source.deviceType==IMDT_TOUCH))return false;
+  return animationsOn();
+ }
+ static bool scrollVisible(HWND window){
+  return window&&IsWindowVisible(window)&&!IsIconic(GetAncestor(window,GA_ROOT));
+ }
+ void startScroll(){
+  if(scrollTimer||!main)return;
+  scrollClock=std::chrono::steady_clock::now();
+  scrollTimer=SetTimer(main,SCROLL,16,nullptr)!=0;
+  if(!scrollTimer)settleScroll();
+ }
+ void rescalePageScroll(double ratio){
+  settingsScroller.rescale(ratio);
+  overviewScroll.rescale(ratio);
+  dashboardScroller.rescale(ratio);
+ }
+ // No frame work is scheduled once all visible viewports have settled.
  void stepScroll(){
-  double now=monotonic(),elapsed=now-scrollClock;scrollClock=now;bool more=false;
-  if(settingsScroller.animating()){bool again=settingsScroller.step(elapsed);positionSettings();more=more||again;}
-  if(breakScroller.animating()){bool again=breakScroller.step(elapsed);positionBreak();more=more||again;}
+  const auto now=std::chrono::steady_clock::now();
+  const double elapsed=std::chrono::duration<double>(now-scrollClock).count();
+  scrollClock=now;
+  bool more=false;
+  const bool animate=animationsOn();
+  auto frame=[&](ScrollModel& model,HWND window,auto position){
+   if(!model.animating())return;
+   if(!scrollVisible(window)){model.jump(model.position());return;}
+   if(animate)more=model.step(elapsed)||more;
+   else model.finish();
+   position();
+  };
+  frame(settingsScroller,settingsPane,[&]{positionSettings();});
+  frame(breakScroller,breakWindow,[&]{positionBreak();});
+  frame(overviewScroll,page==0?main:nullptr,[&]{positionOverviewScroll();});
+  frame(dashboardScroller,dashboardWindow,[&]{dashboardPosition();});
+  frame(calendar.scroller,calendar.window,[&]{positionCalendar();});
   if(!more){KillTimer(main,SCROLL);scrollTimer=false;}
  }
- void settleScroll(){settingsScroller.finish();breakScroller.finish();positionSettings();positionBreak();if(scrollTimer){KillTimer(main,SCROLL);scrollTimer=false;}}
+ void settleScroll(){
+  settingsScroller.finish();positionSettings();
+  breakScroller.finish();positionBreak();
+  overviewScroll.finish();if(page==0)positionOverviewScroll();
+  dashboardScroller.finish();if(page==1)dashboardPosition();
+  calendar.scroller.finish();positionCalendar();
+  if(scrollTimer){KillTimer(main,SCROLL);scrollTimer=false;}
+ }
  void settingsMoved(){positionSettings();if(settingsScroller.animating())startScroll();}
  void breakMoved(){positionBreak();if(breakScroller.animating())startScroll();}
- // Native scroll bar messages: arrows, track clicks and keys ease briefly; dragging the thumb follows the pointer exactly.
- bool barScroll(ScrollModel&model,HWND hwnd,WORD code,int line){
-  SCROLLINFO info{sizeof(info),SIF_ALL,0,0,0,0,0};GetScrollInfo(hwnd,SB_VERT,&info);bool animate=animationsOn();
-  switch(code){case SB_LINEUP:model.scrollBy(-line,animate);break;case SB_LINEDOWN:model.scrollBy(line,animate);break;case SB_PAGEUP:model.scrollBy(-double(info.nPage),animate);break;case SB_PAGEDOWN:model.scrollBy(double(info.nPage),animate);break;
-   case SB_TOP:model.scrollTo(0,animate);break;case SB_BOTTOM:model.scrollTo(model.maximum(),animate);break;case SB_THUMBTRACK:case SB_THUMBPOSITION:model.jump(info.nTrackPos);break;default:return false;}
+ // Native scrollbar dragging follows the pointer immediately.
+ bool barScroll(ScrollModel&model,HWND hwnd,WORD code,int line,int bar=SB_VERT){
+  SCROLLINFO info{sizeof(info),SIF_PAGE|SIF_TRACKPOS,0,0,0,0,0};
+  if(!GetScrollInfo(hwnd,bar,&info))return false;
+  const bool animate=animationsOn();
+  switch(code){
+   case SB_LINEUP:model.scrollBy(-line,animate);break;
+   case SB_LINEDOWN:model.scrollBy(line,animate);break;
+   case SB_PAGEUP:model.scrollBy(-double(info.nPage),animate);break;
+   case SB_PAGEDOWN:model.scrollBy(double(info.nPage),animate);break;
+   case SB_TOP:model.jump(0);break;
+   case SB_BOTTOM:model.jump(model.maximum());break;
+   case SB_THUMBTRACK:case SB_THUMBPOSITION:model.jump(info.nTrackPos);break;
+   default:return false;
+  }
   return true;
  }
- void wheelSettings(int delta){RECT r{};GetClientRect(settingsPane,&r);settingsScroller.wheel(delta,wheelAmount(r.bottom*0.9,px(20)),animationsOn());settingsMoved();}
- void wheelBreak(int delta){if(!breakWindow)return;RECT r{};GetClientRect(breakWindow,&r);int unit=MulDiv(20,int(GetDpiForWindow(breakWindow)),96);breakScroller.wheel(delta,wheelAmount(r.bottom*0.9,unit),animationsOn());breakMoved();}
+ void wheelSettings(int delta){
+  RECT r{};GetClientRect(settingsPane,&r);
+  settingsScroller.wheel(delta,wheelAmount(r.bottom*0.9,px(20)),animateWheel(delta));
+  settingsMoved();
+ }
+ void wheelBreak(int delta){
+  if(!breakWindow)return;
+  RECT r{};GetClientRect(breakWindow,&r);
+  const int unit=MulDiv(20,int(GetDpiForWindow(breakWindow)),96);
+  breakScroller.wheel(delta,wheelAmount(r.bottom*0.9,unit),animateWheel(delta));
+  breakMoved();
+ }
  // True when the wheel message was consumed. Windows delivers wheel input to the focused window, so the target is chosen by
  // pointer position; an open drop-down list keeps its own wheel handling.
  bool handleWheel(const MSG&m){
   int delta=GET_WHEEL_DELTA_WPARAM(m.wParam);
   if(!delta||!m.hwnd)return false;
   wchar_t name[32]{};GetClassNameW(m.hwnd,name,32);
-  if(wcscmp(name,L"ComboBox")==0&&SendMessageW(m.hwnd,CB_GETDROPPEDSTATE,0,0))return false;
+  if(_wcsicmp(name,L"ComboBox")==0&&SendMessageW(m.hwnd,CB_GETDROPPEDSTATE,0,0))return false;
+  const POINT point{GET_X_LPARAM(m.lParam),GET_Y_LPARAM(m.lParam)};
+  auto over=[&](HWND window){RECT r{};return scrollVisible(window)&&GetWindowRect(window,&r)&&PtInRect(&r,point);};
+  if((_wcsicmp(name,TRACKBAR_CLASSW)==0||_wcsicmp(name,UPDOWN_CLASSW)==0)&&over(m.hwnd))return false;
   if(breakWindow&&(m.hwnd==breakWindow||IsChild(breakWindow,m.hwnd))){wheelBreak(delta);return true;}
   if(m.hwnd!=main&&!IsChild(main,m.hwnd))return false;
-  POINT point{GET_X_LPARAM(m.lParam),GET_Y_LPARAM(m.lParam)};
-  auto over=[&](HWND window){RECT r{};return window&&IsWindowVisible(window)&&GetWindowRect(window,&r)&&PtInRect(&r,point);};
   if(page==2&&over(settingsPane)){wheelSettings(delta);return true;}
   if(page==1&&over(dashboardWindow)){dashboardWheel(delta);return true;}
   if(page==0&&overviewMaximum>0&&over(main)){
-   overviewScroll.wheel(delta,wheelAmount(overviewViewport*.9,px(22)),false);
-   positionOverviewScroll();return true;
+   overviewScroll.wheel(delta,wheelAmount(overviewViewport*.9,px(22)),animateWheel(delta));
+   positionOverviewScroll();if(overviewScroll.animating())startScroll();return true;
   }
   return false;
  }
- // Keyboard focus changes bring the focused control into view, relative to the scroll target.
+ static std::optional<WORD> scrollKey(const MSG& m){
+  if(m.message!=WM_KEYDOWN||!m.hwnd||GetKeyState(VK_SHIFT)<0||
+     GetKeyState(VK_CONTROL)<0||GetKeyState(VK_MENU)<0)return {};
+  switch(m.wParam){
+   case VK_PRIOR:case VK_NEXT:case VK_HOME:case VK_END:break;
+   default:return {};
+  }
+  wchar_t name[32]{};GetClassNameW(m.hwnd,name,32);
+  if(_wcsicmp(name,L"Edit")==0||_wcsicmp(name,L"ComboBox")==0||
+     _wcsicmp(name,WC_LISTVIEWW)==0||_wcsicmp(name,TRACKBAR_CLASSW)==0||
+     _wcsicmp(name,UPDOWN_CLASSW)==0||_wcsicmp(name,L"ScrollBar")==0)return {};
+  switch(m.wParam){
+   case VK_PRIOR:return SB_PAGEUP;
+   case VK_NEXT:return SB_PAGEDOWN;
+   case VK_HOME:return SB_TOP;
+   default:return SB_BOTTOM;
+  }
+ }
+ bool handleScrollKey(const MSG& m){
+  auto code=scrollKey(m);
+  if(!code)return false;
+  if(breakWindow&&GetAncestor(m.hwnd,GA_ROOT)==breakWindow&&breakScroller.maximum()>0){
+   SendMessageW(breakWindow,WM_VSCROLL,*code,0);return true;
+  }
+  if(GetAncestor(m.hwnd,GA_ROOT)!=main)return false;
+  if(page==2&&settingsScroller.maximum()>0)SendMessageW(settingsPane,WM_VSCROLL,*code,0);
+  else if(page==1&&dashboardScroller.maximum()>0)SendMessageW(dashboardWindow,WM_VSCROLL,*code,0);
+  else if(page==0&&overviewScroll.maximum()>0)scrollOverview(*code);
+  else return false;
+  return true;
+ }
+ // Focus traversal brings the destination into view immediately.
  void ensureFocused(HWND h){
   if(page==0){ensureOverviewVisible(h);return;}
   if(page!=2||!h||!settingsPane)return;
   RECT client{};GetClientRect(settingsPane,&client);
   for(auto&c:controls)if(c.page==2&&(c.handle==h||c.buddySpin==h||IsChild(c.handle,h))){
    double top=c.y-px(8),bottom=c.y+c.rowHeight+px(8),view=client.bottom;
-   if(top<settingsScroller.target())settingsScroller.scrollTo(top,animationsOn());else if(bottom>settingsScroller.target()+view)settingsScroller.scrollTo(bottom-view,animationsOn());else return;
+   if(top<settingsScroller.position()||top<settingsScroller.target())settingsScroller.jump(top);
+   else if(bottom>settingsScroller.position()+view||bottom>settingsScroller.target()+view)
+    settingsScroller.jump(std::min(top,bottom-view));
+   else return;
    settingsMoved();return;}
  }
  void ensureBreakVisible(HWND h){
@@ -1359,7 +1599,10 @@ public:
   RECT client{};GetClientRect(breakWindow,&client);int margin=MulDiv(8,int(GetDpiForWindow(breakWindow)),96);
   for(auto&i:breakItems)if(i.handle==h){
    double top=i.y-margin,bottom=i.y+i.h+margin,view=client.bottom;
-   if(top<breakScroller.target())breakScroller.scrollTo(top,animationsOn());else if(bottom>breakScroller.target()+view)breakScroller.scrollTo(bottom-view,animationsOn());else return;
+   if(top<breakScroller.position()||top<breakScroller.target())breakScroller.jump(top);
+   else if(bottom>breakScroller.position()+view||bottom>breakScroller.target()+view)
+    breakScroller.jump(std::min(top,bottom-view));
+   else return;
    breakMoved();return;}
  }
  void text(HDC dc,const std::wstring&str,RECT area,HFONT font,COLORREF color,UINT flags=DT_LEFT|DT_WORDBREAK){SelectObject(dc,font);SetTextColor(dc,color);SetBkMode(dc,TRANSPARENT);DrawTextW(dc,str.c_str(),int(str.size()),&area,flags);}
@@ -1368,8 +1611,13 @@ public:
    std::to_wstring(settings.breakSeconds)+L" sec rest";
  }
  static constexpr auto overviewAdvice=L"20-20-20 · Every 20 min, look 20 ft away for 20 sec.";
- int minimumTimerClientHeight() const {
-  return px(365+91*std::min(textScale,1.5));
+ double minimumTimerLogicalHeight() const {return 365+91*std::min(textScale,1.5);}
+ static RECT fitMainBounds(RECT bounds,const RECT&work){
+  const LONG width=std::clamp(bounds.right-bounds.left,1L,std::max(1L,work.right-work.left));
+  const LONG height=std::clamp(bounds.bottom-bounds.top,1L,std::max(1L,work.bottom-work.top));
+  const LONG x=std::clamp(bounds.left,work.left,std::max(work.left,work.right-width));
+  const LONG y=std::clamp(bounds.top,work.top,std::max(work.top,work.bottom-height));
+  return {x,y,x+width,y+height};
  }
  RECT ringBounds() const {
   const auto& ring=overview.ring;
@@ -1377,7 +1625,7 @@ public:
  }
  void paintOverviewRing(HDC dc,const TimerGeometry& ring) const {
   Gdiplus::Graphics graphics(dc);
-  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
+  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias8x8);
   drawTimerRing(graphics,ring,timerPresentation.progress);
  }
  bool paintRingUpdate(HDC target,const RECT& invalid){
@@ -1385,15 +1633,12 @@ public:
   RECT overlap{};
   if(!IntersectRect(&overlap,&invalid,&ringRect)||!EqualRect(&overlap,&invalid))return false;
   const int width=invalid.right-invalid.left,height=invalid.bottom-invalid.top;
-  HDC buffer=CreateCompatibleDC(target);
-  HBITMAP bitmap=buffer?CreateCompatibleBitmap(target,width,height):nullptr;
-  if(!bitmap){
-   if(buffer)DeleteDC(buffer);
+  HDC buffer=ringBuffer.acquire(target,width,height);
+  if(!buffer){
    FillRect(target,&invalid,formCardBrush);
    paintOverviewRing(target,overview.ring);
    return true;
   }
-  HGDIOBJ previous=SelectObject(buffer,bitmap);
   RECT local{0,0,width,height};
   FillRect(buffer,&local,formCardBrush);
   auto ring=overview.ring;
@@ -1401,9 +1646,6 @@ public:
   ring.ringY-=invalid.top;
   paintOverviewRing(buffer,ring);
   BitBlt(target,invalid.left,invalid.top,width,height,buffer,0,0,SRCCOPY);
-  SelectObject(buffer,previous);
-  DeleteObject(bitmap);
-  DeleteDC(buffer);
   return true;
  }
  void paintBreakPresentation(HDC dc,RECT client){
@@ -1415,7 +1657,7 @@ public:
   const int cardWidth=settings.mode==2?std::min(int(client.right)-2*dp(12),first.w+2*dp(28)):int(client.right)-2*dp(12);
   const int cardX=(client.right-cardWidth)/2;
   RECT card{cardX,first.y-dp(16)-scroll,cardX+cardWidth,breakHeight-dp(12)-scroll};
-  paintCard(dc,card);
+  paintCard(dc,card,UINT(dpiNow));
   const auto& countdown=breakItems[2];
   const int width=std::min(countdown.w,dp(196));
   RECT track{(client.right-width)/2,countdown.y+countdown.h+dp(1)-scroll,
@@ -1461,7 +1703,7 @@ public:
    HBRUSH edge=CreateSolidBrush(cardBorderColor());
    FillRect(dc,&divider,edge);
    DeleteObject(edge);
-   DrawIconEx(dc,px(17),px(16),icon,px(26),px(26),0,nullptr,DI_NORMAL);
+   fluent::appMark(dc,float(px(17)),float(px(16)),26.0f*float(dpi)/96.0f);
    if(rail.right>px(76)){
     RECT brand{px(51),px(13),rail.right-px(8),px(50)};
     text(dc,L"Eye Break\nReminder",brand,smallFont,colors.foreground);
@@ -1547,7 +1789,7 @@ public:
  }
  std::int64_t historyRefreshDay=-1;
  int historyRefreshHour=-1;
- void addTray(){trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
+ void addTray(){trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=smallIcon?smallIcon:icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
  void updateTray(){auto s=engine->snapshot();auto environment=environmentalStatus(s,true);auto status=s.paused?(s.held?L"Paused, outside scheduled hours":L"Paused"):s.phase==Phase::Break?L"Taking an eye break":s.held?L"Outside scheduled hours":environment?environment:s.phase==Phase::Snooze?L"Snoozed":L"Running";auto tip=L"Eye Break Reminder — "+std::wstring(status);wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayData.uFlags=NIF_TIP|NIF_SHOWTIP;if(trayAdded)Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void clearNotification(){if(!trayAdded)return;trayData.uFlags=NIF_INFO;trayData.szInfo[0]=0;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void notify(std::uint64_t cycle){if(!settings.notifications||!trayAdded||notifiedCycle==cycle)return;notifiedCycle=cycle;trayData.uFlags=NIF_INFO|NIF_REALTIME;wcscpy_s(trayData.szInfoTitle,L"Time to rest your eyes");auto message=L"Look 20 feet / 6 metres away for "+std::to_wstring(settings.breakSeconds)+L" seconds. Click to open the reminder.";wcsncpy_s(trayData.szInfo,message.c_str(),_TRUNCATE);trayData.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
@@ -1640,6 +1882,11 @@ public:
    if(id==OVERVIEW_HISTORY){switchPage(1);SetFocus(nav[1]);return;}
    if(id==OVERVIEW_SETTINGS){selectSection(3);switchPage(2);SetFocus(nav[2]);return;}
   }
+  if(id==SECTION_PICKER&&code==CBN_SELCHANGE){
+   const int section=int(SendMessageW(sectionPicker,CB_GETCURSEL,0,0));
+   if(section!=CB_ERR)selectSection(section);
+   return;
+  }
   if(id>=SECTION_BASE&&id<SECTION_BASE+SECTION_COUNT&&code==BN_CLICKED){selectSection(id-SECTION_BASE);return;}
   if(scheduleCommand(id,code))return;
   if(code==BN_CLICKED){switch(id){
@@ -1671,7 +1918,7 @@ public:
   settingsChanged();saveSettings();
   if(id==THEME)layoutSettings();
  }
- void captureBounds(){if(!main||IsIconic(main)||IsZoomed(main)||hidden)return;RECT r{};GetWindowRect(main,&r);settings.x=r.left;settings.y=r.top;settings.width=int((r.right-r.left)*96/dpi);settings.height=int((r.bottom-r.top)*96/dpi);settings.validate();normalBounds=r;haveNormalBounds=true;}
+ void captureBounds(){if(!main||IsIconic(main)||IsZoomed(main)||hidden)return;RECT r{};GetWindowRect(main,&r);settings.x=r.left;settings.y=r.top;settings.width=MulDiv(r.right-r.left,96,int(dpi));settings.height=MulDiv(r.bottom-r.top,96,int(dpi));settings.validate();normalBounds=r;haveNormalBounds=true;}
  void showMain(bool focusBreak=true){hidden=false;ShowWindow(main,IsIconic(main)?SW_RESTORE:SW_SHOW);dashboardRefresh();updateAccessibleTimer();InvalidateRect(main,nullptr,FALSE);SetForegroundWindow(main);updateRenderTimer();if(focusBreak&&engine->snapshot().phase==Phase::Break){if(!breakWindow)showBreak();else SetForegroundWindow(breakWindow);}}
  void hideMain(){if(!trayAdded){error(L"The tray icon isn't available. The window will stay open so you can control the timer.");ShowWindow(main,SW_RESTORE);return;}captureBounds();hidden=true;ShowWindow(main,SW_HIDE);saveSettings();saveTimer();updateRenderTimer();}
  void closeMain(){if(!settings.tray){exit();return;}if(!settings.trayExplained){settings.trayExplained=true;saveSettings();messageDialog(L"The timer keeps running in the system tray",L"Closing keeps your reminders active. To quit, right-click the tray icon and choose Exit. You can change this in Settings.");}hideMain();}
@@ -1775,12 +2022,12 @@ public:
   breakDpi=displayDpi?displayDpi:96;
   const auto make=[&](double height,int weight,const wchar_t* family){
    return CreateFontW(-int(std::lround(height*breakDpi/96)),0,0,0,weight,FALSE,FALSE,FALSE,
-    DEFAULT_CHARSET,0,0,CLEARTYPE_QUALITY,0,family);
+    DEFAULT_CHARSET,0,0,DEFAULT_QUALITY,0,family);
   };
   const auto normal=make(14*textScale,FW_NORMAL,L"Segoe UI Variable");
   const auto title=make(25*textScale,FW_SEMIBOLD,L"Segoe UI Variable");
   const auto countdown=CreateFontW(-int(std::lround(66*std::sqrt(textScale)*breakDpi/96)),0,0,0,
-   FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+   FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,0,0,DEFAULT_QUALITY,0,L"Segoe UI");
   if(!normal||!title||!countdown){
    for(const auto font:{normal,title,countdown})if(font)DeleteObject(font);
    return;
@@ -1821,8 +2068,9 @@ public:
   // The initial SetWindowPos in showBreak sends WM_SIZE before the reminder's child controls exist.
   // Do not build a deferred-position batch from null HWNDs; Windows leaks a USER object when that batch fails.
   if(!breakWindow||!GetDlgItem(breakWindow,BREAK_TITLE)||!GetDlgItem(breakWindow,COMPLETE))return;
-  RECT r{};GetClientRect(breakWindow,&r);int scale=int(GetDpiForWindow(breakWindow));auto bpx=[&](double n){return int(n*scale/96.0);};
-  int pad=bpx(30),gap=bpx(10),bh=bpx(40*textScale),width=std::min(bpx(452*textScale),int(r.right)-2*pad),x=(r.right-width)/2,y=pad;
+  RECT r{};GetClientRect(breakWindow,&r);int scale=int(GetDpiForWindow(breakWindow));auto bpx=[&](double n){return geometry::scaled(n,scale);};
+  int pad=std::min(bpx(30),int(r.right)/5),gap=bpx(10),bh=bpx(40*textScale);
+  int width=std::max(1,std::min(bpx(452*textScale),int(r.right)-2*pad)),x=(r.right-width)/2,y=pad;
   breakItems.clear();
   auto place=[&](int id,int height){breakItems.push_back({GetDlgItem(breakWindow,id),x,y,width,height});y+=height+gap;};
   int titleHeight=bpx(36*textScale);
@@ -1862,15 +2110,22 @@ public:
    int currentHeight=int(windowRect.bottom-windowRect.top),availableHeight=int(monitorInfo.rcWork.bottom-monitorInfo.rcWork.top);
    int frameHeight=currentHeight-int(r.bottom-r.top),requiredHeight=breakHeight+frameHeight;
    int expandedHeight=std::min(availableHeight,std::max(currentHeight,requiredHeight));
-   if(expandedHeight>currentHeight){int top=int(monitorInfo.rcWork.top)+(availableHeight-expandedHeight)/2;SetWindowPos(breakWindow,nullptr,windowRect.left,top,int(windowRect.right-windowRect.left),expandedHeight,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);}
+   if(settings.mode!=2&&expandedHeight>currentHeight){int top=int(monitorInfo.rcWork.top)+(availableHeight-expandedHeight)/2;SetWindowPos(breakWindow,nullptr,windowRect.left,top,int(windowRect.right-windowRect.left),expandedHeight,SWP_NOZORDER|SWP_NOACTIVATE|SWP_NOCOPYBITS);}
   }
   InvalidateRect(breakWindow,nullptr,TRUE);
  }
  void positionBreak(bool force=false){
   if(!breakWindow)return;
   int offset=breakScroller.pixel();if(!force&&offset==breakApplied)return;breakApplied=offset;
-  std::vector<Placement> items;for(auto&i:breakItems)items.push_back({i.handle,i.x,i.y-offset,i.w,i.h});moveAll(items,force);
-  RECT r{};GetClientRect(breakWindow,&r);SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,breakHeight-1),UINT(std::max(1L,r.bottom)),offset,0};SetScrollInfo(breakWindow,SB_VERT,&info,TRUE);
+  moveAll(breakItems,force,offset,!force);
+  if(force){
+   RECT r{};GetClientRect(breakWindow,&r);
+   SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,breakHeight-1),UINT(std::max(1L,r.bottom)),offset,0};
+   SetScrollInfo(breakWindow,SB_VERT,&info,TRUE);
+  }else{
+   SetScrollPos(breakWindow,SB_VERT,offset,TRUE);
+   InvalidateRect(breakWindow,nullptr,FALSE);
+  }
  }
  void suspend(bool isLock){engine->suspend(isLock);dismissBreak();schedule();saveTimer();}
  void wake(){if(locked||sleeping||!engine->isSuspended())return;fullscreenExitSince.reset();engine->wake(false);observeEnvironment(true,false);tickTimer();schedule();if(engine->snapshot().phase==Phase::Break)showBreak();}
@@ -1936,7 +2191,8 @@ public:
        Gdiplus::SolidBrush fill(fluent::color(mix(a.colors.surface,a.colors.workAccent,12)));
        Gdiplus::Pen edge(fluent::color(a.cardBorderColor()));graphics.FillPath(&fill,&plate);graphics.DrawPath(&edge,&plate);
       }
-      DrawIconEx(draw->hDC,rect.left+(int(rect.right-rect.left)-size)/2,rect.top+(int(rect.bottom-rect.top)-size)/2,a.icon,size,size,0,nullptr,DI_NORMAL);
+      fluent::appMark(draw->hDC,float(rect.left)+(float(rect.right-rect.left)-size)/2,
+       float(rect.top)+(float(rect.bottom-rect.top)-size)/2,float(size));
      return TRUE;
     }
     return a.drawAccentSwatch(draw)?TRUE:FALSE;
@@ -1961,21 +2217,76 @@ public:
   }
   return DefWindowProcW(hwnd,msg,w,l);
  }
- static LRESULT CALLBACK breakProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:a.paint(hwnd,true);return 0;case WM_ERASEBKGND:return 1;case WM_SIZE:a.layoutBreak();return 0;case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
+ static LRESULT CALLBACK breakProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;switch(msg){case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:a.paint(hwnd,true);return 0;case WM_ERASEBKGND:return 1;case WM_SIZE:if(!a.applyingBreakDpi)a.layoutBreak();return 0;case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
   case WM_VSCROLL:if(a.barScroll(a.breakScroller,hwnd,LOWORD(w),MulDiv(40,int(GetDpiForWindow(hwnd)),96)))a.breakMoved();return 0;
   case WM_MOUSEWHEEL:a.wheelBreak(GET_WHEEL_DELTA_WPARAM(w));return 0;
-  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{a.breakScroller.rescale(double(HIWORD(w))/a.breakDpi);a.createBreakFonts(HIWORD(w));auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.layoutBreak();return 0;}}return DefWindowProcW(hwnd,msg,w,l);}
+  case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CLOSE:if(!a.quietBreak){a.engine->finish(false);return 0;}break;case WM_DPICHANGED:{
+   const UINT nextDpi=HIWORD(w);
+   a.breakScroller.rescale(double(nextDpi)/a.breakDpi);
+   a.applyingBreakDpi=true;
+   a.createBreakFonts(nextDpi);
+   const auto* suggested=reinterpret_cast<const RECT*>(l);
+   MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
+   RECT bounds=*suggested;
+   if(a.settings.mode==2&&GetMonitorInfoW(MonitorFromRect(suggested,MONITOR_DEFAULTTONEAREST),&monitor))bounds=monitor.rcMonitor;
+   SetWindowPos(hwnd,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);
+   a.applyingBreakDpi=false;
+   a.layoutBreak();
+   return 0;
+  }}return DefWindowProcW(hwnd,msg,w,l);}
  static LRESULT CALLBACK mainProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;
   if(msg==a.activateMessage){a.showMain();return 0;}if(msg==a.quitMessage){a.exit();return 0;}if(msg==a.explorerMessage){a.addTray();a.updateTray();return 0;}
   switch(msg){case WM_DRAWITEM:{auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);if(draw&&draw->CtlID==OVERVIEW_REMINDER_STATUS){a.paintOverviewReminderStatus(*draw);return TRUE;}return FALSE;}case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
-    case WM_SIZE:if(a.engine){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
+    case WM_SIZE:if(a.settingsPane&&!a.applyingMainDpi){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
     case WM_SIZING:if(!a.hidden&&a.renderTimerInterval>0&&(a.page==0||a.breakWindow)&&InterlockedExchange(&a.interactiveResize,1)==0)SetEvent(a.dueEvent);break;
     case WM_EXITSIZEMOVE:if(InterlockedExchange(&a.interactiveResize,0)!=0){SetEvent(a.dueEvent);a.refreshTimerDisplay();}a.updateRenderTimer();return 0;
-   case WM_GETMINMAXINFO:{auto size=reinterpret_cast<MINMAXINFO*>(l);RECT frame{0,0,a.px(620),a.minimumTimerClientHeight()};AdjustWindowRectExForDpi(&frame,DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE)),GetMenu(hwnd)!=nullptr,DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)),a.dpi);size->ptMinTrackSize={frame.right-frame.left,frame.bottom-frame.top};return 0;}
-   case WM_DPICHANGED:{a.settingsScroller.rescale(double(HIWORD(w))/a.dpi);a.dpi=HIWORD(w);auto r=reinterpret_cast<RECT*>(l);SetWindowPos(hwnd,nullptr,r->left,r->top,r->right-r->left,r->bottom-r->top,SWP_NOZORDER);a.createFonts();a.layout();return 0;}
-   case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){a.createFonts();if(a.breakWindow)a.createBreakFonts(a.breakDpi);a.applyTheme();a.layout();a.layoutBreak();a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();}return 0;
+   case WM_GETMINMAXINFO:{
+    auto* size=reinterpret_cast<MINMAXINFO*>(l);
+    const int displayDpi=std::max(96,int(GetDpiForWindow(hwnd)));
+    RECT frame{0,0,geometry::scaled(620,displayDpi),geometry::scaled(a.minimumTimerLogicalHeight(),displayDpi)};
+    AdjustWindowRectExForDpi(&frame,DWORD(GetWindowLongPtrW(hwnd,GWL_STYLE)),GetMenu(hwnd)!=nullptr,
+     DWORD(GetWindowLongPtrW(hwnd,GWL_EXSTYLE)),displayDpi);
+    MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
+    size->ptMinTrackSize={frame.right-frame.left,frame.bottom-frame.top};
+    if(GetMonitorInfoW(MonitorFromWindow(hwnd,MONITOR_DEFAULTTONEAREST),&monitor)){
+     size->ptMinTrackSize.x=std::min(size->ptMinTrackSize.x,monitor.rcWork.right-monitor.rcWork.left);
+     size->ptMinTrackSize.y=std::min(size->ptMinTrackSize.y,monitor.rcWork.bottom-monitor.rcWork.top);
+    }
+    return 0;
+   }
+   case WM_DPICHANGED:{
+    const UINT nextDpi=HIWORD(w);
+    if(a.settingsPane)a.rescalePageScroll(double(nextDpi)/a.dpi);
+    a.dpi=nextDpi;
+    a.applyingMainDpi=true;
+    if(a.settingsPane)a.createFonts();
+    const auto* suggested=reinterpret_cast<const RECT*>(l);
+    RECT bounds=*suggested;
+    if(!IsZoomed(hwnd)&&!IsIconic(hwnd)){
+     MONITORINFO monitor{};monitor.cbSize=sizeof(monitor);
+     if(GetMonitorInfoW(MonitorFromRect(suggested,MONITOR_DEFAULTTONEAREST),&monitor)&&
+       (bounds.right-bounds.left>monitor.rcWork.right-monitor.rcWork.left||
+        bounds.bottom-bounds.top>monitor.rcWork.bottom-monitor.rcWork.top))
+      bounds=fitMainBounds(bounds,monitor.rcWork);
+    }
+    SetWindowPos(hwnd,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);
+    a.applyingMainDpi=false;
+    if(a.settingsPane){
+     a.layout();
+     RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+    }
+    return 0;
+   }
+   case WM_SETTINGCHANGE:case WM_THEMECHANGED:case WM_SYSCOLORCHANGE:if(a.engine){
+    const auto previousTextScale=a.textScale;
+    a.createFonts();
+    if(a.breakWindow&&a.textScale!=previousTextScale)a.createBreakFonts(a.breakDpi);
+    a.applyTheme();a.layout();a.layoutBreak();
+    RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
+    a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();
+   }return 0;
    case WM_TIMECHANGE:_tzset();a.timeChanged();return 0;
-   case WM_DISPLAYCHANGE:if(a.page==2)a.buildSettings();return 0;
+   case WM_DISPLAYCHANGE:a.refreshDisplays();return 0;
    case WM_VSCROLL:if(l&&reinterpret_cast<HWND>(l)==a.overviewBar){a.scrollOverview(LOWORD(w));return 0;}break;
    case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();return 0;
@@ -1999,12 +2310,26 @@ public:
  }
  int run(HINSTANCE h,int show){instance=h;app=this;InitializeCriticalSection(&deadlineLock);stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);dueEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!stopEvent||!dueEvent)throw std::runtime_error("Timer scheduler unavailable");
    INITCOMMONCONTROLSEX common{sizeof(common),ICC_STANDARD_CLASSES|ICC_LISTVIEW_CLASSES|ICC_UPDOWN_CLASS|ICC_BAR_CLASSES|ICC_DATE_CLASSES};InitCommonControlsEx(&common);icon=LoadIconW(instance,MAKEINTRESOURCEW(1));
-  WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);cls.hInstance=instance;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hIcon=cls.hIconSm=icon;cls.style=CS_HREDRAW|CS_VREDRAW;cls.lpfnWndProc=mainProc;cls.lpszClassName=CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=breakProc;cls.lpszClassName=BREAK_CLASS;RegisterClassExW(&cls);cls.style=CS_HREDRAW|CS_VREDRAW;cls.lpfnWndProc=paneProc;cls.lpszClassName=L"EyeBreakReminder.Settings";RegisterClassExW(&cls);cls.style=0;
+  smallIcon=static_cast<HICON>(LoadImageW(instance,MAKEINTRESOURCEW(1),IMAGE_ICON,
+   GetSystemMetrics(SM_CXSMICON),GetSystemMetrics(SM_CYSMICON),LR_SHARED));
+  WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);cls.hInstance=instance;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hIcon=icon;cls.hIconSm=smallIcon?smallIcon:icon;cls.style=0;cls.lpfnWndProc=mainProc;cls.lpszClassName=CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=breakProc;cls.lpszClassName=BREAK_CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=paneProc;cls.lpszClassName=L"EyeBreakReminder.Settings";RegisterClassExW(&cls);cls.style=0;
   cls.lpfnWndProc=DefWindowProcW;cls.lpszClassName=TRAY_MENU_CLASS;RegisterClassExW(&cls);
   trayMenuOwner=CreateWindowExW(WS_EX_TOOLWINDOW,TRAY_MENU_CLASS,L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);if(!trayMenuOwner)throw std::runtime_error("Tray menu window unavailable");
   main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);
   auto list=monitors();Monitor selected=preferred(settings,main);for(auto&m:list)if(settings.x>=m.work.left&&settings.x<m.work.right&&settings.y>=m.work.top&&settings.y<m.work.bottom)selected=m;RECT work=selected.work;
-  int width=std::min(px(std::max(620,settings.width)),int(work.right-work.left)),height=std::min(std::max(px(settings.height),minimumTimerClientHeight()+px(34)),int(work.bottom-work.top));int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:std::clamp(settings.x,int(work.left),int(work.right-width));int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:std::clamp(settings.y,int(work.top),int(work.bottom-height));SetWindowPos(main,nullptr,x,y,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+  // Locate the hidden HWND on the target display before converting persisted 96-DPI dimensions.
+  SetWindowPos(main,nullptr,work.left,work.top,1,1,SWP_NOZORDER|SWP_NOACTIVATE);
+  dpi=GetDpiForWindow(main);
+  textScale=systemTextScale();
+  RECT minimum{0,0,px(620),px(minimumTimerLogicalHeight())};
+  AdjustWindowRectExForDpi(&minimum,DWORD(GetWindowLongPtrW(main,GWL_STYLE)),FALSE,
+   DWORD(GetWindowLongPtrW(main,GWL_EXSTYLE)),dpi);
+  const int width=std::min(std::max(px(settings.width),int(minimum.right-minimum.left)),int(work.right-work.left));
+  const int height=std::min(std::max(px(settings.height),int(minimum.bottom-minimum.top)),int(work.bottom-work.top));
+  const int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:settings.x;
+  const int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:settings.y;
+  const RECT bounds=fitMainBounds({x,y,x+width,y+height},work);
+  SetWindowPos(main,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);
   createControls();
   SendMessageW(main,WM_CHANGEUISTATE,MAKEWPARAM(UIS_SET,UISF_HIDEACCEL|UISF_HIDEFOCUS),0);
   applyTheme();addTray();WTSRegisterSessionNotification(main,NOTIFY_FOR_THIS_SESSION);
@@ -2015,7 +2340,7 @@ public:
    else ShowWindow(main,startupFullscreen?SW_SHOWMINNOACTIVE:show);
    UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
-  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
+  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(handleScrollKey(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
    if(message.message==WM_SYSKEYDOWN&&message.wParam=='T'&&GetKeyState(VK_MENU)<0&&
       GetAncestor(message.hwnd,GA_ROOT)==main){switchPage(0);SetFocus(nav[0]);continue;}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN){HWND focus=GetFocus();wchar_t clsName[32]{};GetClassNameW(focus,clsName,32);if(wcscmp(clsName,L"Button")==0){SendMessageW(focus,BM_CLICK,0,0);continue;}

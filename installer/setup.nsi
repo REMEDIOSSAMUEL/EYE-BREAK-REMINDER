@@ -19,11 +19,11 @@ ManifestSupportedOS Win10
 ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 BrandingText "Eye Break Reminder"
-VIProductVersion "2.0.1.0"
+VIProductVersion "2.0.2.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Eye Break Reminder"
 VIAddVersionKey /LANG=1033 "FileDescription" "Eye Break Reminder Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "2.0.1.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.1"
+VIAddVersionKey /LANG=1033 "FileVersion" "2.0.2.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.2"
 !define MUI_ICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_UNICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${EB_PROJECT_ROOT}\assets\installer-wizard.bmp"
@@ -323,7 +323,7 @@ Section "Eye Break Reminder (required)" MainSection
   CreateShortcut "$SMPROGRAMS\Eye Break Reminder\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
   WriteRegStr HKCU "Software\EyeBreakReminder" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayName" "Eye Break Reminder"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "2.0.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "2.0.2"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayIcon" "$INSTDIR\EyeBreakReminder.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "InstallLocation" "$INSTDIR"

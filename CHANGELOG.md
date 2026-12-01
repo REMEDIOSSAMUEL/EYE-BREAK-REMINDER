@@ -1,6 +1,13 @@
 # Changelog
 
-## 2.0.1 — Premium UI Refinements (in development)
+## 2.0.2 — High-DPI Rendering & Smooth Scrolling (in development)
+
+- Reflow native controls and refresh DPI-dependent resources when moving between monitors.
+- Reuse Direct2D and DirectWrite resources with a native GDI fallback. Render in-app branding as vector geometry at the target size.
+- Smooth discrete wheel input and apply continuous input directly across application viewports.
+- Reduce redraw during scrolling, resizing and progress updates, and provide higher-resolution NSIS branding.
+
+## 2.0.1 — Premium UI Refinements (released)
 
 - Replace the Overview's plain intelligent-reminder text with explicit, icon-led configuration and active-state rows.
 - Compact calendar month navigation and distinguish completed and skipped activity with solid and dashed indicators while retaining counts and date navigation.

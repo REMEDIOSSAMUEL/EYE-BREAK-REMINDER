@@ -64,22 +64,34 @@ jobs:
       - name: Download and verify the exact published predecessor
         shell: pwsh
         run: |
-          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v200"
+          $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v201"
           $exe = Join-Path $directory.FullName 'EyeBreakReminder.exe'
           # A distinct request avoids reuse of an expired cached signed redirect.
-          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.0/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.1/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
           Invoke-WebRequest $releaseUrl -OutFile $exe
-          if ((Get-Item -LiteralPath $exe).Length -ne 2820608 -or
-              (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne '620771b028a432ca6987722ab8d5cc6530ecdc9a21d57c38e39729b7315016ae') {
-            throw 'Exact published v2.0.0 executable identity mismatch.'
+          if ((Get-Item -LiteralPath $exe).Length -ne 2832896 -or
+              (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne '934b1016bf3f949b51981ddcd540bd24b810fa0c9107bfa8899c4864972ffb6e') {
+            throw 'Exact published v2.0.1 executable identity mismatch.'
           }
-      - name: Capture published v2.0.0 on the disposable desktop
+      - name: Capture published v2.0.1 on the disposable desktop
         shell: pwsh
-        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v200/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.0" -PublishedV200
+        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath "$env:RUNNER_TEMP/published-v201/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.1" -PublishedV201
       - name: Check the successor on the same desktop
         if: success() || failure()
         shell: pwsh
-        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/v2.0.1-development"
+        run: ./tests/windows_fluent_acceptance.ps1 -ExecutablePath successor/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/development"
+      - name: Capture the exact published installer pages
+        if: success() || failure()
+        shell: pwsh
+        run: |
+          $setup = Join-Path "$env:RUNNER_TEMP/published-v201" 'EyeBreakReminder-Setup-x64.exe'
+          $url = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.1/EyeBreakReminder-Setup-x64.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Invoke-WebRequest $url -OutFile $setup
+          if ((Get-Item -LiteralPath $setup).Length -ne 1501645 -or
+              (Get-FileHash -LiteralPath $setup).Hash -ine 'c6be9c3ccaa08616aaf632f99488d3f62c61d21e5d780920124304636a427a20') {
+            throw 'Exact published v2.0.1 installer identity mismatch.'
+          }
+          ./tests/windows_installer_visual_preview.ps1 -InstallerPath $setup -EvidenceDirectory "$env:RUNNER_TEMP/fluent-evidence/installer-v2.0.1"
       - name: Capture development installer pages
         if: success() || failure()
         shell: pwsh

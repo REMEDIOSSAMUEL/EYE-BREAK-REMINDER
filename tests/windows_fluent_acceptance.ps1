@@ -2,7 +2,8 @@ param(
   [Parameter(Mandatory)][string]$ExecutablePath,
   [Parameter(Mandatory)][string]$EvidenceDirectory,
   [switch]$PublishedBaseline,
-  [switch]$PublishedV200
+  [switch]$PublishedV200,
+  [switch]$PublishedV201
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -15,7 +16,12 @@ if (-not $evidence.StartsWith($runnerRoot, [StringComparison]::OrdinalIgnoreCase
 $exe = (Resolve-Path -LiteralPath $ExecutablePath).Path
 $version = (Get-Item -LiteralPath $exe).VersionInfo.ProductVersion
 $hash = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
-if ($PublishedV200) {
+if ($PublishedV201) {
+  if ($version -cne '2.0.1' -or $hash -cne '934b1016bf3f949b51981ddcd540bd24b810fa0c9107bfa8899c4864972ffb6e' -or
+      (Get-Item -LiteralPath $exe).Length -ne 2832896) {
+    throw 'Published v2.0.1 baseline executable identity does not match.'
+  }
+} elseif ($PublishedV200) {
   if ($version -cne '2.0.0' -or $hash -cne '620771b028a432ca6987722ab8d5cc6530ecdc9a21d57c38e39729b7315016ae') {
     throw 'Published v2.0.0 baseline executable identity does not match.'
   }
@@ -34,6 +40,18 @@ $null = New-Item -ItemType Directory -Path $evidence
 $null = New-Item -ItemType Directory -Path $profile
 Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
 Add-Type -AssemblyName System.Drawing
+Add-Type -AssemblyName System.Windows.Forms
+$desktop = [Windows.Forms.Screen]::PrimaryScreen.Bounds
+$ffmpeg = Get-Command ffmpeg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+Add-Type @"
+using System;
+using System.Runtime.InteropServices;
+public static class EbrMotion {
+  [DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr window, int bar);
+  [DllImport("user32.dll")] public static extern bool SetWindowPos(IntPtr window, IntPtr after,
+    int x, int y, int width, int height, uint flags);
+}
+"@
 Add-Type -TypeDefinition @"
 using System;
 using System.Runtime.InteropServices;
@@ -184,6 +202,62 @@ function Scroll-SettingsBottom {
   $null = [EbrReminderFixture]::Send($pane,0x0115,[IntPtr]7,[IntPtr]::Zero)
   Start-Sleep -Milliseconds 500
 }
+function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize) {
+  $bounds = [EbrReminderFixture+Rect]::new()
+  if (-not [EbrReminderFixture]::GetWindowRect($Window,[ref]$bounds)) { throw "Missing bounds for $Name" }
+  $video = $null
+  $path = Join-Path $evidence "$Name.mp4"
+  $process = $script:app
+  $observations = [Collections.Generic.List[object]]::new()
+  try {
+    if ($ffmpeg) {
+      $size = "$($desktop.Width)x$($desktop.Height)"
+      $video = Start-Process -FilePath $ffmpeg.Source -PassThru -NoNewWindow -RedirectStandardError (Join-Path $evidence "$Name-capture.log") -ArgumentList @(
+        '-hide_banner','-nostdin','-y','-f','gdigrab','-framerate','60','-video_size',$size,'-i','desktop',
+        '-t','3','-c:v','libx264','-preset','ultrafast','-crf','21','-pix_fmt','yuv420p',('"' + $path + '"'))
+      Start-Sleep -Milliseconds 400
+    }
+    $null = [EbrReminderFixture]::Send($Window,0x0115,[IntPtr]6,[IntPtr]::Zero)
+    $process.Refresh()
+    $initialCpu = $process.TotalProcessorTime.TotalMilliseconds
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $deltaSequence = -120,120,-30,-30,-30,-30,-120,120,-120,120,-120
+    $sampleTimes = 80,340,520,550,580,610,870,908,946,984,1022
+    $sampleIndex = 0
+    $x = [int](($bounds.Left + $bounds.Right) / 2)
+    $y = [int](($bounds.Top + $bounds.Bottom) / 2)
+    $point = [IntPtr](($y -shl 16) -bor ($x -band 0xffff))
+    while ($clock.Elapsed.TotalMilliseconds -lt 1350) {
+      $now = $clock.Elapsed.TotalMilliseconds
+      $delta = 0
+      if ($Resize) {
+        $fraction = [Math]::Sin([Math]::PI * [Math]::Min(1,$now/1200))
+        $null = [EbrMotion]::SetWindowPos($Window,[IntPtr]::Zero,0,0,
+          [int]($bounds.Right-$bounds.Left-140*$fraction),[int]($bounds.Bottom-$bounds.Top-160*$fraction),0x16)
+      } elseif ($sampleIndex -lt $sampleTimes.Count -and $now -ge $sampleTimes[$sampleIndex]) {
+        $delta = $deltaSequence[$sampleIndex++]
+        if (-not [EbrReminderFixture]::PostMessageW($Window,0x020A,[IntPtr]($delta -shl 16),$point)) { throw "Wheel message failed for $Name" }
+      }
+      $observations.Add([pscustomobject]@{Milliseconds=$now; WheelDelta=$delta; Position=[EbrMotion]::GetScrollPos($Window,1)})
+      Start-Sleep -Milliseconds (2 + 14*[int]$Resize.IsPresent)
+    }
+    $clock.Stop()
+    $process.Refresh()
+    $cpu = 100*($process.TotalProcessorTime.TotalMilliseconds-$initialCpu)/$clock.Elapsed.TotalMilliseconds
+    $captured = $video -and $video.WaitForExit(10000) -and $video.ExitCode -eq 0 -and (Test-Path -LiteralPath $path)
+    [ordered]@{
+      Surface=$Name; DesktopWidth=$desktop.Width; DesktopHeight=$desktop.Height
+      WindowDpi=[EbrReminderFixture]::GetDpiForWindow($Window); CpuPercentOfOneCore=$cpu
+      CaptureRequestedFps=60; VideoCaptured=[bool]$captured; Samples=$observations.ToArray()
+      Timing='Scroll position sampling measures observed scrollbar updates. Video capture cadence and display presentation are separate.'
+    } | ConvertTo-Json -Depth 5 | Set-Content (Join-Path $evidence "$Name-motion.json")
+  } finally {
+    if ($video) {
+      if (-not $video.HasExited) { $video.Kill(); $video.WaitForExit() }
+      $video.Dispose()
+    }
+  }
+}
 function Stop-App {
   if (-not $app -or $app.HasExited) { return }
   $null = [EbrReminderFixture]::PostMessageW($main,$exitId,[IntPtr]::Zero,[IntPtr]::Zero)
@@ -236,14 +310,37 @@ try {
         Capture "$mode-settings-$id-bottom"
       }
     }
-    if ($theme -eq 2) { Sample 'settings-open' }
+    if ($theme -eq 2) {
+      Sample 'settings-open'
+      Click 131
+      $pane = [EbrReminderFixture]::Children($main) | Where-Object {
+        [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Settings'
+      } | Select-Object -First 1
+      Measure-Motion 'settings-scroll' $pane
+      Measure-Motion 'settings-resize' $main -Resize
+    }
     if ($PublishedBaseline) { Click 135 } else { Click 13 }
     Capture "$mode-about"
     Scroll-SettingsBottom
     Capture "$mode-about-bottom"
+    if ($theme -eq 2) { Measure-Motion 'about-scroll' $pane }
     Click 11
     Capture "$mode-history"
-    if ($theme -eq 2) { Sample 'history-open' }
+    if ($theme -eq 2) {
+      Sample 'history-open'
+      if (-not ($PublishedBaseline -or $PublishedV200)) {
+        $dashboard = [EbrReminderFixture]::Children($main) | Where-Object {
+          [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Statistics'
+        } | Select-Object -First 1
+        Measure-Motion 'history-scroll' $dashboard
+        Click 1024
+        Wait-For { (Find-Window 'EyeBreakReminder.StatisticsCalendar') -ne [IntPtr]::Zero } 'calendar'
+        $calendar = Find-Window 'EyeBreakReminder.StatisticsCalendar'
+        Capture 'dark-calendar' $calendar
+        Measure-Motion 'calendar-scroll' $calendar
+        Click 5103 $calendar
+      }
+    }
     Click 10
     $null = [EbrReminderFixture]::PostMessageW((Control 22),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
     Wait-For { (Find-Window 'EyeBreakReminder.Break') -ne [IntPtr]::Zero } 'active break'

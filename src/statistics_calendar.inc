@@ -13,6 +13,8 @@
   RECT gridCard{},detailsCard{};
   UINT fontDpi=0;
   double fontScale=0;
+  ScrollModel scroller{};
+  std::vector<Placement> items;
   int scroll=0,preferredDay=0;
   bool ready=false,layingOut=false;
   std::optional<bool> paneDark;
@@ -81,16 +83,17 @@
   const int detailsCardBottom=listTop+listHeight+cardPad;
   const int closeTop=detailsCardBottom+gap;
   const int contentHeight=closeTop+buttonHeight+pad;
-  calendar.scroll=std::clamp(calendar.scroll,0,std::max(0,contentHeight-int(client.bottom)));
-  SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,contentHeight-1,UINT(client.bottom),calendar.scroll,0};
+  calendar.scroller.setRange(std::max(0,contentHeight-int(client.bottom)));
+  SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,contentHeight-1,UINT(client.bottom),calendar.scroller.pixel(),0};
   calendar.layingOut=true;
   SetScrollInfo(calendar.window,SB_VERT,&info,TRUE);
   calendar.layingOut=false;
   RECT afterScroll{};GetClientRect(calendar.window,&afterScroll);
   if(afterScroll.right!=client.right){layoutStatisticsCalendar();return;}
-  calendar.gridCard={pad,gridCardTop-calendar.scroll,pad+width,gridCardBottom-calendar.scroll};
-  calendar.detailsCard={pad,detailsCardTop-calendar.scroll,pad+width,detailsCardBottom-calendar.scroll};
-  auto place=[&](HWND child,int x,int y,int w,int h){MoveWindow(child,pad+x,y-calendar.scroll,std::max(1,w),h,TRUE);};
+  calendar.gridCard={pad,gridCardTop,pad+width,gridCardBottom};
+  calendar.detailsCard={pad,detailsCardTop,pad+width,detailsCardBottom};
+  calendar.items.clear();
+  auto place=[&](HWND child,int x,int y,int w,int h){calendar.items.push_back({child,pad+x,y,std::max(1,w),h});};
   const int navGap=calendarPx(6),navTotal=2*navArrow+todayWidth+2*navGap;
   const int navStart=std::max(0,width-navTotal);
   place(calendar.monthLabel,0,pad+(buttonHeight-line)/2,std::max(calendarPx(120),navStart-navGap),line);
@@ -107,6 +110,9 @@
   place(calendar.dateTitle,cardPad,dateTop,cardWidth,dateHeight);
   place(calendar.details,cardPad,detailsTop,cardWidth,detailsHeight);
   place(calendar.list,cardPad,listTop,cardWidth,listHeight);
+  const int closeWidth=std::min(width,calendarPx(92*std::sqrt(textScale)));
+  place(calendar.close,width-closeWidth,closeTop,closeWidth,buttonHeight);
+  positionCalendar(true);
   RECT listClient{};GetClientRect(calendar.list,&listClient);
   const int inner=int(listClient.right);
   const int columnPad=calendarPx(18);
@@ -116,24 +122,37 @@
   ListView_SetColumnWidth(calendar.list,0,localWidth);
   ListView_SetColumnWidth(calendar.list,1,outcomeWidth);
   ListView_SetColumnWidth(calendar.list,2,durationWidth);
-  const int closeWidth=std::min(width,calendarPx(92*std::sqrt(textScale)));
-  place(calendar.close,width-closeWidth,closeTop,closeWidth,buttonHeight);
+ }
+ void positionCalendar(bool fresh=false){
+  if(!calendar.ready)return;
+  const int offset=calendar.scroller.pixel();
+  if(!fresh&&offset==calendar.scroll)return;
+  calendar.scroll=offset;
+  moveAll(calendar.items,fresh,offset,!fresh);
+  if(!fresh)SetScrollPos(calendar.window,SB_VERT,offset,TRUE);
   InvalidateRect(calendar.window,nullptr,FALSE);
  }
- void calendarScrollTo(int next){
-  SCROLLINFO info{};info.cbSize=sizeof(info);info.fMask=SIF_RANGE|SIF_PAGE;
-  if(!GetScrollInfo(calendar.window,SB_VERT,&info))return;
-  next=std::clamp(next,0,std::max(0,info.nMax-int(info.nPage)+1));
-  if(next!=calendar.scroll){calendar.scroll=next;layoutStatisticsCalendar();}
+ void calendarMoved(){
+  positionCalendar();
+  if(calendar.scroller.animating())startScroll();
+ }
+ void calendarWheel(int delta){
+  RECT client{};GetClientRect(calendar.window,&client);
+  calendar.scroller.wheel(delta,wheelAmount(client.bottom*.9,calendarPx(14)),animateWheel(delta));
+  calendarMoved();
  }
  void ensureCalendarVisible(HWND child){
   RECT rect{},client{};
   GetWindowRect(child,&rect);MapWindowPoints(nullptr,calendar.window,reinterpret_cast<POINT*>(&rect),2);
   GetClientRect(calendar.window,&client);
   int position=calendar.scroll;
-  if(rect.top<0)position+=rect.top;
-  else if(rect.bottom>client.bottom)position+=std::min(int(rect.bottom-client.bottom),int(rect.top));
-  calendarScrollTo(position);
+  const int relativeTarget=int(std::lround(calendar.scroller.target()))-position;
+  if(rect.top<0||rect.top<relativeTarget)position+=rect.top;
+  else if(rect.bottom>client.bottom||rect.bottom>relativeTarget+client.bottom)
+   position+=std::min(int(rect.bottom-client.bottom),int(rect.top));
+  else return;
+  calendar.scroller.jump(position);
+  positionCalendar();
  }
  void themeStatisticsCalendar(){
   if(!calendar.ready)return;
@@ -484,8 +503,13 @@
     return 0;
    }
    case WM_DPICHANGED:{
+    if(state.fontDpi)state.scroller.rescale(double(HIWORD(w))/state.fontDpi);
+    owner->makeCalendarFonts();
     const auto* bounds=reinterpret_cast<const RECT*>(l);
+    const bool wasLayingOut=state.layingOut;
+    state.layingOut=true;
     SetWindowPos(hwnd,nullptr,bounds->left,bounds->top,bounds->right-bounds->left,bounds->bottom-bounds->top,SWP_NOZORDER|SWP_NOACTIVATE);
+    state.layingOut=wasLayingOut;
     owner->themeStatisticsCalendar();
     return 0;
    }
@@ -496,7 +520,8 @@
     HDC dc=BeginPaint(hwnd,&paint);
     if(dc){
      FillRect(dc,&paint.rcPaint,owner->backgroundBrush);
-     for(const auto& bounds:{state.gridCard,state.detailsCard}){
+     for(auto bounds:{state.gridCard,state.detailsCard}){
+      OffsetRect(&bounds,0,-state.scroll);
       RECT intersection{};
       if(IntersectRect(&intersection,&paint.rcPaint,&bounds))owner->paintCard(dc,bounds);
      }
@@ -534,22 +559,10 @@
     }else if(id>=CAL_CELL&&id<CAL_CELL+42)owner->selectCalendarDay(state.days[std::size_t(id-CAL_CELL)],true);
     return 0;
    }
-   case WM_MOUSEWHEEL:owner->calendarScrollTo(state.scroll-GET_WHEEL_DELTA_WPARAM(w)*owner->calendarPx(42)/WHEEL_DELTA);return 0;
-   case WM_VSCROLL:{
-    SCROLLINFO info{};info.cbSize=sizeof(info);info.fMask=SIF_TRACKPOS|SIF_PAGE;
-    GetScrollInfo(hwnd,SB_VERT,&info);
-    int next=state.scroll;
-    switch(LOWORD(w)){
-     case SB_LINEUP:next-=owner->calendarPx(36);break;
-     case SB_LINEDOWN:next+=owner->calendarPx(36);break;
-     case SB_PAGEUP:next-=int(info.nPage);break;
-     case SB_PAGEDOWN:next+=int(info.nPage);break;
-     case SB_THUMBTRACK:case SB_THUMBPOSITION:next=info.nTrackPos;break;
-     case SB_TOP:next=0;break;
-     case SB_BOTTOM:next=INT_MAX;break;
-    }
-    owner->calendarScrollTo(next);return 0;
-   }
+   case WM_MOUSEWHEEL:owner->calendarWheel(GET_WHEEL_DELTA_WPARAM(w));return 0;
+   case WM_VSCROLL:
+    if(owner->barScroll(state.scroller,hwnd,LOWORD(w),owner->calendarPx(36)))owner->calendarMoved();
+    return 0;
   }
   return DefWindowProcW(hwnd,message,w,l);
  }
@@ -563,6 +576,22 @@
   const HWND window=calendar.window;
   if(!window||(message.hwnd!=window&&!IsChild(window,message.hwnd)))return false;
   const int id=GetDlgCtrlID(message.hwnd);
+  if(message.message==WM_MOUSEWHEEL){
+   POINT point{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};
+   HWND hovered=WindowFromPoint(point);
+   SCROLLINFO listScroll{sizeof(listScroll),SIF_RANGE|SIF_PAGE,0,0,0,0,0};
+   const bool overList=hovered==calendar.list||IsChild(calendar.list,hovered);
+   if(overList&&GetScrollInfo(calendar.list,SB_VERT,&listScroll)&&
+       listScroll.nMax-listScroll.nMin+1>int(listScroll.nPage)){
+    SendMessageW(calendar.list,WM_MOUSEWHEEL,message.wParam,message.lParam);
+   }else calendarWheel(GET_WHEEL_DELTA_WPARAM(message.wParam));
+   return true;
+  }
+  if(const auto code=scrollKey(message);code&&calendar.scroller.maximum()>0&&
+      !(id>=CAL_CELL&&id<CAL_CELL+42&&message.wParam!=VK_END)){
+   SendMessageW(window,WM_VSCROLL,*code,0);
+   return true;
+  }
   if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)closeStatisticsCalendar(window);
   else if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN&&
           ((id>=CAL_CELL&&id<CAL_CELL+42)||message.hwnd==calendar.previous||
