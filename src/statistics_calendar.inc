@@ -235,10 +235,10 @@
   COLORREF dayInk=disabled?colors.secondary:colors.foreground;
   COLORREF countInk=colors.secondary;
   if(!disabled){
-   const COLORREF fill=selected?colors.workAccent:hot||pressed?colors.hover:formCardColor();
-   const COLORREF highlight=selected?colors.workButtonText:colors.foreground;
-   dayInk=highlight;
-   countInk=selected?highlight:colors.secondary;
+   const COLORREF fill=selected?mix(formCardColor(),colors.workAccent,colors.dark?24:12):
+    hot||pressed?colors.hover:formCardColor();
+   dayInk=outside?colors.secondary:colors.foreground;
+   countInk=colors.secondary;
    if(colors.systemContrast){
     if(selected||pressed){
      FillRect(draw.hDC,&box,GetSysColorBrush(COLOR_HIGHLIGHT));
@@ -256,6 +256,10 @@
     roundedRect(shape,float(box.left+1),float(box.top+1),float(box.right-box.left-2),float(box.bottom-box.top-2),float(calendarPx(11)));
     Gdiplus::SolidBrush brush(fluent::color(fill));
     if(selected||hot||pressed)graphics.FillPath(&brush,&shape);
+    if(selected){
+     Gdiplus::Pen selectedEdge(outline(colors.workAccent),float(calendarPx(1)));
+     graphics.DrawPath(&selectedEdge,&shape);
+    }
     if(today&&!selected){
      Gdiplus::SolidBrush indicator(outline(colors.breakAccent));
      const float dot=float(calendarPx(4));
@@ -265,7 +269,7 @@
     if(focused){
      RECT focus=box;
      fluent::focusOutline(draw.hDC,focus,int(GetDpiForWindow(draw.hwndItem)),
-      selected?colors.workButtonText:colors.focus,false);
+      colors.focus,false);
     }
    }
   }

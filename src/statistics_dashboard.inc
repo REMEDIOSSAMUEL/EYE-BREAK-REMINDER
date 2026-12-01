@@ -52,6 +52,7 @@
   auto combo=[&](int labelId,int id,const wchar_t* label){
    add(labelId,label);
    HWND h=add(id,L"",WC_COMBOBOXW,WS_TABSTOP|CBS_DROPDOWNLIST|WS_VSCROLL);
+   SetWindowSubclass(h,comboFaceProc,1,0);
    update_accessibility::attach(h,update_accessibility::Kind::NamedComboBox,false,label);
    SendMessageW(h,CB_SETMINVISIBLE,8,0);
    return h;
@@ -103,7 +104,7 @@
    const int id=GetDlgCtrlID(item.handle);
    const bool value=id>=StatisticsCompletedValue&&id<=StatisticsTimeValue&&
     (id-StatisticsCompletedValue)%2==0;
-   HFONT font=id==StatisticsTitle||value?titleFont:id==StatisticsChartTitle?headingFont:normalFont;
+   HFONT font=value?numberFont:id==StatisticsTitle?titleFont:id==StatisticsChartTitle?headingFont:normalFont;
    SendMessageW(item.handle,WM_SETFONT,reinterpret_cast<WPARAM>(font),TRUE);
    themeControl(item.handle);
    if(id==StatisticsPeriod||id==StatisticsBucket){
