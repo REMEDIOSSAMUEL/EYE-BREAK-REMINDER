@@ -196,7 +196,7 @@ function Run-DnsFailureAndSignedRetry([IntPtr]$CheckButton) {
   Write-DnsFailureFixture;Trigger-Check $CheckButton;Wait-Idle $CheckButton 15
   $status=(Get-DescendantTexts $script:mainWindow) -join ' '
   if(-not $status.Contains('Could not reach GitHub')){throw "The app did not show a meaningful DNS failure: $status"}
-  # The update controls live on Settings. Return to the timer page so the visible countdown is refreshed while the engine continues.
+  # The update controls live on About. Return to the timer page so the visible countdown is refreshed while the engine continues.
   [void][EBR_RESOURCE_LOOPS]::SendMessageW([EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,10),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
   $watch=[Diagnostics.Stopwatch]::StartNew();$timerAdvanced=$false
   while($watch.Elapsed.TotalSeconds -lt 8){if((Get-MainTimerSeconds) -lt $initialTimer){$timerAdvanced=$true;break};Start-Sleep -Milliseconds 100}
@@ -204,10 +204,10 @@ function Run-DnsFailureAndSignedRetry([IntPtr]$CheckButton) {
   if(@(Get-Process -Name coordinator -ErrorAction SilentlyContinue | Where-Object { try {[IO.Path]::GetFullPath($_.Path) -ieq $coordinatorExe} catch {$false} }).Count){throw 'A coordinator launched after genuine update-origin DNS failure.'}
   $appHash=(Get-FileHash -LiteralPath $testExe -Algorithm SHA256).Hash.ToLowerInvariant()
   if($appHash -cne $sourceHash){throw 'The existing app changed after the genuine DNS failure.'}
-  $settingsNav=[EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,12)
-  if($settingsNav -eq [IntPtr]::Zero){throw 'Could not return to Settings after verifying timer progress.'}
-  [void][EBR_RESOURCE_LOOPS]::SendMessageW($settingsNav,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
-  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($CheckButton)){throw 'The isolated update-check control was not visible after returning to Settings.'}
+  $aboutNav=[EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,13)
+  if($aboutNav -eq [IntPtr]::Zero){throw 'Could not return to About after verifying timer progress.'}
+  [void][EBR_RESOURCE_LOOPS]::SendMessageW($aboutNav,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($CheckButton)){throw 'The isolated update-check control was not visible after returning to About.'}
   Write-UpdateFixture $false;Trigger-Check $CheckButton
   try { $choice=Find-TopWindow $script:appPid 'Eye Break Reminder Update' }
   catch { $status=(Get-DescendantTexts $script:mainWindow) -join ' | ';$windows=Get-TopWindowDiagnostics | ConvertTo-Json -Compress -Depth 5;$modalDiagnostic=if(Test-Path -LiteralPath $script:modalDiagnosticPath){[IO.File]::ReadAllText($script:modalDiagnosticPath)}else{'<none>'};throw "$($_.Exception.Message) Retry status='$status'; top-level windows=$windows; fixtureBytes=$((Get-Item -LiteralPath $script:responsePath).Length); modalDiagnostic='$modalDiagnostic'." }
@@ -224,7 +224,7 @@ function Run-DnsFailureAndSignedRetry([IntPtr]$CheckButton) {
 }
 function Trigger-Check([IntPtr]$Button) {
   if(-not [EBR_RESOURCE_LOOPS]::IsWindowEnabled($Button)){throw 'The update check button was not idle.'}
-  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($Button)){throw 'The update check button is hidden; select Settings before using it.'}
+  if(-not [EBR_RESOURCE_LOOPS]::IsWindowVisible($Button)){throw 'The update check button is hidden; select About before using it.'}
   [void][EBR_RESOURCE_LOOPS]::SendMessageW($Button,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
 }
 function Open-Download([IntPtr]$Button) {
@@ -340,8 +340,9 @@ try {
   $script:appPid=$script:appProcess.Id
   $script:mainWindow=Find-TopWindow $script:appPid 'Eye Break Reminder' 20
   if([IO.Path]::GetFullPath((Get-Process -Id $script:appPid).Path) -ine $testExe){throw 'The running GUI process does not match the isolated executable copy.'}
-  [void][EBR_RESOURCE_LOOPS]::SendMessageW([EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,12),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
-  [void][EBR_RESOURCE_LOOPS]::SendMessageW([EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,135),0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
+  $aboutNav=[EBR_RESOURCE_LOOPS]::GetDlgItem($script:mainWindow,13)
+  if($aboutNav -eq [IntPtr]::Zero -or -not [EBR_RESOURCE_LOOPS]::IsWindowVisible($aboutNav)){throw 'The isolated app About navigation was not visible.'}
+  [void][EBR_RESOURCE_LOOPS]::SendMessageW($aboutNav,0x00F5,[IntPtr]::Zero,[IntPtr]::Zero)
   $check=[EBR_RESOURCE_LOOPS]::FindChildById($script:mainWindow,160)
   if($check -eq [IntPtr]::Zero){throw 'Could not find the update-check button in the isolated test app.'}
   # Warm up the worker, theme controls, modal and allocator before taking trend samples.
