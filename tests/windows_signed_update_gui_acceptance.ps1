@@ -143,10 +143,12 @@ function Wait-ReadyDownloadModal([Diagnostics.Process]$process,[int]$timeoutSeco
   $watch=[Diagnostics.Stopwatch]::StartNew()
   while($watch.Elapsed.TotalSeconds -lt $timeoutSeconds -and -not $process.HasExited){
     $window=[EBR_SIGNED_GUI_NATIVE]::FindWindowByClassAndPid('#32770',$process.Id)
-    if($window -ne [IntPtr]::Zero -and [EBR_SIGNED_GUI_NATIVE]::ChildText($window,12320) -cin @('Downloading Eye Break Reminder','Ready to install')){
+    if($window -ne [IntPtr]::Zero -and [EBR_SIGNED_GUI_NATIVE]::ChildText($window,12320) -cin @('Downloading Eye Break Reminder','Ready to install','Ready to install.')){
       $body=[EBR_SIGNED_GUI_NATIVE]::ChildText($window,12321)
       $install=[EBR_SIGNED_GUI_NATIVE]::GetDlgItem($window,12001)
-      if($body.Contains('The download is complete and its SHA-256 digest matches GitHub.') -and
+      $verified=$body.StartsWith('The package is verified. Its SHA-256 digest matches GitHub.',[StringComparison]::Ordinal) -or
+        $body.Contains('The download is complete and its SHA-256 digest matches GitHub.')
+      if($verified -and
          $install -ne [IntPtr]::Zero -and [EBR_SIGNED_GUI_NATIVE]::IsWindowEnabled($install)){
         return [pscustomobject]@{Window=$window;Body=$body}
       }
