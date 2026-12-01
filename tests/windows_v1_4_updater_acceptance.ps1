@@ -408,7 +408,14 @@ function Measure-ReleaseNotesScroll($Dialog) {
       $all.Add([pscustomobject]@{Milliseconds=$clock.Elapsed.TotalMilliseconds; Delta=$delta; FirstVisibleLine=$line})
     }
     $mp4 = $video -and $video.WaitForExit(10000) -and $video.ExitCode -eq 0 -and (Test-Path -LiteralPath $path)
-    [ordered]@{Width=$desktop.Width;Height=$desktop.Height;RequestedCaptureFps=60;VideoCaptured=[bool]$mp4;InitialFirstVisibleLine=$initial;Samples=$all.ToArray()} |
+    $probe = Get-Command ffprobe -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
+    $videoMetadata = if ($mp4 -and $probe) {
+      & $probe.Source -v error -select_streams v:0 -show_entries stream=width,height,r_frame_rate,avg_frame_rate,nb_frames,duration -of json $path | ConvertFrom-Json
+    }
+    [ordered]@{
+      Width=$desktop.Width; Height=$desktop.Height; RequestedCaptureFps=60; VideoCaptured=[bool]$mp4
+      Video=$videoMetadata; InitialFirstVisibleLine=$initial; Samples=$all.ToArray()
+    } |
       ConvertTo-Json -Depth 4 | Set-Content (Join-Path $EvidenceDirectory 'release-notes-motion.json')
     Assert (@($all | Where-Object FirstVisibleLine -gt $initial).Count -gt 0) 'Wheel over release notes scrolls the native edit without changing dialog focus'
   } finally {
