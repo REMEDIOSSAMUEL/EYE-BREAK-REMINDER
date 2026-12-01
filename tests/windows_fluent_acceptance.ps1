@@ -101,6 +101,9 @@ public static class EbrMotion {
   public static bool SetClientAnimation(bool enabled) {
     return WritePreference(0x1043,0,enabled ? new IntPtr(1) : IntPtr.Zero,2);
   }
+  public static bool SetDragFullWindows(bool enabled) {
+    return WritePreference(0x0025,0,enabled ? new IntPtr(1) : IntPtr.Zero,2);
+  }
   [DllImport("user32.dll")] public static extern int GetScrollPos(IntPtr window, int bar);
   [StructLayout(LayoutKind.Sequential)] public struct ClientBounds { public int Left, Top, Right, Bottom; }
   [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr window, ref ClientBounds bounds);
@@ -267,7 +270,18 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
   $drag = $null
   $animation = 0
   $animationKnown = [EbrMotion]::ReadPreference(0x1042,0,[ref]$animation,0)
+  $dragFullWindows = 0
+  $dragFullWindowsKnown = $false
+  $dragFullWindowsChanged = $false
   try {
+    if ($Resize) {
+      $dragFullWindowsKnown = [EbrMotion]::ReadPreference(0x0026,0,[ref]$dragFullWindows,0)
+      if (-not $dragFullWindowsKnown) { throw 'Could not read the disposable runner drag-full-windows preference.' }
+      if ($dragFullWindows -eq 0) {
+        if (-not [EbrMotion]::SetDragFullWindows($true)) { throw 'Could not enable live window contents for the disposable resize capture.' }
+        $dragFullWindowsChanged = $true
+      }
+    }
     if ($ffmpeg) {
       $size = "$($desktop.Width)x$($desktop.Height)"
       $video = Start-Process -FilePath $ffmpeg.Source -PassThru -NoNewWindow -RedirectStandardError (Join-Path $evidence "$Name-capture.log") -ArgumentList @(
@@ -425,6 +439,7 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
           -not [EbrMotion]::GetClientRect($Window,[ref]$client)) { throw "Missing final sizing bounds for $Name." }
       $drag.FinalSize = [ordered]@{ Width=$observedBounds.Right-$observedBounds.Left; Height=$observedBounds.Bottom-$observedBounds.Top
         ClientWidth=$client.Right-$client.Left; ClientHeight=$client.Bottom-$client.Top }
+      $drag.DragFullWindowsInitially = ($dragFullWindows -ne 0)
       $changed = @($observations | Where-Object {
         $_.PSObject.Properties['WindowWidth'] -and $_.PSObject.Properties['ClientWidth'] -and
         (($_.WindowWidth -ne $drag.InitialSize.Width -and $_.ClientWidth -ne $drag.InitialSize.ClientWidth) -or
@@ -433,7 +448,12 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
       $drag.ChangedSizeSamples = $changed.Count
       $finalChanged = ($drag.FinalSize.Width -ne $drag.InitialSize.Width -and $drag.FinalSize.ClientWidth -ne $drag.InitialSize.ClientWidth) -or
                       ($drag.FinalSize.Height -ne $drag.InitialSize.Height -and $drag.FinalSize.ClientHeight -ne $drag.InitialSize.ClientHeight)
-      $drag.Status = if ($changed.Count -or $finalChanged) { 'Verified' } else { 'Window and client dimensions did not change' }
+      $drag.Status = if ($changed.Count) { 'Verified' } elseif ($finalChanged) { 'Changed after drag release only' } else { 'Window and client dimensions did not change' }
+    }
+    if ($dragFullWindowsChanged) {
+      if (-not [EbrMotion]::SetDragFullWindows($dragFullWindows -ne 0)) { throw 'Could not restore the disposable runner drag-full-windows preference.' }
+      $dragFullWindowsChanged = $false
+      $drag.PreferenceRestored = $true
     }
     $process.Refresh()
     $cpu = 100*($process.TotalProcessorTime.TotalMilliseconds-$initialCpu)/$clock.Elapsed.TotalMilliseconds
@@ -476,6 +496,7 @@ function Measure-Motion([string]$Name,[IntPtr]$Window,[switch]$Resize,[switch]$T
     throw
   } finally {
     if ($pressed) { $null = [EbrMotion]::InjectMouse(0,0,4) }
+    if ($dragFullWindowsChanged) { $null = [EbrMotion]::SetDragFullWindows($dragFullWindows -ne 0) }
     if ($video) {
       if (-not $video.HasExited) { $video.Kill(); $video.WaitForExit() }
       $video.Dispose()
