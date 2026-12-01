@@ -59,7 +59,9 @@ jobs:
         run: |
           $directory = New-Item -ItemType Directory -Path "$env:RUNNER_TEMP/published-v160"
           $exe = Join-Path $directory.FullName 'EyeBreakReminder.exe'
-          Invoke-WebRequest 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0/EyeBreakReminder.exe' -OutFile $exe
+          # A distinct request avoids reuse of an expired cached signed redirect.
+          $releaseUrl = "https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.6.0/EyeBreakReminder.exe?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Invoke-WebRequest $releaseUrl -OutFile $exe
           if ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne 'dc8c5f305366857225e727616f515d2ec133b9250b2c12a9bbf030dfdb1dba66') {
             throw 'Exact published v1.6.0 executable digest mismatch.'
           }

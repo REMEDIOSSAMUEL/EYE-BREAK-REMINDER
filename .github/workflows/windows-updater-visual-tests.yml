@@ -85,7 +85,8 @@ jobs:
           }
           foreach ($name in $baseline.Keys) {
             $path = Join-Path $root.FullName $name
-            Invoke-WebRequest "$base/$name" -OutFile $path
+            # Keep the exact release asset and digest check while avoiding stale signed redirects.
+            Invoke-WebRequest "$base/$($name)?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -OutFile $path
             if ((Get-FileHash -LiteralPath $path).Hash -cne $baseline[$name]) { throw "Public predecessor hash mismatch for $name." }
           }
           $app = (Resolve-Path -LiteralPath (Join-Path $env:EBR_UPDATE_VISUAL_PACKAGE_ROOT 'EyeBreakReminder.exe')).Path
