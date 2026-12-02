@@ -138,7 +138,7 @@ void prepareWebNavigation(int next, int section) {
     mainWeb.stage();
     pendingWebRevision = publishWebContent(next, section < 0 ? settingsSection : section, true);
     updateNavigationSelection();
-    if (!SetTimer(main, WEB_PREPARE_TIMER, 500, nullptr)) PostMessageW(main, WEB_FAILED, 0, 0);
+    if (!SetTimer(main, WEB_PREPARE_TIMER, 500, nullptr)) finishWebNavigation(pendingWebRevision);
 }
 
 void publishWebSurface() {

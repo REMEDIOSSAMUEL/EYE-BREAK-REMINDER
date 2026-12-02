@@ -2667,7 +2667,7 @@ public:
    case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();
 #ifdef EYEBREAK_WEBVIEW2
-    else if(w==WEB_PREPARE_TIMER&&a.pendingWebPage)PostMessageW(hwnd,WEB_FAILED,0,0);
+    else if(w==WEB_PREPARE_TIMER)a.finishWebNavigation(a.pendingWebRevision);
 #endif
     return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
