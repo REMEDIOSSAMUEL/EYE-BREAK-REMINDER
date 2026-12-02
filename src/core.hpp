@@ -462,8 +462,9 @@ inline int timerHeaderCaptionOffset(int dpi,double textScale){return scaled(time
 inline int timerRingTopOffset(int dpi){return scaled(88,dpi)+scaled(8,dpi);}
 struct TimerStatusBounds {int left=0,width=0;};
 inline TimerStatusBounds timerStatusBounds(int ringLeft,int ringDiameter){return {ringLeft,std::max(1,ringDiameter)};}
+inline constexpr double timerRingStrokeDip=9.0,timerRingOutlineDip=2.0;
 // Maximum width of a rectangular label that stays inside a stroked circular ring. `top` is relative to the ring ellipse.
-inline int circleLabelWidth(int diameter,int strokeWidth,int top,int height){
+inline int circleLabelWidth(int diameter,double strokeWidth,int top,int height){
     if(diameter<=0||strokeWidth<0||height<=0)return 0;
     const double radius=std::max(0.0,diameter/2.0-strokeWidth/2.0-1.0),center=diameter/2.0;
     const double farthest=std::max(std::abs(double(top)-center),std::abs(double(top+height)-center));
@@ -587,7 +588,13 @@ public:
     void rescale(double factor) {if(factor>0&&std::isfinite(factor)){current*=factor;goal*=factor;}}
     // delta is in wheel units (120 per notch, smaller for high-resolution wheels and trackpads); the fractional
     // remainder stays in the target, so small deltas accumulate instead of being dropped.
-    void wheel(int delta,double amountPerNotch,bool animate) {scrollTo(goal-double(delta)*amountPerNotch/120.0,animate);}
+    void wheel(int delta,double amountPerNotch,bool animate) {
+        const double distance=-double(delta)*amountPerNotch/120.0;
+        if(distance==0)return;
+        // A change in direction replaces the unpresented part of the previous motion.
+        const bool reverses=(distance>0&&goal<current)||(distance<0&&goal>current);
+        scrollTo((reverses||!animate?current:goal)+distance,animate);
+    }
     void scrollBy(double amount,bool animate) {scrollTo(goal+amount,animate);}
     void scrollTo(double value,bool animate) {goal=bounded(value);if(!animate)current=goal;}
     void jump(double value) {current=goal=bounded(value);}

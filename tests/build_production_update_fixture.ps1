@@ -22,7 +22,7 @@ foreach ($directory in @('assets', 'installer', 'docs', 'release')) {
   [void][IO.Directory]::CreateDirectory((Join-Path $fixtureRoot $directory))
 }
 Copy-Item -LiteralPath (Join-Path $sourceRoot 'src') -Destination $fixtureRoot -Recurse
-foreach ($name in @('App.ico', 'installer-header.bmp', 'installer-wizard.bmp', 'Gentle.wav', 'Bell.wav', 'Chime.wav', 'Clear.wav', 'Soft.wav')) {
+foreach ($name in @('App.ico', 'installer-header.bmp', 'installer-wizard.bmp', 'installer-header-3x.bmp', 'installer-wizard-3x.bmp', 'Gentle.wav', 'Bell.wav', 'Chime.wav', 'Clear.wav', 'Soft.wav')) {
   Copy-Item -LiteralPath (Join-Path $sourceRoot "assets\$name") -Destination (Join-Path $fixtureRoot "assets\$name")
 }
 foreach ($name in @('PRIVACY.md', 'VERIFICATION.md', 'THIRD-PARTY-LICENSES.txt')) {

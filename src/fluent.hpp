@@ -1,5 +1,6 @@
 #pragma once
 
+#include <commctrl.h>
 #include <dwmapi.h>
 #include <iterator>
 
@@ -8,8 +9,82 @@
 namespace eye::fluent {
 enum class Icon { Overview, History, Settings, About, Calendar, Audio, Reminder, Appearance, Export };
 
+class PaintBuffer {
+    HDC dc_ = nullptr;
+    HBITMAP bitmap_ = nullptr;
+    HGDIOBJ defaultBitmap_ = nullptr;
+    SIZE size_{};
+public:
+    PaintBuffer() = default;
+    PaintBuffer(const PaintBuffer&) = delete;
+    PaintBuffer& operator=(const PaintBuffer&) = delete;
+    ~PaintBuffer() {
+        if (bitmap_) {
+            SelectObject(dc_, defaultBitmap_);
+            DeleteObject(bitmap_);
+        }
+        if (dc_) DeleteDC(dc_);
+    }
+
+    HDC acquire(HDC target, int width, int height) {
+        if (bitmap_ && width == size_.cx && height == size_.cy) return dc_;
+        if (!dc_) dc_ = CreateCompatibleDC(target);
+        if (!dc_) return nullptr;
+        const auto next = CreateCompatibleBitmap(target, width, height);
+        if (!next) return nullptr;
+        const auto previous = SelectObject(dc_, next);
+        if (!previous || previous == HGDI_ERROR) {
+            DeleteObject(next);
+            return nullptr;
+        }
+        if (bitmap_) DeleteObject(bitmap_);
+        else defaultBitmap_ = previous;
+        bitmap_ = next;
+        size_ = {width, height};
+        return dc_;
+    }
+};
+
 inline Gdiplus::Color color(COLORREF value) {
     return {255, GetRValue(value), GetGValue(value), GetBValue(value)};
+}
+
+inline LRESULT CALLBACK captionIconProc(HWND, UINT, WPARAM, LPARAM, UINT_PTR, DWORD_PTR);
+
+// Use a fresh resource-sized handle on each DPI transition. LR_SHARED can
+// return a previously cached icon with the wrong dimensions for this monitor.
+inline void setCaptionIcon(HWND window, UINT dpi) {
+    if (!window || !dpi) return;
+    HICON image = nullptr;
+    const int width = GetSystemMetricsForDpi(SM_CXSMICON, dpi);
+    const int height = GetSystemMetricsForDpi(SM_CYSMICON, dpi);
+    const auto module = reinterpret_cast<HINSTANCE>(GetWindowLongPtrW(window, GWLP_HINSTANCE));
+    if (width <= 0 || height <= 0 || FAILED(LoadIconWithScaleDown(
+        module, MAKEINTRESOURCEW(1), width, height, &image)) || !image) return;
+    constexpr UINT_PTR subclass = 1;
+    DWORD_PTR old = 0;
+    GetWindowSubclass(window, captionIconProc, subclass, &old);
+    if (!SetWindowSubclass(window, captionIconProc, subclass, reinterpret_cast<DWORD_PTR>(image))) {
+        DestroyIcon(image);
+        return;
+    }
+    SendMessageW(window, WM_SETICON, ICON_SMALL, reinterpret_cast<LPARAM>(image));
+    if (old) DestroyIcon(reinterpret_cast<HICON>(old));
+}
+
+inline LRESULT CALLBACK captionIconProc(HWND window, UINT message, WPARAM w, LPARAM l,
+                                       UINT_PTR id, DWORD_PTR data) {
+    if (message == WM_NCDESTROY) {
+        RemoveWindowSubclass(window, captionIconProc, id);
+        const auto result = DefSubclassProc(window, message, w, l);
+        DestroyIcon(reinterpret_cast<HICON>(data));
+        return result;
+    }
+    const auto result = DefSubclassProc(window, message, w, l);
+    DWORD_PTR current = 0;
+    if (message == WM_DPICHANGED && GetWindowSubclass(window, captionIconProc, id, &current))
+        setCaptionIcon(window, HIWORD(w));
+    return result;
 }
 
 // Explicit caption and text colours must agree when Windows changes the
@@ -36,6 +111,36 @@ inline void roundedPath(Gdiplus::GraphicsPath& path, float x, float y,
     path.AddArc(x + width - diameter, y + height - diameter, diameter, diameter, 0, 90);
     path.AddArc(x, y + height - diameter, diameter, diameter, 90, 90);
     path.CloseFigure();
+}
+
+// App.svg artwork in its original coordinate space. The Shell uses App.ico.
+inline void appMark(HDC dc, float x, float y, float size) {
+    if (size <= 0) return;
+    Gdiplus::Graphics graphics(dc);
+    graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias8x8);
+    graphics.TranslateTransform(x, y);
+    graphics.ScaleTransform(size / 256.0f, size / 256.0f);
+    Gdiplus::SolidBrush blue(color(RGB(23, 104, 173)));
+    Gdiplus::Pen white(color(RGB(255, 255, 255)), 10.0f);
+    Gdiplus::Pen clock(color(RGB(224, 242, 255)), 8.0f);
+
+    Gdiplus::GraphicsPath tile;
+    roundedPath(tile, 12, 12, 232, 232, 104);
+    graphics.FillPath(&blue, &tile);
+    Gdiplus::GraphicsPath eye;
+    eye.AddBezier(42, 120, 83, 59, 161, 59, 208, 120);
+    eye.AddBezier(208, 120, 161, 179, 83, 179, 42, 120);
+    eye.CloseFigure();
+    white.SetLineJoin(Gdiplus::LineJoinRound);
+    graphics.DrawPath(&white, &eye);
+    graphics.DrawEllipse(&white, 96, 91, 54, 54);
+
+    graphics.FillEllipse(&blue, 147.5f, 148.0f, 69.0f, 69.0f);
+    graphics.DrawEllipse(&clock, 147.5f, 148.0f, 69.0f, 69.0f);
+    clock.SetWidth(7.0f);
+    clock.SetLineJoin(Gdiplus::LineJoinRound);
+    const Gdiplus::Point hands[]{{182, 163}, {182, 184}, {196, 191}};
+    graphics.DrawLines(&clock, hands, 3);
 }
 
 inline void focusOutline(HDC dc, RECT bounds, int dpi, COLORREF ink, bool square) {

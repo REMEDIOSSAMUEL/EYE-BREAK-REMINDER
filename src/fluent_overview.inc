@@ -5,6 +5,7 @@ struct OverviewLayout {
 
 HBRUSH formCardBrush{};
 OverviewLayout overview;
+fluent::PaintBuffer ringBuffer;
 HWND overviewBar{};
 ScrollModel overviewScroll;
 std::vector<Placement> overviewControls;
@@ -19,7 +20,7 @@ COLORREF cardBorderColor() const {
 COLORREF sidebarColor() const {
  return colors.contrast?colors.background:mix(colors.background,colors.surface,48);
 }
-void paintCard(HDC dc,RECT bounds) const {
+void paintCard(HDC dc,RECT bounds,UINT surfaceDpi=0) const {
  if(bounds.right-bounds.left<2||bounds.bottom-bounds.top<2)return;
  if(colors.contrast){
   FillRect(dc,&bounds,formCardBrush);
@@ -28,18 +29,22 @@ void paintCard(HDC dc,RECT bounds) const {
   DeleteObject(edge);
   return;
  }
+ const float scale=float(surfaceDpi?surfaceDpi:dpi)/96.0f;
+ const float width=float(bounds.right-bounds.left)-scale,height=float(bounds.bottom-bounds.top)-scale;
+ if(width<=0||height<=0){FillRect(dc,&bounds,formCardBrush);return;}
  Gdiplus::Graphics graphics(dc);
  graphics.SetSmoothingMode(Gdiplus::SmoothingModeAntiAlias);
  Gdiplus::GraphicsPath path;
- roundedRect(path,float(bounds.left)+0.5f,float(bounds.top)+0.5f,
-  float(bounds.right-bounds.left)-1,float(bounds.bottom-bounds.top)-1,float(px(18)));
+ roundedRect(path,float(bounds.left)+scale/2,float(bounds.top)+scale/2,width,height,18.0f*scale);
  Gdiplus::SolidBrush fill(fluent::color(formCardColor()));
- Gdiplus::Pen edge(fluent::color(cardBorderColor()));
+ Gdiplus::Pen edge(fluent::color(cardBorderColor()),scale);
  graphics.FillPath(&fill,&path);
  graphics.DrawPath(&edge,&path);
 }
 int railWidth(int width) const {
- if(colors.systemContrast||width>=px(765*std::min(textScale,1.65)))
+ if(colors.systemContrast)
+  return std::min(px(214*std::min(textScale,1.65)),std::max(px(104),width*2/5));
+ if(width>=px(765*std::min(textScale,1.65)))
   return px(214*std::min(textScale,1.65));
  return px(62);
 }
@@ -240,10 +245,18 @@ static LRESULT CALLBACK timerLabelProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,
   if(dc){
    RECT bounds{};
    GetClientRect(hwnd,&bounds);
-   FillRect(dc,&bounds,owner.formCardBrush);
-   if(GetDlgCtrlID(hwnd)==TIMER_STATE)owner.paintTimerStatus(hwnd,dc,bounds);
-   else fluent::countdown(dc,bounds,windowText(hwnd),
-    reinterpret_cast<HFONT>(SendMessageW(hwnd,WM_GETFONT,0,0)),owner.colors.foreground);
+   if(GetDlgCtrlID(hwnd)==TIMER_STATE){
+    FillRect(dc,&bounds,owner.formCardBrush);
+    owner.paintTimerStatus(hwnd,dc,bounds);
+   }else{
+    const auto value=windowText(hwnd);
+    const auto font=reinterpret_cast<HFONT>(SendMessageW(hwnd,WM_GETFONT,0,0));
+    if(owner.colors.systemContrast||!owner.directText.countdown(dc,bounds,value,font,
+     owner.colors.foreground,owner.formCardColor(),GetParent(hwnd)==owner.breakWindow)){
+     FillRect(dc,&bounds,owner.formCardBrush);
+     fluent::countdown(dc,bounds,value,font,owner.colors.foreground);
+    }
+   }
   }
   if(message==WM_PAINT)EndPaint(hwnd,&paint);
   return 0;
@@ -268,34 +281,25 @@ void positionOverviewScroll(){
  if(next==overviewApplied)return;
  offsetOverviewGeometry(overviewApplied-next);
  overviewApplied=next;
- auto visible=overviewControls;
- for(auto& item:visible)item.y-=next;
- moveAll(visible,true);
- syncOverviewBar();
- RedrawWindow(main,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_ALLCHILDREN);
+ moveAll(overviewControls,false,next,true);
+ SetScrollPos(overviewBar,SB_CTL,next,TRUE);
+ RECT content{};GetClientRect(main,&content);
+ content.left=railWidth(content.right);
+ content.right-=GetSystemMetricsForDpi(SM_CXVSCROLL,dpi);
+ InvalidateRect(main,&content,FALSE);
 }
 void scrollOverview(WORD command){
- SCROLLINFO info{sizeof(info),SIF_TRACKPOS,0,0,0,0,0};
- switch(command){
- case SB_LINEUP:overviewScroll.scrollBy(-px(24),false);break;
- case SB_LINEDOWN:overviewScroll.scrollBy(px(24),false);break;
- case SB_PAGEUP:overviewScroll.scrollBy(-overviewViewport*.9,false);break;
- case SB_PAGEDOWN:overviewScroll.scrollBy(overviewViewport*.9,false);break;
- case SB_TOP:overviewScroll.jump(0);break;
- case SB_BOTTOM:overviewScroll.jump(overviewMaximum);break;
- case SB_THUMBPOSITION:case SB_THUMBTRACK:
-  if(GetScrollInfo(overviewBar,SB_CTL,&info))overviewScroll.jump(info.nTrackPos);
-  break;
- default:return;
- }
+ if(!barScroll(overviewScroll,overviewBar,command,px(24),SB_CTL))return;
  positionOverviewScroll();
+ if(overviewScroll.animating())startScroll();
 }
 void ensureOverviewVisible(HWND hwnd){
  for(const auto& item:overviewControls){
   if(item.handle!=hwnd)continue;
   const int scroll=overviewScroll.pixel();
-  if(item.y<scroll)overviewScroll.jump(item.y-px(12));
-  else if(item.y+item.h>scroll+overviewViewport)overviewScroll.jump(item.y+item.h-overviewViewport+px(12));
+  if(item.y<scroll||item.y<overviewScroll.target())overviewScroll.jump(item.y-px(12));
+  else if(item.y+item.h>scroll+overviewViewport||item.y+item.h>overviewScroll.target()+overviewViewport)
+   overviewScroll.jump(std::min(item.y,item.y+item.h-overviewViewport+px(12)));
   positionOverviewScroll();
   break;
  }
@@ -409,7 +413,7 @@ void layoutOverview(int width,int height,int buttonHeight,Move move) {
  const int size=std::max(1,std::min(px(58*std::sqrt(textScale)),countWidth/4));
  if(size!=countSize){
   const auto font=CreateFontW(-size,0,0,0,FW_SEMIBOLD,FALSE,FALSE,FALSE,DEFAULT_CHARSET,
-   0,0,ANTIALIASED_QUALITY,0,L"Segoe UI");
+   0,0,DEFAULT_QUALITY,0,L"Segoe UI");
   if(font){
    const HFONT previous=countFont;
    countSize=size;

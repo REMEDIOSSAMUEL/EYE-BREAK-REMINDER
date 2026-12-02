@@ -59,7 +59,7 @@ update-signing-tool-test:
 	$(PYTHON) tests/update_signing_tool_tests.py
 windows-standard-user-event-contract-test:
 	$(PYTHON) tests/windows_standard_user_event_contract_tests.py
-release/EyeBreakReminder-Setup-x64.exe: release/EyeBreakReminder.exe installer/setup.nsi README.md docs/PRIVACY.md docs/VERIFICATION.md
+release/EyeBreakReminder-Setup-x64.exe: release/EyeBreakReminder.exe installer/setup.nsi README.md docs/PRIVACY.md docs/VERIFICATION.md $(wildcard assets/installer-*.bmp)
 	$(MAKENSIS) -NOCD installer/setup.nsi
 package: all release/EyeBreakReminder-Setup-x64.exe
 	$(PYTHON) scripts/package.py

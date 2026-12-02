@@ -19,11 +19,11 @@ ManifestSupportedOS Win10
 ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 BrandingText "Eye Break Reminder"
-VIProductVersion "2.0.1.0"
+VIProductVersion "2.0.2.0"
 VIAddVersionKey /LANG=1033 "ProductName" "Eye Break Reminder"
 VIAddVersionKey /LANG=1033 "FileDescription" "Eye Break Reminder Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "2.0.1.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.1"
+VIAddVersionKey /LANG=1033 "FileVersion" "2.0.2.0"
+VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.2"
 !define MUI_ICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_UNICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${EB_PROJECT_ROOT}\assets\installer-wizard.bmp"
@@ -34,6 +34,8 @@ VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.1"
 !define MUI_HEADERIMAGE_RIGHT
 !define MUI_HEADERIMAGE_BITMAP "${EB_PROJECT_ROOT}\assets\installer-header.bmp"
 !define MUI_HEADERIMAGE_BITMAP_STRETCH AspectFitHeight
+!define MUI_CUSTOMFUNCTION_GUIINIT UseHighDpiBranding
+!define MUI_CUSTOMFUNCTION_UNGUIINIT un.UseHighDpiBranding
 !define MUI_ABORTWARNING
 !define MUI_WELCOMEPAGE_TITLE "Install Eye Break Reminder"
 !define MUI_WELCOMEPAGE_TEXT "Eye Break Reminder installs for your Windows account.$\r$\n$\r$\nSelect Next to choose its location and shortcut options."
@@ -62,6 +64,24 @@ UninstPage custom un.UserDataPageCreate un.UserDataPageLeave
 !define MUI_FINISHPAGE_TEXT "Eye Break Reminder has been removed from this Windows account.$\r$\n$\r$\nClick Finish to close Setup."
 !insertmacro MUI_UNPAGE_FINISH
 !insertmacro MUI_LANGUAGE "English"
+
+; MUI2 loads the original 96-DPI artwork before running these callbacks.
+; Keep that exact source on 96-DPI displays, where MUI2's resampling can
+; discard fine detail when a large bitmap is downscaled.
+!macro EBR_DEFINE_HIGH_DPI_BRANDING PREFIX
+Function ${PREFIX}UseHighDpiBranding
+  System::Call 'USER32::GetDpiForWindow(p $HWNDPARENT) i.r0'
+  ${If} $0 > 96
+    InitPluginsDir
+    File "/oname=$PLUGINSDIR\eb-header-3x.bmp" "${EB_PROJECT_ROOT}\assets\installer-header-3x.bmp"
+    File "/oname=$PLUGINSDIR\modern-wizard.bmp" "${EB_PROJECT_ROOT}\assets\installer-wizard-3x.bmp"
+    GetDlgItem $0 $HWNDPARENT 1046
+    !insertmacro MUI_LOADANDASPECTSTRETCHIMAGETOCONTROLHEIGHT $0 "$PLUGINSDIR\eb-header-3x.bmp" Right Leak
+  ${EndIf}
+FunctionEnd
+!macroend
+!insertmacro EBR_DEFINE_HIGH_DPI_BRANDING ""
+!insertmacro EBR_DEFINE_HIGH_DPI_BRANDING "un."
 Var UnKeepDataRadio
 Var UnRemoveDataRadio
 Var UnRemoveUserData
@@ -323,7 +343,7 @@ Section "Eye Break Reminder (required)" MainSection
   CreateShortcut "$SMPROGRAMS\Eye Break Reminder\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
   WriteRegStr HKCU "Software\EyeBreakReminder" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayName" "Eye Break Reminder"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "2.0.1"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "2.0.2"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayIcon" "$INSTDIR\EyeBreakReminder.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "InstallLocation" "$INSTDIR"
