@@ -5,6 +5,9 @@ on:
     branches:
       - feature/v2.0.3-4k-60fps-performance
     paths-ignore:
+      - .github/workflows/windows-v2.0.3-production-candidate.yml
+      - .github/workflows/windows-v2.0.3-finalize-production-candidate.yml
+      - 'release-inputs/v2.0.3/**'
       - .github/workflows/pull-request-validation.yml
       - .github/workflows/windows-v2.0.3-installer-retest.yml
       - tests/windows_webview2_installer_lifecycle.ps1
