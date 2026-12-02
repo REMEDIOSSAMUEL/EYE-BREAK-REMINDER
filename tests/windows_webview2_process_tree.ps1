@@ -51,7 +51,14 @@ try {
     Wait-For {$app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero} 'No interactive app window'
     $main=$app.MainWindowHandle
     if(![Ebr.HostedWindow]::Post($main,0x111,[IntPtr]12,[IntPtr]::Zero)){throw 'Settings navigation failed'}
-    Wait-For { @(Get-OwnedTree).Count -gt 1 } 'WebView2 process tree did not start'
+    # Exclude Chromium startup from the hidden idle window.
+    Wait-For {
+        $ownedPids=@((Get-OwnedTree).Pid)
+        $commands=@(Get-WebViewProcesses | Where-Object { $_.ProcessId -in $ownedPids } |
+            ForEach-Object CommandLine)
+        ($commands -match '(?:^|\s)--type=renderer(?:\s|$)').Count -gt 0 -and
+            ($commands -match '(?:^|\s)--type=gpu-process(?:\s|$)').Count -gt 0
+    } 'WebView2 renderer and GPU process did not start'
     Start-Sleep -Seconds 2
     $report.Visible=@(Get-OwnedTree)
     if(![Ebr.HostedWindow]::Post($main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Close-to-tray input failed'}
