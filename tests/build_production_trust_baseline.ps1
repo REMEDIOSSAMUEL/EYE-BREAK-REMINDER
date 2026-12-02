@@ -50,6 +50,17 @@ if([regex]::Matches($manifestText,$identity).Count -ne 1){throw 'The exact appli
 $manifestText = [regex]::Replace($manifestText,$identity,('${1}' + $BaselineVersion + '.0${2}'))
 [IO.File]::WriteAllText($manifestPath, $manifestText, [Text.UTF8Encoding]::new($false))
 
+# Keep each control-flow statement on its own line in the scratch MinGW build.
+$fixtureApplication = Join-Path $fixtureRoot 'src\app.cpp'
+$fixtureCpp = [IO.File]::ReadAllText($fixtureApplication)
+$fixtureCpp = $fixtureCpp.Replace(
+  'if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(handleScrollKey(message))continue;if(message.message==WM_KEYDOWN',
+  ("if(handleStatisticsCalendarMessage(message))continue;" + [Environment]::NewLine +
+   "   if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;" + [Environment]::NewLine +
+   "   if(handleScrollKey(message))continue;" + [Environment]::NewLine +
+   "   if(message.message==WM_KEYDOWN"))
+[IO.File]::WriteAllText($fixtureApplication,$fixtureCpp,[Text.UTF8Encoding]::new($false))
+
 $compilerArgs = @(
   '-std=c++17','-O2','-Wall','-Wextra','-Wpedantic','-Werror','-municode','-mwindows','-static','-static-libgcc','-static-libstdc++',
   '-D_WIN32_WINNT=0x0A00','-DWINVER=0x0A00','-DUNICODE','-D_UNICODE','-DEYEBREAK_TEST_BUILD',
