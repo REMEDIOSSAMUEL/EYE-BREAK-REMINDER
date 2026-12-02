@@ -12,6 +12,8 @@ on:
       - tests/windows_webview2_missing_runtime.ps1
       - .github/workflows/windows-v2.0.3-recovery-fixtures.yml
       - tests/build_production_trust_baseline.ps1
+      - .github/workflows/windows-v2.0.3-bridge-gate.yml
+      - tests/windows_webview2_bridge_gate.ps1
   pull_request:
     branches:
       - main
