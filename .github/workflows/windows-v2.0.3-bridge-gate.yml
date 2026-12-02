@@ -1,0 +1,38 @@
+name: WebView2 navigation and native bridge policy
+on:
+  push:
+    branches:
+      - feature/v2.0.3-4k-60fps-performance
+    paths:
+      - .github/workflows/windows-v2.0.3-bridge-gate.yml
+      - tests/windows_webview2_bridge_gate.ps1
+      - src/web_surface.hpp
+      - src/web_surface_model.hpp
+permissions:
+  contents: read
+jobs:
+  bridge:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Run the isolated WebView2 security fixture
+        shell: pwsh
+        run: |
+          $version = '1.0.4370.26'
+          $package = Join-Path $env:RUNNER_TEMP 'microsoft.web.webview2.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'ebr-webview2-sdk'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile $package -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $package).Hash -cne '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4') { throw 'Unexpected WebView2 SDK digest.' }
+          Expand-Archive -LiteralPath $package -DestinationPath $sdk
+          $env:EBR_WEBVIEW2_SDK_NATIVE = Join-Path $sdk 'build/native'
+          ./tests/windows_webview2_bridge_gate.ps1 -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: webview2-bridge-evidence
+          path: ${{ runner.temp }}/ebr-evidence
+          if-no-files-found: warn
+          retention-days: 14

@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; style-src 'nonce-local-settings'; script-src 'nonce-local-settings'; object-src 'none'; base-uri 'none'; form-action 'none'">
+<title>Eye Break Reminder Settings</title>
+<style nonce="local-settings">
+:root { color-scheme: light dark; --bg:#f2f3f5; --rail:#f7f8fa; --card:#fcfcfd; --ink:#181b20; --line:#cdd1d8; --secondary:#3a4352; --accent:#1d49d8; --active:#e8edfc; }
+:root[data-theme=light] {color-scheme:light;}
+:root[data-theme=dark] { color-scheme:dark; --bg:#1d1e20; --rail:#212225; --card:#26272a; --ink:#f3f4f7; --line:#43464d; --secondary:#c0c7d3; --accent:#62a8ff; --active:#2e3646; }
+@media (prefers-color-scheme:dark) { :root:not([data-theme]) { --bg:#1d1e20; --rail:#212225; --card:#26272a; --ink:#f3f4f7; --line:#43464d; --secondary:#c0c7d3; --accent:#62a8ff; --active:#2e3646; } }
+@media (forced-colors:active) { :root { --bg:Canvas; --rail:Canvas; --card:Canvas; --ink:CanvasText; --line:ButtonText; --secondary:CanvasText; --accent:Highlight; --active:Canvas; } }
+* { box-sizing:border-box; }
+body { margin:0; background:var(--bg); color:var(--ink); font:14px "Segoe UI Variable", "Segoe UI",sans-serif; display:grid; grid-template-columns:clamp(92px,16vw,220px) minmax(0,1fr); height:100dvh; overflow:hidden; }
+aside { padding:18px 12px; background:var(--rail); border-right:1px solid var(--line); }
+.brand { padding:4px 8px 20px; font-weight:600; }
+aside p { margin:0; padding:10px 8px; border-radius:7px; color:var(--secondary); }
+aside [aria-current] { color:var(--ink); background:var(--active); border-inline-start:3px solid var(--accent); font-weight:600; }
+main { display:grid; grid-template-rows:auto minmax(0,1fr); min-width:0; min-height:0; }
+header,.content { width:min(100%,1220px); margin-inline:auto; padding-inline:20px; }
+header { padding-block:17px 8px; }
+h1 { font-size:32px; margin:0 0 9px; font-weight:650; }
+nav { display:flex; gap:6px; flex-wrap:wrap; }
+button, input:not([type=checkbox]), select { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:7px; min-height:32px; padding:4px 10px; }
+button { cursor:pointer; }
+nav button[aria-pressed=true] { border-color:var(--accent); background:var(--active); }
+button:hover { background:var(--active); }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+#viewport { min-height:0; overflow:auto; scrollbar-gutter:stable; overscroll-behavior:contain; }
+.content { padding-block:10px 20px; }
+h2 { margin:0 0 8px; font-size:18px; font-weight:650; }
+.card { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:0 0 18px; padding:14px; }
+.card p { color:var(--secondary); margin:0 0 10px; max-width:68ch; }
+.card p:last-child { margin-bottom:0; }
+.row { display:flex; align-items:center; flex-wrap:wrap; justify-content:space-between; gap:8px; min-height:37px; }
+.day { padding:7px 0 15px; }
+.period { display:flex; flex-wrap:wrap; align-items:center; gap:7px; margin:6px 0 0 25px; }
+.period input { width:70px; }
+input[type=checkbox] { appearance:none; display:inline-block; width:38px; height:20px; border:1px solid var(--line); border-radius:10px; background:var(--card); position:relative; vertical-align:middle; cursor:pointer; }
+input[type=checkbox]::before { content:""; position:absolute; width:12px;height:12px; left:4px; top:3px; border-radius:50%; background:var(--secondary); }
+input[type=checkbox]:checked { background:var(--accent); border-color:var(--accent); }
+input[type=checkbox]:checked::before { left:20px; background:var(--card); }
+#status { position:absolute; inset:auto 20px 12px auto; background:var(--card); color:var(--ink); }
+@media (max-width:600px) { body { grid-template-columns:80px minmax(0,1fr); } header,.content { padding-inline:10px; } aside {padding-inline:4px;} }
+</style>
+<body>
+<aside aria-label="Application navigation">
+  <div class="brand">Eye Break<br>Reminder</div>
+  <p>Overview</p><p>History and insights</p><p aria-current="page">Settings</p>
+</aside>
+<main>
+  <header><h1>Settings</h1><nav aria-label="Settings categories"></nav></header>
+  <div id="viewport" tabindex="0" role="region" aria-label="Settings content"><div class="content" id="content"></div></div>
+</main>
+<output id="status" role="status"></output>
+<script nonce="local-settings">
+const bridge = window.chrome.webview;
+const sections = ['Intervals', 'Schedule', 'Alarm', 'Reminders', 'General'];
+const days = ['Monday','Tuesday','Wednesday','Thursday','Friday','Saturday','Sunday'];
+const nav = document.querySelector('nav');
+const content = document.querySelector('#content');
+const viewport = document.querySelector('#viewport');
+const status = document.querySelector('#status');
+window.motionCheck = {events:0, min:0, max:0};
+viewport.addEventListener('scroll', () => {
+    window.motionCheck.events++;
+    window.motionCheck.min = Math.min(window.motionCheck.min, viewport.scrollTop);
+    window.motionCheck.max = Math.max(window.motionCheck.max, viewport.scrollTop);
+}, {passive:true});
+let current = 'Schedule';
+let settings = {};
+const send = message => bridge.postMessage(message);
+function element(tag, text, className) {
+    const node = document.createElement(tag);
+    if (text) node.textContent = text;
+    if (className) node.className = className;
+    return node;
+}
+function card(title, description) {
+    const panel = element('section', '', 'card');
+    content.append(element('h2', title), panel);
+    if (description) panel.append(element('p', description));
+    return panel;
+}
+function toggle(panel, label, key) {
+    const row = element('label', label, 'row');
+    const input = element('input');
+    input.type = 'checkbox';
+    input.id = key;
+    input.checked = settings[key] === '1';
+    input.onchange = () => send(key + '=' + Number(input.checked));
+    row.append(input);
+    panel.append(row);
+}
+function number(panel, label, key, min, max) {
+    const row = element('label', label, 'row');
+    const input = element('input');
+    Object.assign(input, {id:key, type:'number', min, max, value:settings[key] || min});
+    input.onchange = () => { if (input.reportValidity()) send(key + '=' + input.value); };
+    row.append(input);
+    panel.append(row);
+}
+function button(text, action) {
+    const node = element('button', text);
+    node.type = 'button';
+    node.onclick = action;
+    return node;
+}
+function schedule() {
+    toggle(card('Operating schedule', 'Automatic eye-break reminders only run during the selected days and hours.'), 'Enable operating schedule', 'schedule');
+    card('Quick setup').append(button('Weekdays 09:00–17:00', () => send('preset=0')), ' ',
+        button('Every day 09:00–17:00', () => send('preset=1')));
+    const week = card('Weekly hours', '24-hour local time, up to three periods a day. An end time earlier than its start continues into the next day.');
+    for (const day of days) {
+        const key = 'schedule' + day;
+        const group = element('div', '', 'day');
+        toggle(group, day, key);
+        let count = 0;
+        for (let index = 1; index <= 3 && settings[key + index]; index++) {
+            count = index;
+            const id = key + index;
+            const value = settings[id].padStart(8, '0');
+            const row = element('div', '', 'period');
+            const from = element('input');
+            const to = element('input');
+            [from.value, to.value] = [value.slice(0,2)+':'+value.slice(2,4), value.slice(4,6)+':'+value.slice(6)];
+            from.id = id + '-start';
+            to.id = id + '-end';
+            from.setAttribute('aria-label', day + ' period ' + index + ' start');
+            to.setAttribute('aria-label', day + ' period ' + index + ' end');
+            from.maxLength = to.maxLength = 5;
+            from.onchange = to.onchange = () => send(id + '=' + from.value + ',' + to.value);
+            row.append('From', from, 'to', to);
+            group.append(row);
+        }
+        if (count < 3) group.append(button('Add period', () => send(key + (count + 1) + '=18:00,20:00')));
+        week.append(group);
+    }
+}
+function render() {
+    content.replaceChildren();
+    for (const item of nav.children) item.setAttribute('aria-pressed', String(item.textContent === current));
+    switch (current) {
+        case 'Schedule': schedule(); break;
+        case 'Intervals': {
+            const panel = card('Eye break intervals');
+            number(panel, 'Work duration (minutes)', 'workMinutes', 1, 180);
+            number(panel, 'Break duration (seconds)', 'breakSeconds', 5, 300);
+            break;
+        }
+        case 'Alarm': {
+            const panel = card('Break alarm');
+            toggle(panel, 'Play alarm', 'alarm');
+            toggle(panel, 'Repeat alarm', 'repeat');
+            number(panel, 'Volume', 'volume', 0, 100);
+            break;
+        }
+        case 'Reminders': {
+            const panel = card('Intelligent reminders');
+            toggle(panel, 'Idle detection', 'idleDetection');
+            toggle(panel, 'Defer during full-screen apps', 'fullscreenDetection');
+            toggle(panel, 'Notifications', 'notifications');
+            break;
+        }
+        case 'General': {
+            const panel = card('Appearance');
+            const row = element('label', 'Theme', 'row');
+            const select = element('select');
+            for (const name of ['System','Light','Dark']) select.add(new Option(name, select.length));
+            select.id = 'theme';
+            select.value = settings.theme || '0';
+            select.onchange = () => send('theme=' + select.value);
+            row.append(select);
+            panel.append(row);
+            break;
+        }
+    }
+}
+for (const section of sections) nav.append(button(section, () => {
+    current = section;
+    render();
+    viewport.scrollTop = 0;
+}));
+bridge.addEventListener('message', event => {
+    if (event.data === 'rejected') { status.value = 'Change could not be saved.'; return; }
+    const position = viewport.scrollTop;
+    const focused = document.activeElement?.id;
+    settings = Object.fromEntries(event.data.trim().split('\n').map(line => line.split('=', 2)));
+    if (settings.theme === '1' || settings.theme === '2') document.documentElement.dataset.theme = settings.theme === '1' ? 'light' : 'dark';
+    else delete document.documentElement.dataset.theme;
+    render();
+    if (focused) document.getElementById(focused)?.focus({preventScroll:true});
+    viewport.scrollTop = position;
+    status.value = '';
+});
+send('load');
+</script>
+</body>
+</html>

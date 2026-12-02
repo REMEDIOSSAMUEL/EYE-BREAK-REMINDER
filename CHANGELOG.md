@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.0.2 — High-DPI Rendering & Smooth Scrolling (in development)
+## 2.0.3 — 4K Rendering & 60 FPS Performance (in development)
+
+- Render scrollable Settings, History and Insights, Calendar, About and updater content with the Microsoft Evergreen WebView2 Runtime.
+- Retain the native timer and tray integration, settings and history, and signed update verification.
+
+## 2.0.2 — High-DPI Rendering & Smooth Scrolling (released)
 
 - Reflow native controls and refresh DPI-dependent resources when moving between monitors.
 - Reuse Direct2D and DirectWrite resources with a native GDI fallback. Render in-app branding as vector geometry at the target size.

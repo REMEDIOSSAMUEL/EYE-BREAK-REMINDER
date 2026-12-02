@@ -1,12 +1,14 @@
-# Eye Break Reminder 2.0.2 — Windows 11 x64
+# Eye Break Reminder 2.0.3 — Windows 11 x64
 
-A native Windows desktop eye-break utility, compiled from Linux with C++17 and MinGW-w64. It uses Win32 system controls, Windows common dialogs, native title bars, native tray integration, and a custom timer dial. It has no browser, console, .NET dependency or external assets at runtime.
+A C++17 desktop eye-break utility with native Windows timer, tray and dialog integration. Microsoft Evergreen WebView2 renders the embedded Settings, History, Calendar, About and updater content.
 
 ## Install or run
 
 **Installer:** double-click `EyeBreakReminder-Setup-x64.exe`. It installs for your current Windows account, creates a Start Menu entry, offers a desktop shortcut and registers in Installed Apps. No administrator permission is requested. Uninstall through Windows Settings → Apps → Installed apps. Normal upgrades preserve settings and history. Interactive uninstall asks whether to keep or remove them; silent uninstall keeps both. Uninstall ends the countdown and removes startup registration owned by this installation. A fresh reinstall starts a full work interval.
 
 **Portable:** extract `EyeBreakReminder-Portable-x64.zip` and double-click `EyeBreakReminder.exe`. You can also use the separately supplied `EyeBreakReminder.exe` directly: its icon and five sounds are embedded. No compiler or SDK is needed to run it. Only Windows 11 on a native x64 operating system is supported.
+
+**Runtime prerequisite:** install the Microsoft Evergreen WebView2 Runtime if Windows does not already provide it. The application or installer opens the official Microsoft download page on request. Use the x64 Evergreen Standalone Installer for offline installation.
 
 **Windows signing:** production updates use signed update metadata. The installer and executable may be Authenticode unsigned. Windows can show publisher or SmartScreen warnings; this project does not change or bypass Windows security. The initial installer is a manual bootstrap and is not authenticated by the updater manifest. GitHub HTTPS and a checksum do not independently authenticate the publisher if the repository or release channel is compromised.
 
@@ -16,7 +18,7 @@ A native Windows desktop eye-break utility, compiled from Linux with C++17 and M
 
 The default schedule is 20 minutes of work followed by 20 seconds looking roughly 20 feet / 6 metres away. Use Pause/Resume, Reset and Take a break now. The break window offers I'm back, Skip and snooze for 1, 3 or 5 minutes. A completed countdown automatically begins new work. Closing a break or Escape records a skip. Snooze is not counted as completed or skipped. Duration changes take effect in the next cycle; Reset applies the new work interval immediately.
 
-Timer, History and Settings are available through native navigation buttons. Ctrl+R resets; Ctrl+Shift+B starts a break; Ctrl+comma opens Settings. Standard Tab/Shift+Tab, Enter, Space and native arrow-key behaviour apply. Timer/break text uses native STATIC controls for accessibility; Settings are split into Intervals, Schedule, Alarm, Reminders, General and About sections, and use native buttons, checkboxes, spin edits, time fields, combos and a volume slider. History is a native list view.
+Timer, History and Settings are available through native navigation buttons. Ctrl+R resets; Ctrl+Shift+B starts a break; Ctrl+comma opens Settings. Standard Tab/Shift+Tab, Enter, Space and native arrow-key behaviour apply. Timer and break text use native controls for accessibility. Settings and History use WebView2 controls with keyboard navigation and accessible labels. Settings are split into Intervals, Schedule, Alarm, Reminders, General and About.
 
 Closing/minimizing hides the main window to the tray by default. First close explains this. Left-click opens; right-click provides timer, alarm, settings and Exit commands. Exit stops the process. If the tray is unavailable, the main window stays accessible. Startup at sign-in is explicitly opt-in and can be disabled in Settings. Disable startup before moving/deleting a portable executable.
 
@@ -89,29 +91,17 @@ Data stays in `%LOCALAPPDATA%\EyeBreakReminder`: `settings.ini`, `timer.dat` and
 
 See [CHANGELOG.md](CHANGELOG.md) for releases and [CONTRIBUTING.md](CONTRIBUTING.md) for development and commit attribution.
 
-## Build on Windows (MSYS2)
+## Build and test
 
-The v1.2.0 candidate was built with MSYS2 on a Windows host. The `mingw64` (msvcrt) toolchain is required: `ucrt64` links `api-ms-win-crt-*` DLLs and fails the import check in `scripts/verify.py`. Install `mingw-w64-x86_64-gcc`, `mingw-w64-x86_64-binutils`, `make` and, for the installer, `mingw-w64-i686-nsis`, whose x86 stubs give the 32-bit bootstrap (the `ucrt64` NSIS package has only amd64 stubs). Compared with the Linux commands below:
+The v2.0.3 release package builds on Windows with MSVC x64, NSIS x86 and the official Microsoft WebView2 SDK 1.0.4370.26. Set `EBR_WEBVIEW2_SDK_NATIVE` to the extracted SDK `build/native` directory, `EBR_WEBVIEW2_MAKENSIS` to `makensis.exe` and `EBR_WEBVIEW2_OUTPUT` to the desired output directory.
 
-- pass `WINDRES=windres PYTHON=python` and `CROSS_CXX='x86_64-w64-mingw32-g++ -DWINVER=0x0A00 -D_WIN32_WINNT=0x0A00'` (MSYS2 headers default to an older Windows target and omit `GetDpiForWindow`);
-- make `x86_64-w64-mingw32-strip` resolvable (the Makefile hardcodes that name; a copy of `strip.exe` under that name on `PATH` works);
-- pass `TMP=C:/msys64/tmp TEMP=C:/msys64/tmp` to `make`, because MSYS `sh` drops them and native GCC then cannot create temporary files;
-- use the MINGW32 NSIS compiler with `-NOCD installer/setup.nsi` from the repository root; the updated script uses anchored Windows paths and explicitly selects the x86-unicode bootstrap, so no temporary converted installer script is needed; then run `make package`;
-- run Python with `PYTHONUTF8=1` for `scripts/set-version.py`.
-
-## Build from Linux
-
-On Ubuntu/Debian, install `g++`, `make`, `python3`, `g++-mingw-w64-x86-64`, `binutils-mingw-w64-x86-64`, and `nsis`. From this folder:
-
-```sh
-make all      # execute native Linux core tests; cross-compile and strip the Windows x64 GUI EXE
-make package  # build graphical installer, portable/source archives and SHA-256 checksums; verify PEs/resources
-make gui-test # optional isolated Windows UI test build (10x clock; separate test-data folder)
+```powershell
+./scripts/build-webview2.cmd package
+python scripts/package.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+python scripts/verify.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
 ```
 
-On Windows/MSYS2 MINGW64, also use `make updater-windows-test` for isolated SHA/cancel/transaction checks and `make github-updater-smoke` to check and download the current official public assets. The latter does not execute downloads. Hosted disposable Windows acceptance is still required for installer/update transactions.
-
-The output is under `release/`. Flags statically link GCC/C++ runtimes, set the Windows GUI subsystem, and enable ASLR/NX/high-entropy VA. Windows DLLs used are built-in system components. Assets are embedded through `resources.rc`; no asset generation is required. `scripts/generate-assets.py` can recreate the icon/sounds with Pillow.
+Run `make test` with a C++17 compiler and Python for the Core and metadata checks. On Windows MSYS2 MINGW64, `make updater-windows-test` runs isolated updater fixtures. Production installer and upgrade acceptance run in a disposable Windows profile.
 
 Produced files: `EyeBreakReminder.exe`, `EyeBreakReminder-Setup-x64.exe`, `EyeBreakReminder-Portable-x64.zip`, `EyeBreakReminder-Source.zip`, `EyeBreakReminder-SHA256.txt`.
 
@@ -121,10 +111,10 @@ For a legitimate signing certificate, sign the app before installer packaging, t
 
 ## Verification boundary
 
-The executable and installer are compiled with MinGW-w64 and NSIS, with native core tests and binary/resource checks. Windows GUI, custom-colour and package results are recorded in `docs/VERIFICATION.md`; repeatable manual and automated checks are listed in `docs/WINDOWS-TESTING.md`. Settings and contrast behavior are described in [Settings](docs/SETTINGS.md) and [Accessibility](docs/ACCESSIBILITY.md). The optional `make gui-test` build uses a separate `test-data` directory beside the test executable and a 10x monotonic clock; it does not use the installed app's data folder. A test-only response file can supply deterministic release-check results. Successful compilation alone does not establish runtime correctness; see the verification record for what was actually run.
+The executable and installer are compiled with MSVC and NSIS, with native core tests and binary/resource checks. Windows GUI, custom-colour and package results are recorded in `docs/VERIFICATION.md`; repeatable manual and automated checks are listed in `docs/WINDOWS-TESTING.md`. Settings and contrast behavior are described in [Settings](docs/SETTINGS.md) and [Accessibility](docs/ACCESSIBILITY.md). The optional `make gui-test` build uses a separate `test-data` directory beside the test executable and a 10x monotonic clock; it does not use the installed app's data folder. A test-only response file can supply deterministic release-check results. Successful compilation alone does not establish runtime correctness; see the verification record for what was actually run.
 
 The v1.4.0 feature branch adds a Windows updater acceptance workflow and a real GitHub API/download smoke check. Installer and data-deletion tests run only in the hosted disposable Windows profile. If a hosted runner does not expose an interactive desktop, GUI-only checks are recorded as **NOT TESTED**. The final v1.4 results belong in `docs/V1.4.0_FINAL_PRE_RELEASE_VERIFICATION.md`; compilation and fixture tests do not substitute for real updater transactions.
 
 ## Publishing releases
 
-Build locally with `make package`, then publish the verified installer, portable ZIP and checksums as assets on a versioned GitHub Release. Do not commit generated binaries or signing keys to the source tree. The manual process in [docs/RELEASING.md](docs/RELEASING.md) does not use GitHub Actions minutes. Repository owner approval is needed before selecting a source license.
+Build and verify the WebView2 package using the commands above. Publish the reviewed, signed release set after owner approval. Do not commit generated binaries or signing keys to the source tree. The manual process in [docs/RELEASING.md](docs/RELEASING.md) does not use GitHub Actions minutes. Repository owner approval is needed before selecting a source license.

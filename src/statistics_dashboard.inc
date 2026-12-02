@@ -235,6 +235,9 @@
   EnableWindow(dashboardControl(StatisticsExport),!historyUnavailable);
   dashboardArrange();
   InvalidateRect(dashboardControl(StatisticsChart),nullptr,FALSE);
+#ifdef EYEBREAK_WEBVIEW2
+  queueWebRefresh();
+#endif
  }
  void dashboardCommand(int id,int code){
   if(id==StatisticsPeriod&&code==CBN_SELCHANGE){

@@ -1,0 +1,35 @@
+name: Hosted exact WebView2 package Forced Colors
+on:
+  push:
+    branches:
+      - feature/v2.0.3-4k-60fps-performance
+    paths:
+      - .github/workflows/windows-v2.0.3-forced-colors.yml
+permissions:
+  actions: read
+  contents: read
+jobs:
+  forced-colors:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: webview2-development-package
+          run-id: 46923017059
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ebr-package
+      - name: Check exact executable and restore the runner's Windows theme after testing
+        shell: pwsh
+        run: |
+          ./tests/windows_exact_ebr_forced_colors.ps1 -ExecutablePath "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -ExpectedHash 'a9b10c0320793fbf8fa3489c514f4ea5868980b61cbf5babefdaf3038273aaa0' -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: webview2-forced-colors-evidence
+          path: ${{ runner.temp }}/ebr-evidence
+          if-no-files-found: warn
+          retention-days: 14

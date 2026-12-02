@@ -1,6 +1,23 @@
 name: Pull request validation
 
 on:
+  push:
+    branches:
+      - feature/v2.0.3-4k-60fps-performance
+    paths-ignore:
+      - .github/workflows/windows-v2.0.3-production-candidate.yml
+      - .github/workflows/windows-v2.0.3-finalize-production-candidate.yml
+      - 'release-inputs/v2.0.3/**'
+      - .github/workflows/pull-request-validation.yml
+      - .github/workflows/windows-v2.0.3-installer-retest.yml
+      - tests/windows_webview2_installer_lifecycle.ps1
+      - .github/workflows/windows-v2.0.3-prerequisites.yml
+      - tests/windows_webview2_missing_runtime.ps1
+      - .github/workflows/windows-v2.0.3-recovery-fixtures.yml
+      - tests/build_production_trust_baseline.ps1
+      - .github/workflows/windows-v2.0.3-forced-colors.yml
+      - .github/workflows/windows-v2.0.3-bridge-gate.yml
+      - tests/windows_webview2_bridge_gate.ps1
   pull_request:
     branches:
       - main
@@ -9,23 +26,121 @@ permissions:
   contents: read
 
 jobs:
-  validate:
-    name: Core tests and Windows package
+  core:
+    name: Core tests
     runs-on: ubuntu-24.04
     timeout-minutes: 35
-    permissions:
-      contents: read
     steps:
-      - name: Check out source
-        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           persist-credentials: false
+      - name: Run the existing core and security fixture tests
+        run: make test
 
-      - name: Install build dependencies
-        timeout-minutes: 30
+  windows-package:
+    name: WebView2 Windows package
+    runs-on: windows-2025
+    timeout-minutes: 35
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - name: Set up upstream NSIS x86 installer builder
+        uses: nsis-dev/setup-nsis@99783963764acafc24a5e3335ddfce26d03c20a2 # v1
+        with:
+          version: '3.11'
+      - name: Build and verify the WebView2 package
+        shell: pwsh
         run: |
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::Max-Downloads=8 update
-          sudo apt-get -o Acquire::Retries=3 -o Acquire::http::Timeout=60 -o Acquire::Max-Downloads=8 install --no-install-recommends --yes build-essential g++-mingw-w64-x86-64-posix nsis python3
+          $version = '1.0.4370.26'
+          $sha256 = '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4'
+          $package = Join-Path $env:RUNNER_TEMP 'microsoft.web.webview2.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'ebr-webview2-sdk'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile $package -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $package).Hash -cne $sha256) { throw 'Unexpected WebView2 SDK digest.' }
+          Expand-Archive -LiteralPath $package -DestinationPath $sdk
+          $env:EBR_WEBVIEW2_SDK_NATIVE = Join-Path $sdk 'build/native'
+          $env:EBR_WEBVIEW2_MAKENSIS = Join-Path $env:NSISDIR 'makensis.exe'
+          $env:EBR_WEBVIEW2_OUTPUT = Join-Path $env:RUNNER_TEMP 'ebr-webview2-package'
+          & ./scripts/build-webview2.cmd package
+          if ($LASTEXITCODE) { throw "WebView2 build failed ($LASTEXITCODE)." }
+          python ./scripts/package.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+          if ($LASTEXITCODE) { throw "Windows packaging failed ($LASTEXITCODE)." }
+          python ./scripts/verify.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+          if ($LASTEXITCODE) { throw "Windows package verification failed ($LASTEXITCODE)." }
 
-      - name: Run core tests, Windows build, and package verification
-        run: make package CROSS_CXX=x86_64-w64-mingw32-g++-posix
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: github.event_name == 'push'
+        with:
+          name: webview2-development-package
+          path: |
+            ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder.exe
+            ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-Setup-x64.exe
+            ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-Portable-x64.zip
+            ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-SHA256.txt
+            ${{ runner.temp }}/ebr-webview2-package/BINARY-VERIFICATION.json
+          if-no-files-found: error
+          retention-days: 14
+
+  windows-verification:
+    name: WebView2 Windows verification (${{ matrix.scope }})
+    if: github.event_name == 'push'
+    needs: windows-package
+    runs-on: windows-2025
+    timeout-minutes: 145
+    strategy:
+      fail-fast: false
+      matrix:
+        scope: [portable, installer, process-tree, established-soak]
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: webview2-development-package
+          path: ${{ runner.temp }}/ebr-package
+      - name: Verify standalone, portable and graceful exit
+        if: matrix.scope == 'portable'
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
+          ./tests/windows_candidate_binary_smoke.ps1 -StandaloneExecutable "$package/EyeBreakReminder.exe" -PortableArchive "$package/EyeBreakReminder-Portable-x64.zip" -ExpectedProductVersion '2.0.3' -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - name: Check installer and uninstall preservation
+        if: matrix.scope == 'installer'
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
+          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - name: Verify hidden CPU and post-exit WebView2 processes
+        if: matrix.scope == 'process-tree'
+        shell: pwsh
+        run: ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - name: Run the established 110-cycle resource soak
+        if: matrix.scope == 'established-soak'
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'ebr-evidence'
+          $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedProductVersion '2.0.3' -ExpectedResourceBehavior NoGrowth -Cycles 110
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/windows_resource_soak_summary_tests.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: webview2-${{ matrix.scope }}-evidence
+          path: ${{ runner.temp }}/ebr-evidence
+          if-no-files-found: warn
+          retention-days: 14
+
+  validate:
+    name: Core tests and Windows package
+    needs: [core, windows-package]
+    if: always()
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Require both checks
+        env:
+          CORE_RESULT: ${{ needs.core.result }}
+          PACKAGE_RESULT: ${{ needs.windows-package.result }}
+        run: test "$CORE_RESULT" = success && test "$PACKAGE_RESULT" = success

@@ -10,6 +10,11 @@
 #include "statistics.hpp"
 #include "fluent.hpp"
 #include "direct_text.hpp"
+#ifdef EYEBREAK_WEBVIEW2
+#include "web_surface.hpp"
+#include "web_surface_model.hpp"
+#include "webview2_runtime.hpp"
+#endif
 #include <chrono>
 #include <array>
 #include <atomic>
@@ -23,10 +28,41 @@
 using namespace eye;
 using namespace eye::win;
 namespace {
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+constexpr wchar_t CLASS[]=L"EyeBreakReminder.LocalRender.Native";
+#ifdef EYEBREAK_DISPLAY_BATCH
+constexpr wchar_t INSTANCE_MUTEX[]=L"Local\\EyeBreakReminder.DisplayBatch.1";
+constexpr wchar_t ACTIVATE_MESSAGE[]=L"EyeBreakReminder.DisplayBatch.Activate.1";
+constexpr wchar_t EXIT_MESSAGE[]=L"EyeBreakReminder.DisplayBatch.Exit.1";
+constexpr wchar_t MAIN_TITLE[]=L"Eye Break Reminder (Display Validation)";
+#else
+constexpr wchar_t INSTANCE_MUTEX[]=L"Local\\EyeBreakReminder.LocalRender.Native.1";
+constexpr wchar_t ACTIVATE_MESSAGE[]=L"EyeBreakReminder.LocalRender.Activate.1";
+constexpr wchar_t EXIT_MESSAGE[]=L"EyeBreakReminder.LocalRender.Exit.1";
+constexpr wchar_t MAIN_TITLE[]=L"Eye Break Reminder (Local Rendering Test)";
+#endif
+#else
 constexpr wchar_t CLASS[]=L"EyeBreakReminder.Native";
+#ifdef EYEBREAK_TEST_BUILD
+constexpr wchar_t INSTANCE_MUTEX[]=L"Local\\EyeBreakReminder.GuiAcceptance.Native.1";
+#else
+constexpr wchar_t INSTANCE_MUTEX[]=L"Local\\EyeBreakReminder.Native.1";
+#endif
+constexpr wchar_t ACTIVATE_MESSAGE[]=L"EyeBreakReminder.Activate.Native.1";
+constexpr wchar_t EXIT_MESSAGE[]=L"EyeBreakReminder.Exit.Native.1";
+constexpr wchar_t MAIN_TITLE[]=L"Eye Break Reminder";
+#endif
 constexpr wchar_t BREAK_CLASS[]=L"EyeBreakReminder.Break";
 constexpr wchar_t TRAY_MENU_CLASS[]=L"EyeBreakReminder.TrayMenu";
 constexpr UINT TRAY_MESSAGE=WM_APP+1, ENGINE_MESSAGE=WM_APP+2, PREVIEW_REFRESH=WM_APP+5, RESIZE_REFRESH=WM_APP+6;
+#ifdef EYEBREAK_WEBVIEW2
+constexpr UINT WEB_REFRESH=WM_APP+10, WEB_ACTION=WM_APP+11, WEB_FAILED=WM_APP+12, WEB_FOCUS=WM_APP+16;
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+constexpr UINT WEB_TEST_CAPTURE=WM_APP+13;
+constexpr UINT WEB_TEST_INPUT=WM_APP+14, WEB_TEST_SCROLL=WM_APP+15;
+constexpr int UPDATE_TEST_PREVIEW=172;
+#endif
+#endif
 constexpr UINT UPDATE_RESULT=WM_APP+7, DEFERRED_UPDATE=WM_APP+8, HISTORY_SAVE_FAILED=WM_APP+9;
 constexpr int NAV_TIMER=10,NAV_HISTORY=11,NAV_SETTINGS=12,PAUSE=20,RESET=21,TAKE_BREAK=22,COMPLETE=23,SKIP=24,SNOOZE1=25,SNOOZE3=26,SNOOZE5=27;
 constexpr int NAV_ABOUT=13,OVERVIEW_TITLE=46,OVERVIEW_TODAY=47,OVERVIEW_TOTAL=48,OVERVIEW_RATE=49;
@@ -67,6 +103,11 @@ class Application;
 enum class UpdateModalKind {Choice,CleanInstall,Download,Notice,Confirm};
 struct UpdateModalState {
  Application* owner=nullptr;UpdateModalKind kind=UpdateModalKind::Choice;DownloadDialogState* download=nullptr;HWND window{},heading{},body{},options{},preserve{},clean{},notesLabel{},notesText{},deleteHistory{},primary{},secondary{},notesButton{},progressBar{};
+#ifdef EYEBREAK_WEBVIEW2
+ web::Surface web;
+ web::Model model;
+ std::vector<std::wstring> requests;
+#endif
  bool changingDpi=false,layingOut=false,scrollTimer=false;
  ScrollModel scroller;
  std::vector<Placement> items;
@@ -96,7 +137,7 @@ public:
  bool restoreSectionScroll=false;
  std::vector<Placement> settingsItems,breakItems;bool scrollTimer=false,previewRefreshPosted=false;
  std::chrono::steady_clock::time_point scrollClock;
- HANDLE dueEvent{},stopEvent{};HANDLE worker{};volatile LONG interactiveResize=0,resizeRefreshPosted=0,resizeVisualInterval=250;UINT activateMessage=RegisterWindowMessageW(L"EyeBreakReminder.Activate.Native.1");UINT quitMessage=RegisterWindowMessageW(L"EyeBreakReminder.Exit.Native.1");UINT explorerMessage=RegisterWindowMessageW(L"TaskbarCreated");
+ HANDLE dueEvent{},stopEvent{};HANDLE worker{};volatile LONG interactiveResize=0,resizeRefreshPosted=0,resizeVisualInterval=250;UINT activateMessage=RegisterWindowMessageW(ACTIVATE_MESSAGE);UINT quitMessage=RegisterWindowMessageW(EXIT_MESSAGE);UINT explorerMessage=RegisterWindowMessageW(L"TaskbarCreated");
  double deadline=0;CRITICAL_SECTION deadlineLock{};RECT normalBounds{};bool haveNormalBounds=false,breakSnooze=false;
  InputIdleClock inputIdleClock;
  double nextEnvironmentPoll=0,nextScheduleCheck=0;
@@ -298,6 +339,9 @@ public:
  }
  #include "statistics_dashboard.inc"
  #include "statistics_calendar.inc"
+#ifdef EYEBREAK_WEBVIEW2
+ #include "web_application.inc"
+#endif
  #include "fluent_overview.inc"
  void load(){
   directory=dataDirectory();std::string text;bool damaged=false;
@@ -353,6 +397,9 @@ public:
   for(HFONT font:previous)if(font)DeleteObject(font);
  }
  void applyTheme(){
+#ifdef EYEBREAK_WEBVIEW2
+  queueWebRefresh();
+#endif
   HIGHCONTRASTW high{};high.cbSize=sizeof(high);SystemParametersInfoW(SPI_GETHIGHCONTRAST,sizeof(high),&high,0);colors.systemContrast=(high.dwFlags&HCF_HIGHCONTRASTON)!=0;
   DWORD light=1,size=sizeof(light);RegGetValueW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Themes\\Personalize",L"AppsUseLightTheme",RRF_RT_REG_DWORD,nullptr,&light,&size);
   auto palette=theme::resolve(static_cast<theme::Mode>(settings.theme),light==0);
@@ -857,7 +904,13 @@ public:
    SetScrollPos(state.window,SB_VERT,offset,TRUE);
    if(resize)InvalidateRect(state.window,nullptr,TRUE);
   }
+#ifdef EYEBREAK_WEBVIEW2
+  #include "web_updater.inc"
+#endif
   static void layoutModal(UpdateModalState&state){
+#ifdef EYEBREAK_WEBVIEW2
+   if(state.web.ready()){publishModalWeb(state);return;}
+#endif
    if(!state.window||state.layingOut)return;
    state.layingOut=true;
    RECT client{};
@@ -960,8 +1013,35 @@ public:
    }();
    if(setBehavior)setBehavior(dialog,DDC_DISABLE_ALL,DDC_DISABLE_ALL);
   }
-  static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;ownModalDpiLayout(hwnd);state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}return TRUE;}if(!state)return FALSE;
-   switch(message){case WM_SIZE:if(!state->changingDpi)layoutModal(*state);return TRUE;
+  static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;ownModalDpiLayout(hwnd);state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}
+#ifdef EYEBREAK_WEBVIEW2
+   openModalWeb(*state);
+#endif
+   return TRUE;}if(!state)return FALSE;
+   switch(message){
+#ifdef EYEBREAK_WEBVIEW2
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+#ifdef EYEBREAK_DISPLAY_BATCH
+    case WEB_TEST_SCROLL:
+     state->web.testScroll(int(w),state->owner->directory);return TRUE;
+#endif
+    case WEB_TEST_CAPTURE:
+     state->web.capture(state->owner->directory+L"\\updater-web.png");return TRUE;
+#endif
+    case WEB_REFRESH:publishModalWeb(*state);return TRUE;
+    case WEB_ACTION:{
+     auto requests=std::move(state->requests);state->requests.clear();
+     for(const auto& request:requests){if(state->finished)break;state->model.receive(request);}
+     if(!state->finished)publishModalWeb(*state);
+     return TRUE;
+    }
+    case WEB_FAILED:
+     state->web.close();state->model.clear();
+     for(const auto& item:state->items)ShowWindow(item.handle,SW_SHOWNA);
+     layoutModal(*state);return TRUE;
+    case WM_MOVE:state->web.geometryChanged();break;
+#endif
+    case WM_SIZE:if(!state->changingDpi)layoutModal(*state);return TRUE;
     case WM_DPICHANGED:{
      state->changingDpi=true;
      state->scroller.rescale(double(HIWORD(w))/state->dpi);
@@ -1002,7 +1082,11 @@ public:
       if(!ok&&IsWindowVisible(state->progressBar))ShowWindow(state->progressBar,SW_HIDE);
      }
      if(state->bodyText!=status){state->bodyText=std::move(status);SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);}
-     if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);}return TRUE;}return FALSE;
+     if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);
+#ifdef EYEBREAK_WEBVIEW2
+     publishModalWeb(*state);
+#endif
+     }return TRUE;}return FALSE;
     case WM_NOTIFY:SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,state->owner->drawButton(reinterpret_cast<NMHDR*>(l),state->owner->formCardBrush));return TRUE;
     case WM_ERASEBKGND:{RECT r{};GetClientRect(hwnd,&r);HDC dc=reinterpret_cast<HDC>(w);FillRect(dc,&r,state->owner->backgroundBrush);
      InflateRect(&r,-modalDpiPx(*state,9),-modalDpiPx(*state,9));
@@ -1025,7 +1109,11 @@ public:
      else if(state->kind==UpdateModalKind::Download&&id==UPDATE_INSTALL_BUTTON&&state->download->done.load()&&state->download->result.ok){state->install=true;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;}
      return FALSE;}
     case WM_CLOSE:if(state->kind==UpdateModalKind::Download&&state->download&&!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);return TRUE;}finishModal(*state,IDCANCEL);return TRUE;
-    case WM_DESTROY:KillTimer(hwnd,UPDATE_MODAL_BREAK_TIMER);KillTimer(hwnd,UPDATE_MODAL_SCROLL_TIMER);return TRUE;
+    case WM_DESTROY:
+#ifdef EYEBREAK_WEBVIEW2
+     state->web.close();
+#endif
+     KillTimer(hwnd,UPDATE_MODAL_BREAK_TIMER);KillTimer(hwnd,UPDATE_MODAL_SCROLL_TIMER);return TRUE;
     case WM_NCDESTROY:if(state->normalFont)DeleteObject(state->normalFont);if(state->headingFont)DeleteObject(state->headingFont);state->normalFont=state->headingFont=nullptr;state->window=nullptr;SetWindowLongPtrW(hwnd,GWLP_USERDATA,0);return FALSE;
    }
    return FALSE;
@@ -1050,7 +1138,11 @@ public:
    const auto metrics=modalMetrics(state,desiredWidth,std::max(1,int(work.bottom-work.top)-frameH-modalDpiPx(state,16)));
    const int outerWidth=metrics.width+frameW,outerHeight=metrics.height+frameH;
    RECT parent{};GetWindowRect(owner,&parent);
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+   const int x=work.right-outerWidth-modalDpiPx(state,24),y=work.top+modalDpiPx(state,24);
+#else
    const int x=parent.left+(parent.right-parent.left-outerWidth)/2,y=parent.top+(parent.bottom-parent.top-outerHeight)/2;
+#endif
    state.changingDpi=true;
    setModalBounds(state,RECT{x,y,x+outerWidth,y+outerHeight},display);
    state.changingDpi=false;
@@ -1070,6 +1162,13 @@ public:
     if(received<=0){if(received==0)PostQuitMessage(int(message.wParam));finishModal(state,IDCANCEL);break;}
     const HWND before=GetFocus();
     const bool inDialog=message.hwnd==dialog||IsChild(dialog,message.hwnd);
+#ifdef EYEBREAK_WEBVIEW2
+    if(inDialog&&state.web.ready()){
+     if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)SendMessageW(dialog,WM_CLOSE,0,0);
+     else {TranslateMessage(&message);DispatchMessageW(&message);}
+     continue;
+    }
+#endif
     if(inDialog&&message.message==WM_MOUSEWHEEL&&state.notesText){
      POINT pt{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};
      if(WindowFromPoint(pt)==state.notesText)message.hwnd=state.notesText;
@@ -1145,6 +1244,9 @@ public:
     UpdateModalState dialog;dialog.owner=this;dialog.kind=UpdateModalKind::Download;dialog.download=&state;dialog.headingText=L"Downloading Eye Break Reminder";dialog.bodyText=L"Starting secure download…";const bool shown=runUpdateModal(dialog);if(!shown&&!state.done.load())state.cancelled=true;if(worker.joinable())worker.join();return shown&&dialog.install&&dialog.result==UPDATE_INSTALL_BUTTON&&state.result.ok;
   }
   bool launchUpdateCoordinator(const updates::ReleaseDetails&release,const updates::SelectedAsset&asset,const updates::SelectedAsset&applicationAsset,const std::wstring&stage,const std::wstring&artifact,bool clean,bool deleteHistory){
+#ifdef EYEBREAK_WEBVIEW2
+   if(!web::runtimeAvailable()){cleanupStage(stage);web::offerRuntimeDownload(main);return false;}
+#endif
    if(engine->snapshot().phase==Phase::Break){inform(main,L"Finish your active break first",L"Eye Break Reminder will not close during an active eye break. You can install this verified update after the break.",colors.dark,colors.systemContrast);return false;}
    updates::ManifestAuthorization authorization;
 #ifdef EYEBREAK_TEST_BUILD
@@ -1224,6 +1326,9 @@ public:
    if(HWND h=find(UPDATE_OPEN))InvalidateRect(h,nullptr,TRUE);
   }
   void startUpdateCheck(bool automatic=false){
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+   return;
+#endif
    bool expected=false;if(!updateCheckActive.compare_exchange_strong(expected,true))return;
    HWND button=find(UPDATE_CHECK);if(button){EnableWindow(button,FALSE);SetWindowTextW(button,L"Checking…");InvalidateRect(button,nullptr,TRUE);}
    setUpdateLabel(UPDATE_STATUS,L"Checking the official stable release on GitHub…");setUpdateLabel(UPDATE_LATEST,L"Latest stable version: checking…");EnableWindow(find(UPDATE_OPEN),FALSE);updateReleaseUrl.clear();
@@ -1265,9 +1370,13 @@ public:
   if(!playing&&GetFocus()==stop){HWND preview=find(PREVIEW);if(preview)SetFocus(preview);}
   EnableWindow(stop,playing?TRUE:FALSE);InvalidateRect(stop,nullptr,TRUE);
  }
+#ifndef _MSC_VER
 #pragma GCC diagnostic push
+#endif
 // GCC 15 reports a false "free-nonheap-object" for the temporary string vectors passed to combo() below.
+#ifndef _MSC_VER
 #pragma GCC diagnostic ignored "-Wfree-nonheap-object"
+#endif
  void buildSettings(){
   auto existingText=[this](int id,const std::wstring& initial){HWND h=find(id);return h?windowText(h):initial;};
   const auto latest=existingText(UPDATE_LATEST,L"Latest stable version: not checked");
@@ -1340,6 +1449,9 @@ public:
   const bool checking=updateCheckActive.load();
   EnableWindow(control(L"BUTTON",checking?L"Checking…":L"Check for Updates",BS_PUSHBUTTON,UPDATE_CHECK,2,Kind::Button,settingsPane),!checking);
   control(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON,UPDATE_OPEN,2,Kind::Button,settingsPane);controls.back().sameRow=true;EnableWindow(find(UPDATE_OPEN),!updateReleaseUrl.empty());
+#if defined(EYEBREAK_WEBVIEW2) && defined(EYEBREAK_LOCAL_RENDER_BUILD)
+  control(L"BUTTON",L"Preview update dialog (test fixture)",BS_PUSHBUTTON,UPDATE_TEST_PREVIEW,2,Kind::Button,settingsPane);
+#endif
   checkbox(L"Automatically check for updates",UPDATE_AUTO_CHECK,2,settings.autoCheckUpdates,settingsPane);
   checkbox(L"Automatically download updates (installation always asks first)",UPDATE_AUTO_DOWNLOAD,2,settings.autoDownloadUpdates,settingsPane);EnableWindow(find(UPDATE_AUTO_DOWNLOAD),settings.autoCheckUpdates?TRUE:FALSE);
   hint(L"Automatic checks run at most once a day. Updates are authenticated before installation. You'll always be asked before an update is installed.",true);
@@ -1352,7 +1464,9 @@ public:
   label(L"Restore defaults",Kind::Heading);
   control(L"BUTTON",L"Reset all settings",BS_PUSHBUTTON,RESET_SETTINGS,2,Kind::Button,settingsPane);loading=false;refreshPreview();layout();
  }
+#ifndef _MSC_VER
 #pragma GCC diagnostic pop
+#endif
  void refreshDisplays(){
   displays=monitors();
   const HWND picker=find(SELECT_MONITOR);
@@ -1514,6 +1628,11 @@ public:
   if(page==2)move(settingsPane,col.x,paneTop,col.width,std::max(1,h-paneTop-px(12)));
   moveAll(moves,true);
   if(page==2)layoutSettings();
+#ifdef EYEBREAK_WEBVIEW2
+  openMainWeb();
+  showWebSurface(page==2?settingsPane:page==1?dashboardWindow:nullptr);
+  queueWebRefresh();
+#endif
   InvalidateRect(main,nullptr,FALSE);
  }
  // Computes content-space geometry once per layout; scrolling only re-applies the offset (positionSettings).
@@ -1556,6 +1675,9 @@ public:
  }
  void layoutSettings(){
   if(!settingsPane)return;
+#ifdef EYEBREAK_WEBVIEW2
+  queueWebRefresh();
+#endif
   RECT paneWindow{},pane{};GetWindowRect(settingsPane,&paneWindow);GetClientRect(settingsPane,&pane);
   const int shellWidth=int(paneWindow.right-paneWindow.left);
   std::vector<Control*> items;
@@ -1594,21 +1716,25 @@ public:
  void positionSettings(bool force=false){
   if(!settingsPane)return;
   int offset=settingsScroller.pixel();if(!force&&offset==settingsApplied)return;settingsApplied=offset;
-  // About's stacked cards and native children repaint together after a move.
-  // Discard saved child pixels so the preceding row cannot appear twice.
-  moveAll(settingsItems,force||settingsSection==SECTION_COUNT-1,offset,!force);
   if(force){
+   moveAll(settingsItems,true,offset);
    RECT pane{};GetClientRect(settingsPane,&pane);
    SCROLLINFO info{sizeof(info),SIF_RANGE|SIF_PAGE|SIF_POS,0,std::max(0,settingsHeight-1),UINT(std::max(1L,pane.bottom)),offset,0};
    SetScrollInfo(settingsPane,SB_VERT,&info,TRUE);
-  }else SetScrollPos(settingsPane,SB_VERT,offset,TRUE);
-  InvalidateRect(settingsPane,nullptr,FALSE);
+   InvalidateRect(settingsPane,nullptr,FALSE);
+   return;
+  }
+  // Place all children before queuing one redraw of the viewport and scrollbar.
+  // Discard saved pixels from the old offset to avoid stale copies between rows.
+  moveAll(settingsItems,true,offset,true,SWP_NOREDRAW);
+  SetScrollPos(settingsPane,SB_VERT,offset,FALSE);
+  RedrawWindow(settingsPane,nullptr,nullptr,RDW_INVALIDATE|RDW_ERASE|RDW_FRAME|RDW_ALLCHILDREN);
  }
  // `fresh` = a real layout change (size or position changed): the windows are repainted completely at their new places. Scrolling passes
  // keep the cheaper copy-bits behaviour.
- static void moveAll(const std::vector<Placement>&items,bool fresh=false,int offset=0,bool positionOnly=false){
+ static void moveAll(const std::vector<Placement>&items,bool fresh=false,int offset=0,bool positionOnly=false,UINT extraFlags=0){
   if(items.empty())return;
-  const UINT flags=SWP_NOZORDER|SWP_NOACTIVATE|(fresh?SWP_NOCOPYBITS:0)|(positionOnly?SWP_NOSIZE:0);
+  const UINT flags=extraFlags|SWP_NOZORDER|SWP_NOACTIVATE|(fresh?SWP_NOCOPYBITS:0)|(positionOnly?SWP_NOSIZE:0);
   HDWP batch=BeginDeferWindowPos(int(items.size()));
   for(const auto& i:items){if(!batch)break;batch=DeferWindowPos(batch,i.handle,nullptr,i.x,i.y-offset,i.w,i.h,flags);}
   if(batch&&EndDeferWindowPos(batch))return;
@@ -1631,7 +1757,8 @@ public:
  void startScroll(){
   if(scrollTimer||!main)return;
   scrollClock=std::chrono::steady_clock::now();
-  scrollTimer=SetTimer(main,SCROLL,16,nullptr)!=0;
+  // Only the active scroll timer opts out of system timer coalescing.
+  scrollTimer=SetCoalescableTimer(main,SCROLL,16,nullptr,TIMERV_NO_COALESCING)!=0;
   if(!scrollTimer)settleScroll();
  }
  void rescalePageScroll(double ratio){
@@ -1744,8 +1871,8 @@ public:
    SendMessageW(breakWindow,WM_VSCROLL,*code,0);return true;
   }
   if(GetAncestor(m.hwnd,GA_ROOT)!=main)return false;
-  if(page==2&&settingsScroller.maximum()>0)SendMessageW(settingsPane,WM_VSCROLL,*code,0);
-  else if(page==1&&dashboardScroller.maximum()>0)SendMessageW(dashboardWindow,WM_VSCROLL,*code,0);
+  if(page==2&&IsWindowVisible(settingsPane)&&settingsScroller.maximum()>0)SendMessageW(settingsPane,WM_VSCROLL,*code,0);
+  else if(page==1&&IsWindowVisible(dashboardWindow)&&dashboardScroller.maximum()>0)SendMessageW(dashboardWindow,WM_VSCROLL,*code,0);
   else if(page==0&&overviewScroll.maximum()>0)scrollOverview(*code);
   else return false;
   return true;
@@ -1965,7 +2092,11 @@ public:
  }
  std::int64_t historyRefreshDay=-1;
  int historyRefreshHour=-1;
- void addTray(){trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=smallIcon?smallIcon:icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
+ void addTray(){
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+  return;
+#endif
+  trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=smallIcon?smallIcon:icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
  void updateTray(){auto s=engine->snapshot();auto environment=environmentalStatus(s,true);auto status=s.paused?(s.held?L"Paused, outside scheduled hours":L"Paused"):s.phase==Phase::Break?L"Taking an eye break":s.held?L"Outside scheduled hours":environment?environment:s.phase==Phase::Snooze?L"Snoozed":L"Running";auto tip=L"Eye Break Reminder — "+std::wstring(status);wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayData.uFlags=NIF_TIP|NIF_SHOWTIP;if(trayAdded)Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void clearNotification(){if(!trayAdded)return;trayData.uFlags=NIF_INFO;trayData.szInfo[0]=0;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void notify(std::uint64_t cycle){if(!settings.notifications||!trayAdded||notifiedCycle==cycle)return;notifiedCycle=cycle;trayData.uFlags=NIF_INFO|NIF_REALTIME;wcscpy_s(trayData.szInfoTitle,L"Time to rest your eyes");auto message=L"Look 20 feet / 6 metres away for "+std::to_wstring(settings.breakSeconds)+L" seconds. Click to open the reminder.";wcsncpy_s(trayData.szInfo,message.c_str(),_TRUNCATE);trayData.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
@@ -2066,6 +2197,15 @@ public:
   if(id>=SECTION_BASE&&id<SECTION_BASE+SECTION_COUNT&&code==BN_CLICKED){selectSection(id-SECTION_BASE);return;}
   if(scheduleCommand(id,code))return;
   if(code==BN_CLICKED){switch(id){
+#if defined(EYEBREAK_WEBVIEW2) && defined(EYEBREAK_LOCAL_RENDER_BUILD)
+   case UPDATE_TEST_PREVIEW:{
+    UpdateModalState fixture;fixture.owner=this;fixture.kind=UpdateModalKind::Choice;
+    fixture.headingText=L"Eye Break Reminder Update Available";
+    fixture.bodyText=L"Isolated test fixture. This dialog cannot download or install an update.";
+    fixture.primaryText=L"Preview action";
+    for(int i=1;i<=16;++i)fixture.releaseNotes+=L"Test section "+std::to_wstring(i)+L"\nScroll through these release notes to inspect the new presentation. No update will be installed.\n\n";
+    runUpdateModal(fixture);return;}
+#endif
    case UPDATE_CHECK:startUpdateCheck();return;case UPDATE_OPEN:openOfficialRelease();return;
    case ABOUT_REPOSITORY:case ABOUT_RELEASE_NOTES:case ABOUT_LICENSES:{
     const wchar_t* url=id==ABOUT_REPOSITORY?L"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER":
@@ -2414,7 +2554,33 @@ public:
  static LRESULT CALLBACK mainProc(HWND hwnd,UINT msg,WPARAM w,LPARAM l){auto&a=*app;
   if(msg==a.activateMessage){a.showMain();return 0;}if(msg==a.quitMessage){a.exit();return 0;}if(msg==a.explorerMessage){a.addTray();a.updateTray();return 0;}
   switch(msg){case WM_DRAWITEM:{auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);if(draw&&draw->CtlID==OVERVIEW_REMINDER_STATUS){a.paintOverviewReminderStatus(*draw);return TRUE;}return FALSE;}case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));case WM_PAINT:if(a.engine)a.paint(hwnd,false);else {PAINTSTRUCT p{};BeginPaint(hwnd,&p);EndPaint(hwnd,&p);}return 0;case WM_ERASEBKGND:return 1;
-    case WM_SIZE:if(a.settingsPane&&!a.applyingMainDpi){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
+ #ifdef EYEBREAK_WEBVIEW2
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+   case WEB_TEST_SCROLL:
+#ifdef EYEBREAK_DISPLAY_BATCH
+    if(a.page!=0&&((w>=1&&w<=10)||(w>=1001&&w<=1050)||(w>=2001&&w<=2050)))
+     a.mainWeb.testScroll(int(w),a.directory);
+#else
+    if(a.page==2&&a.settingsSection==SCHEDULE_SECTION&&w>=1&&w<=4)a.mainWeb.testScroll(int(w),a.directory);
+#endif
+    return 0;
+   case WEB_TEST_INPUT:
+    if(w==1&&a.page==2&&a.settingsSection==SCHEDULE_SECTION)a.mainWeb.testClick(L"Enable operating schedule");
+    if(w==2&&a.page==1)a.mainWeb.testClick(L"Calendar history");
+    if(w==3&&a.page==2&&a.settingsSection==SECTION_COUNT-1)a.mainWeb.testClick(L"Preview update dialog (test fixture)");
+    return 0;
+   case WEB_TEST_CAPTURE:
+    a.mainWeb.capture(a.directory+L"\\main-web.png");
+    a.mainWeb.localGpuReport(a.directory);return 0;
+#endif
+   case WEB_FOCUS:a.focusFromWeb(w!=0);return 0;
+   case WEB_REFRESH:a.mainWebRefreshPending=false;a.publishWebSurface();return 0;
+   case WEB_ACTION:a.publishWebSurface();a.runWebActions();return 0;
+   case WEB_FAILED:
+    a.mainWeb.close();a.mainWebModel.clear();a.mainWebFailed=true;a.publishWebSurface();return 0;
+   case WM_MOVE:a.mainWeb.geometryChanged();break;
+#endif
+   case WM_SIZE:if(a.settingsPane&&!a.applyingMainDpi){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
     case WM_SIZING:if(!a.hidden&&a.renderTimerInterval>0&&(a.page==0||a.breakWindow)&&InterlockedExchange(&a.interactiveResize,1)==0)SetEvent(a.dueEvent);break;
     case WM_EXITSIZEMOVE:if(InterlockedExchange(&a.interactiveResize,0)!=0){SetEvent(a.dueEvent);a.refreshTimerDisplay();}a.updateRenderTimer();return 0;
    case WM_GETMINMAXINFO:{
@@ -2482,7 +2648,11 @@ public:
    case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CTLCOLOREDIT:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true);
    case WM_QUERYENDSESSION:if(a.engine){a.saveSettings();a.saveTimer();}return TRUE;
    case WM_CLOSE:a.closeMain();return 0;
-   case WM_DESTROY:{a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->alive=false;a.updateDispatch->target=nullptr;}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();MSG pending{};while(PeekMessageW(&pending,hwnd,UPDATE_RESULT,UPDATE_RESULT,PM_REMOVE))delete reinterpret_cast<UpdateMessage*>(pending.lParam);KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);if(a.stopEvent)SetEvent(a.stopEvent);if(a.worker){WaitForSingleObject(a.worker,3000);CloseHandle(a.worker);a.worker=nullptr;}if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
+   case WM_DESTROY:{
+#ifdef EYEBREAK_WEBVIEW2
+   a.mainWeb.close();a.mainWebModel.clear();
+#endif
+   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->alive=false;a.updateDispatch->target=nullptr;}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();MSG pending{};while(PeekMessageW(&pending,hwnd,UPDATE_RESULT,UPDATE_RESULT,PM_REMOVE))delete reinterpret_cast<UpdateMessage*>(pending.lParam);KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);if(a.stopEvent)SetEvent(a.stopEvent);if(a.worker){WaitForSingleObject(a.worker,3000);CloseHandle(a.worker);a.worker=nullptr;}if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
   }return DefWindowProcW(hwnd,msg,w,l);
  }
  int run(HINSTANCE h,int show){instance=h;app=this;InitializeCriticalSection(&deadlineLock);stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);dueEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!stopEvent||!dueEvent)throw std::runtime_error("Timer scheduler unavailable");
@@ -2492,7 +2662,7 @@ public:
   WNDCLASSEXW cls{};cls.cbSize=sizeof(cls);cls.hInstance=instance;cls.hCursor=LoadCursorW(nullptr,IDC_ARROW);cls.hIcon=cls.hIconSm=icon;cls.style=0;cls.lpfnWndProc=mainProc;cls.lpszClassName=CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=breakProc;cls.lpszClassName=BREAK_CLASS;RegisterClassExW(&cls);cls.style=0;cls.lpfnWndProc=paneProc;cls.lpszClassName=L"EyeBreakReminder.Settings";RegisterClassExW(&cls);cls.style=0;
   cls.lpfnWndProc=DefWindowProcW;cls.lpszClassName=TRAY_MENU_CLASS;RegisterClassExW(&cls);
   trayMenuOwner=CreateWindowExW(WS_EX_TOOLWINDOW,TRAY_MENU_CLASS,L"",WS_POPUP,0,0,0,0,nullptr,nullptr,instance,nullptr);if(!trayMenuOwner)throw std::runtime_error("Tray menu window unavailable");
-  main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,L"Eye Break Reminder",WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);fluent::setCaptionIcon(main,dpi);
+  main=CreateWindowExW(WS_EX_APPWINDOW|WS_EX_CONTROLPARENT,CLASS,MAIN_TITLE,WS_OVERLAPPEDWINDOW|WS_CLIPCHILDREN,CW_USEDEFAULT,CW_USEDEFAULT,820,720,nullptr,nullptr,instance,nullptr);if(!main)throw std::runtime_error("Window unavailable");updateDispatch=std::make_shared<UpdateDispatch>();updateDispatch->target=main;audio=std::make_unique<Audio>(main);audio->changed=[this]{postPreviewRefresh();};load();dpi=GetDpiForWindow(main);fluent::setCaptionIcon(main,dpi);
   auto list=monitors();Monitor selected=preferred(settings,main);for(auto&m:list)if(settings.x>=m.work.left&&settings.x<m.work.right&&settings.y>=m.work.top&&settings.y<m.work.bottom)selected=m;RECT work=selected.work;
   // Locate the hidden HWND on the target display before converting persisted 96-DPI dimensions.
   SetWindowPos(main,nullptr,work.left,work.top,1,1,SWP_NOZORDER|SWP_NOACTIVATE);
@@ -2503,8 +2673,14 @@ public:
    DWORD(GetWindowLongPtrW(main,GWL_EXSTYLE)),dpi);
   const int width=std::min(std::max(px(settings.width),int(minimum.right-minimum.left)),int(work.right-work.left));
   const int height=std::min(std::max(px(settings.height),int(minimum.bottom-minimum.top)),int(work.bottom-work.top));
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+  settings.tray=false;
+  const int x=std::max(int(work.left),int(work.right)-width-px(24));
+  const int y=work.top+px(24);
+#else
   const int x=settings.x==-32000?work.left+(work.right-work.left-width)/2:settings.x;
   const int y=settings.y==-32000?work.top+(work.bottom-work.top-height)/2:settings.y;
+#endif
   const RECT bounds=fitMainBounds({x,y,x+width,y+height},work);
   SetWindowPos(main,nullptr,bounds.left,bounds.top,bounds.right-bounds.left,bounds.bottom-bounds.top,SWP_NOZORDER|SWP_NOACTIVATE);
   createControls();
@@ -2517,7 +2693,11 @@ public:
    else ShowWindow(main,startupFullscreen?SW_SHOWMINNOACTIVE:show);
    UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
-  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(handleScrollKey(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
+  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){
+#ifdef EYEBREAK_WEBVIEW2
+   if(enterWebContent(message))continue;
+#endif
+   if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(handleScrollKey(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
    if(message.message==WM_SYSKEYDOWN&&message.wParam=='T'&&GetKeyState(VK_MENU)<0&&
       GetAncestor(message.hwnd,GA_ROOT)==main){switchPage(0);SetFocus(nav[0]);continue;}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN){HWND focus=GetFocus();wchar_t clsName[32]{};GetClassNameW(focus,clsName,32);if(wcscmp(clsName,L"Button")==0){SendMessageW(focus,BM_CLICK,0,0);continue;}
@@ -2541,6 +2721,11 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
  OSVERSIONINFOEXW version{};version.dwOSVersionInfoSize=sizeof(version);GetVersionExW(reinterpret_cast<OSVERSIONINFOW*>(&version));if(version.dwMajorVersion<10||version.dwBuildNumber<22000){MessageBoxW(nullptr,L"Eye Break Reminder requires Windows 11 x64.",L"Eye Break Reminder",MB_OK|MB_ICONINFORMATION);return 1;}
  SYSTEM_INFO system{};GetNativeSystemInfo(&system);if(system.wProcessorArchitecture!=PROCESSOR_ARCHITECTURE_AMD64){MessageBoxW(nullptr,L"This release supports Windows 11 x64.",L"Eye Break Reminder",MB_OK);return 1;}
  int argumentCount=0;LPWSTR*arguments=CommandLineToArgvW(GetCommandLineW(),&argumentCount);
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+ if(!arguments)return 1;
+ LocalFree(arguments);
+ if(argumentCount!=1)return 2;
+#else
   bool authorizedUpdateStart=false;
   if(arguments){
 #ifdef EYEBREAK_TEST_BUILD
@@ -2564,13 +2749,20 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
   LocalFree(arguments);
  }
   if(!authorizedUpdateStart){HANDLE update=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\EyeBreakReminder.UpdateCoordinator.1");if(update){CloseHandle(update);return 0;}}
-#ifdef EYEBREAK_TEST_BUILD
- HANDLE mutex=CreateMutexW(nullptr,FALSE,L"Local\\EyeBreakReminder.GuiAcceptance.Native.1");
-#else
- HANDLE mutex=CreateMutexW(nullptr,FALSE,L"Local\\EyeBreakReminder.Native.1");
 #endif
+#ifdef EYEBREAK_WEBVIEW2
+ if(!web::runtimeAvailable()){
+#ifndef EYEBREAK_LOCAL_RENDER_BUILD
+  if(!authorizedUpdateStart)web::offerRuntimeDownload();
+#else
+  web::offerRuntimeDownload();
+#endif
+  return 3;
+ }
+#endif
+ HANDLE mutex=CreateMutexW(nullptr,FALSE,INSTANCE_MUTEX);
  if(!mutex)return 1;
- if(GetLastError()==ERROR_ALREADY_EXISTS){for(int i=0;i<12;++i){HWND existing=FindWindowW(CLASS,nullptr);if(existing){DWORD pid=0;GetWindowThreadProcessId(existing,&pid);AllowSetForegroundWindow(pid);PostMessageW(existing,RegisterWindowMessageW(L"EyeBreakReminder.Activate.Native.1"),0,0);break;}Sleep(100);}CloseHandle(mutex);return 0;}
+ if(GetLastError()==ERROR_ALREADY_EXISTS){for(int i=0;i<12;++i){HWND existing=FindWindowW(CLASS,nullptr);if(existing){DWORD pid=0;GetWindowThreadProcessId(existing,&pid);AllowSetForegroundWindow(pid);PostMessageW(existing,RegisterWindowMessageW(ACTIVATE_MESSAGE),0,0);break;}Sleep(100);}CloseHandle(mutex);return 0;}
  HRESULT com=CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED);ULONG_PTR graphics=0;Gdiplus::GdiplusStartupInput input;if(Gdiplus::GdiplusStartup(&graphics,&input,nullptr)!=Gdiplus::Ok){CloseHandle(mutex);return 1;}
  int result=1;try{Application app;result=app.run(instance,show);}catch(const std::exception&){MessageBoxW(nullptr,L"Eye Break Reminder couldn't start. Please close the app and try again.",L"Eye Break Reminder",MB_OK|MB_ICONERROR);}
  Gdiplus::GdiplusShutdown(graphics);if(SUCCEEDED(com))CoUninitialize();CloseHandle(mutex);return result;

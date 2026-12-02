@@ -13,9 +13,18 @@ CAPTION "Eye Break Reminder Update"
 FONT 9, "Segoe UI"
 BEGIN
 END
+#ifdef EYEBREAK_WEBVIEW2
+#define EB_VERSION_NUMBER 2,0,3,0
+#define EB_FILE_VERSION "2.0.3.0\0"
+#define EB_PRODUCT_VERSION "2.0.3\0"
+#else
+#define EB_VERSION_NUMBER 2,0,2,0
+#define EB_FILE_VERSION "2.0.2.0\0"
+#define EB_PRODUCT_VERSION "2.0.2\0"
+#endif
 1 VERSIONINFO
-FILEVERSION 2,0,2,0
-PRODUCTVERSION 2,0,2,0
+FILEVERSION EB_VERSION_NUMBER
+PRODUCTVERSION EB_VERSION_NUMBER
 FILEFLAGSMASK 0x3fL
 FILEFLAGS 0
 FILEOS VOS_NT_WINDOWS32
@@ -27,11 +36,11 @@ BEGIN
   BLOCK "040904b0"
   BEGIN
    VALUE "FileDescription", "Eye Break Reminder\0"
-   VALUE "FileVersion", "2.0.2.0\0"
+   VALUE "FileVersion", EB_FILE_VERSION
    VALUE "InternalName", "EyeBreakReminder\0"
    VALUE "OriginalFilename", "EyeBreakReminder.exe\0"
    VALUE "ProductName", "Eye Break Reminder\0"
-   VALUE "ProductVersion", "2.0.2\0"
+   VALUE "ProductVersion", EB_PRODUCT_VERSION
   END
  END
  BLOCK "VarFileInfo"
@@ -39,3 +48,8 @@ BEGIN
   VALUE "Translation", 0x409, 1200
  END
 END
+
+#ifdef EYEBREAK_WEBVIEW2
+300 RCDATA "src/web_surface.html"
+301 RCDATA "docs/WEBVIEW2-LOADER-LICENSE.txt"
+#endif
