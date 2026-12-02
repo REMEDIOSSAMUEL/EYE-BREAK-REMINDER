@@ -1,10 +1,11 @@
-param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$EvidenceDirectory)
+param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$EvidenceDirectory,
+    [string]$ExpectedProductVersion='2.0.3')
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){throw 'Requires a disposable GitHub-hosted Windows runner'}
 $data=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EyeBreakReminder'
 $profile=Join-Path $data 'webview2-profile'
 if((Test-Path -LiteralPath $data) -or (Get-Process -Name EyeBreakReminder -ErrorAction SilentlyContinue)){throw 'Existing application session or data'}
-if((Get-Item -LiteralPath $Executable).VersionInfo.ProductVersion -cne '2.0.3'){throw 'Unexpected test executable'}
+if((Get-Item -LiteralPath $Executable).VersionInfo.ProductVersion -cne $ExpectedProductVersion){throw 'Unexpected test executable'}
 [void](New-Item -ItemType Directory -Path $data,$EvidenceDirectory)
 [IO.File]::WriteAllText((Join-Path $data 'settings.ini'),"tray=1`ntrayExplained=1`nautoStart=0`nstartup=0`nautoCheckUpdates=0`nnotifications=0`n")
 Add-Type -Namespace Ebr -Name HostedWindow -MemberDefinition @"

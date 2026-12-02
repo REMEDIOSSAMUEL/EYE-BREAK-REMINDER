@@ -21,13 +21,14 @@ $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelet
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
 $successorTag = "v$ExpectedSuccessorVersion"
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3')
+$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
@@ -68,6 +69,14 @@ if ($signedUpdate) {
     if ($ExpectedBaselineVersion -cne '2.0.2' -or
         ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
       throw 'The v2.0.3 successor requires the exact published v2.0.2 predecessor.'
+    }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if ($ExpectedSuccessorVersion -ceq '2.0.4') {
+    $publishedBaselineHash = 'A9B10C0320793FBF8FA3489C514F4EA5868980B61CBF5BABEFDAF3038273AAA0'
+    if ($ExpectedBaselineVersion -cne '2.0.3' -or
+        ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
+      throw 'The v2.0.4 successor requires the exact published v2.0.3 predecessor.'
     }
     $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
   }
@@ -185,20 +194,39 @@ function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120)
   foreach($hwnd in $diagnosticHandles){try{$title=[EBR_PROD_UI]::Title($hwnd);$root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd);$items=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition);$controls=@($items|ForEach-Object{try{[pscustomobject]@{Type=$_.Current.ControlType.ProgrammaticName;Name=$_.Current.Name;Offscreen=$_.Current.IsOffscreen;Enabled=$_.Current.IsEnabled;NativeHandle=$_.Current.NativeWindowHandle}}catch{}});$snapshot+=,[pscustomobject]@{WindowTitle=$title;RootName=$root.Current.Name;Controls=$controls}}catch{}}
   throw "Timed out waiting for actual application UI text '$Marker'. Visible UIA snapshot: $(ConvertTo-Json $snapshot -Depth 8 -Compress)"
 }
-function Find-Button($Dialog,[string]$Name) {
+function Find-Button($Dialog,[string]$Name,[switch]$Visible) {
   $items=$Dialog.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-  foreach($item in $items){try{if($item.Current.Name-ceq$Name-and($item.Current.ControlType-eq[System.Windows.Automation.ControlType]::Button-or$item.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton)){return $item}}catch{}}
+  foreach($item in $items){try{if((!$Visible -or !$item.Current.IsOffscreen)-and$item.Current.Name-ceq$Name-and($item.Current.ControlType-eq[System.Windows.Automation.ControlType]::Button-or$item.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton)){return $item}}catch{}}
   $observed=@($items|ForEach-Object{try{"$($_.Current.ControlType.ProgrammaticName):$($_.Current.Name)"}catch{}}|Where-Object{$_}) -join ' | '
   throw "The production update UI did not expose the '$Name' button or tab. Observed controls: $observed"
 }
-function Invoke-Button($Dialog,[string]$Name) {
-  $button=Find-Button $Dialog $Name;$pattern=$null
+function Invoke-Button($Dialog,[string]$Name,[switch]$Visible) {
+  $button=Find-Button $Dialog $Name -Visible:$Visible;$pattern=$null
   if($button.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton){
     if(-not$button.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){throw "The production update tab '$Name' has no accessible SelectionItem action."}
     $pattern.Select();return
   }
   if(-not$button.TryGetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern,[ref]$pattern)){throw "The production update button '$Name' has no accessible Invoke action."}
   $pattern.Invoke()
+}
+function Wait-SelectedUpdateOption($Dialog,[string]$Name) {
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $items = $Dialog.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($item in $items) {
+      try {
+        if ($item.Current.IsOffscreen) { continue }
+        if ($item.Current.ControlType -eq [System.Windows.Automation.ControlType]::Button -and
+            $item.Current.Name -ceq "$Name (selected)") { return $true }
+        $selection = $null
+        if ($item.Current.Name -ceq $Name -and
+            $item.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection) -and
+            $selection.Current.IsSelected) { return $true }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
+    Start-Sleep -Milliseconds 100
+  } while ($watch.Elapsed.TotalSeconds -lt 5)
+  return $false
 }
 function Find-CheckboxToggle($Dialog,[string]$Name) {
   $nameCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$Name)
@@ -419,19 +447,12 @@ try {
     $choice = Find-Dialog 'Eye Break Reminder Update Available' $appProcess.Id 60
     $choiceText = $choice.Names -join ' | '
     Assert ($choiceText.Contains("Current version: $ExpectedBaselineVersion") -and $choiceText.Contains("Available version: $successorTag")) "Production v$ExpectedBaselineVersion discovered the newer signed offer" $choiceText
-    $preserve = Find-Button $choice 'Preserve my settings (Recommended)'
-    $selection = $null
-    Assert ($preserve.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$selection) -and $selection.Current.IsSelected) 'Preserve Settings is selected'
+    Assert (Wait-SelectedUpdateOption $choice 'Preserve my settings (Recommended)') 'Preserve Settings is selected'
     $toggleOff = [System.Windows.Automation.ToggleState]::Off
     if ($signedClean) {
       $cleanName = 'Clean install — reset previous settings'
-      Invoke-Button $choice $cleanName
-      $cleanOption = Find-Button $choice $cleanName
-      $cleanSelection = $null
-      $canSelectClean = $cleanOption.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$cleanSelection)
-      $watchSelection = [Diagnostics.Stopwatch]::StartNew()
-      while ($canSelectClean -and -not $cleanSelection.Current.IsSelected -and $watchSelection.Elapsed.TotalSeconds -lt 5) { Start-Sleep -Milliseconds 100 }
-      Assert ($canSelectClean -and $cleanSelection.Current.IsSelected) 'The user selected Clean Install'
+      Invoke-Button $choice $cleanName -Visible
+      Assert (Wait-SelectedUpdateOption $choice $cleanName) 'The user selected Clean Install'
     }
     Save-Screenshot $choice 'signed-update-offer.png'
     Invoke-Button $choice 'Download & Install'
@@ -492,7 +513,7 @@ try {
     }
     $updated = Get-Process -Id $running[0].ProcessId
     $mainAfter = Find-Dialog 'Eye Break Reminder' $updated.Id 25
-    if ($ExpectedSuccessorVersion -ceq '2.0.3' -and -not $signedClean) {
+    if ($webViewSuccessor -and -not $signedClean) {
       # UI Automation commands do not count as user activity for GetLastInputInfo.
       [void][EBR_PROD_UI]::SetForegroundWindow($mainAfter.Handle)
       [EBR_PROD_UI]::mouse_event(0x0001, 1, 0, 0, [UIntPtr]::Zero)
@@ -517,7 +538,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
@@ -526,7 +547,7 @@ try {
       Assert ($dashboard.Names -contains 'Completed breaks' -and $dashboard.Names -contains 'Completion rate') 'Signed successor exposes the Statistics dashboard'
       $expected = if ($signedDelete) { '0' } else { '1' }
       $expectedRate = if ($signedDelete) { 'N/A' } else { '100%' }
-      if ($ExpectedSuccessorVersion -ceq '2.0.3') {
+      if ($webViewSuccessor) {
         $documentCondition = [System.Windows.Automation.PropertyCondition]::new(
           [System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Document)
         $layoutWait = [Diagnostics.Stopwatch]::StartNew()
@@ -572,7 +593,7 @@ try {
         $idleToggle.Toggle()
         $afterIdleChange = Wait-SavedSetting $settingsPath 'idleDetection' '0'
         Assert ($afterIdleChange['fullscreenDetection'] -ceq '1' -and $afterIdleChange['idleThresholdMinutes'] -ceq '10') 'Successor saves an independent idle reminder change and retains the threshold'
-        if ($ExpectedSuccessorVersion -ceq '2.0.3') {
+        if ($webViewSuccessor) {
           # WebView2 replaces the old checkbox elements after the first change.
           $refetch = [Diagnostics.Stopwatch]::StartNew()
           while ($true) {

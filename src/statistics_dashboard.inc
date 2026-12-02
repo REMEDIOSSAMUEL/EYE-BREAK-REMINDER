@@ -180,8 +180,8 @@
   dashboardSet(StatisticsBucketValue,detail);
   EnableWindow(dashboardControl(StatisticsDay),bucket.dates.first==bucket.dates.last);
  }
- void dashboardRefresh(){
-  if(!dashboardWindow||page!=1||hidden)return;
+ void dashboardRefresh(bool preparing=false){
+  if(!dashboardWindow||(page!=1&&!preparing)||hidden)return;
   const LocalTime now=localTime(utc());
   const auto events=historyUnavailable?std::vector<insights::Event>{}:projectStatisticsHistory();
   if(dashboardCustom&&!insights::validRange(*dashboardCustom,now.day)){
@@ -284,6 +284,9 @@
   InvalidateRect(dashboardWindow,nullptr,FALSE);
  }
  void dashboardArrange(){
+#ifdef EYEBREAK_WEBVIEW2
+  if(mainWeb.ready())return;
+#endif
   if(!dashboardWindow||dashboardItems.empty())return;
   RECT client{};
   GetClientRect(dashboardWindow,&client);

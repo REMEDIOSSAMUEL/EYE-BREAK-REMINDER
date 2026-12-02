@@ -3,6 +3,7 @@ on:
   push:
     branches:
       - feature/v2.0.3-4k-60fps-performance
+      - feature/v2.0.4-navigation-responsiveness
     paths:
       - .github/workflows/windows-v2.0.3-bridge-gate.yml
       - tests/windows_webview2_bridge_gate.ps1

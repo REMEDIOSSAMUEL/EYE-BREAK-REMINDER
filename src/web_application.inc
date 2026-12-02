@@ -4,6 +4,21 @@ web::Model mainWebModel;
 std::vector<std::wstring> mainWebRequests;
 bool mainWebFailed = false;
 bool mainWebRefreshPending = false;
+int pendingWebPage = 0;
+int pendingWebSection = -1;
+int pendingWebRevision = 0;
+
+void cancelWebNavigation() {
+    if (pendingWebPage) KillTimer(main, WEB_PREPARE_TIMER);
+    pendingWebPage = 0;
+}
+
+void finishWebNavigation(int revision) {
+    if (!pendingWebPage || revision != pendingWebRevision) return;
+    const int next = pendingWebPage;
+    cancelWebNavigation();
+    commitPage(next, pendingWebSection);
+}
 
 void queueWebRefresh() {
     if (main && mainWeb.opening() && !mainWebRefreshPending)
@@ -19,19 +34,17 @@ void showWebSurface(HWND native) {
         GetWindowRect(native, &bounds);
         MapWindowPoints(nullptr, main, reinterpret_cast<POINT*>(&bounds), 2);
     }
-    mainWeb.show(bounds, visible);
+    if (!pendingWebPage) mainWeb.show(bounds, visible);
 }
 
-void publishWebSurface() {
-    const HWND native = page == 2 ? settingsPane : page == 1 ? dashboardWindow : nullptr;
-    showWebSurface(native);
-    if (!native || !mainWeb.ready()) { mainWebModel.clear(); return; }
+int publishWebContent(int target, int section, bool prepare) {
+    if (target == 0 || !mainWeb.ready()) { mainWebModel.clear(); return 0; }
 
     web::Document doc;
-    if (page == 2) {
+    if (target == 2) {
         std::wstring label;
         for (const auto& c : controls) {
-            if (c.page != 2 || c.section != settingsSection) continue;
+            if (c.page != 2 || c.section != section) continue;
             if (c.id == ABOUT_ICON || c.kind == Kind::Value) continue;
             const auto text = windowText(c.handle);
             if (c.kind == Kind::Heading || c.kind == Kind::Caption) label = text;
@@ -57,9 +70,8 @@ void publishWebSurface() {
             doc.control(c.handle, c.id, accessibleLabel, c.sameRow, c.indent, editable, event);
             if(c.id == ABOUT_LICENSES) doc.text(web::resourceText(301), L"pre");
         }
-        mainWebModel.publish(mainWeb, L"settings-" + std::to_wstring(settingsSection),
-                             colors.dark, colors.contrast, textScale, std::move(doc), activeAccent());
-        return;
+        return mainWebModel.publish(mainWeb, L"settings-" + std::to_wstring(section),
+                                    colors.dark, colors.contrast, textScale, std::move(doc), activeAccent(), prepare);
     }
     const auto event = [this](int id, int code) { dashboardCommand(id, code); };
     const auto text = [this](int id) { return windowText(dashboardControl(id)); };
@@ -109,7 +121,29 @@ void publishWebSurface() {
         field(StatisticsDay);
     }
     doc.text(text(StatisticsStatus), L"hint");
-    mainWebModel.publish(mainWeb, L"statistics", colors.dark, colors.contrast, textScale, std::move(doc), activeAccent());
+    return mainWebModel.publish(mainWeb, L"statistics", colors.dark, colors.contrast, textScale, std::move(doc), activeAccent(), prepare);
+}
+
+void publishWebContent() {
+    if (!pendingWebPage) publishWebContent(page, settingsSection, false);
+}
+
+void prepareWebNavigation(int next, int section) {
+    if (next == 1) {
+        ensureDashboard();
+        dashboardRefresh(true);
+    }
+    pendingWebPage = next;
+    pendingWebSection = section;
+    mainWeb.stage();
+    pendingWebRevision = publishWebContent(next, section < 0 ? settingsSection : section, true);
+    updateNavigationSelection();
+    if (!SetTimer(main, WEB_PREPARE_TIMER, 500, nullptr)) PostMessageW(main, WEB_FAILED, 0, 0);
+}
+
+void publishWebSurface() {
+    publishWebContent();
+    showWebSurface(page == 2 ? settingsPane : page == 1 ? dashboardWindow : nullptr);
 }
 
 void openMainWeb() {
@@ -117,7 +151,11 @@ void openMainWeb() {
     mainWeb.open(main, directory + L"\\webview2-profile",
        [this](std::wstring_view message) {
            if (message == L"ready") queueWebRefresh();
-           else if (mainWebRequests.size() < 8) {
+           else if (message.substr(0, 9) == L"prepared:") {
+               int revision = 0;
+               if (web::unsignedInteger(message.substr(9), revision))
+                   PostMessageW(main, WEB_PREPARED, revision, 0);
+           } else if (mainWebRequests.size() < 8) {
                mainWebRequests.emplace_back(message);
                PostMessageW(main, WEB_ACTION, 0, 0);
            }
@@ -147,6 +185,7 @@ void focusFromWeb(bool reverse) {
 void runWebActions() {
     auto requests = std::move(mainWebRequests);
     mainWebRequests.clear();
-    for (const auto& request : requests) mainWebModel.receive(request);
+    if (page != 0)
+        for (const auto& request : requests) mainWebModel.receive(request);
     publishWebSurface();
 }
