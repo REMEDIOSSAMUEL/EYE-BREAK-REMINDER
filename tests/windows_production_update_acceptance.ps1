@@ -492,6 +492,12 @@ try {
     }
     $updated = Get-Process -Id $running[0].ProcessId
     $mainAfter = Find-Dialog 'Eye Break Reminder' $updated.Id 25
+    if ($ExpectedSuccessorVersion -ceq '2.0.3' -and -not $signedClean) {
+      # UI Automation commands do not count as user activity for GetLastInputInfo.
+      [void][EBR_PROD_UI]::SetForegroundWindow($mainAfter.Handle)
+      [EBR_PROD_UI]::mouse_event(0x0001, 1, 0, 0, [UIntPtr]::Zero)
+      Record 'Supply user activity for the countdown test' 'INFO' $mainAfter.Names
+    }
     $initial = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($initial -match '^\d+:\d{2}$') 'The relaunched timer displayed a countdown' $initial
     if ($signedClean) {
@@ -566,7 +572,23 @@ try {
         $idleToggle.Toggle()
         $afterIdleChange = Wait-SavedSetting $settingsPath 'idleDetection' '0'
         Assert ($afterIdleChange['fullscreenDetection'] -ceq '1' -and $afterIdleChange['idleThresholdMinutes'] -ceq '10') 'Successor saves an independent idle reminder change and retains the threshold'
-        $fullToggle.Toggle()
+        if ($ExpectedSuccessorVersion -ceq '2.0.3') {
+          # WebView2 replaces the old checkbox elements after the first change.
+          $refetch = [Diagnostics.Stopwatch]::StartNew()
+          while ($true) {
+            try {
+              $fullToggle = Find-CheckboxToggle (Find-Dialog 'Intelligent reminders' $updated.Id 15) 'Full-screen application detection'
+              if ($fullToggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) { $fullToggle.Toggle() }
+              break
+            } catch {
+              if ($_.Exception.GetBaseException() -isnot [System.Windows.Automation.ElementNotAvailableException] -or
+                  $refetch.Elapsed.TotalSeconds -ge 5) { throw }
+              Start-Sleep -Milliseconds 100
+            }
+          }
+        } else {
+          $fullToggle.Toggle()
+        }
         $afterFullScreenChange = Wait-SavedSetting $settingsPath 'fullscreenDetection' '0'
         Assert ($afterFullScreenChange['idleDetection'] -ceq '0') 'Successor saves an independent full-screen reminder change'
       }
