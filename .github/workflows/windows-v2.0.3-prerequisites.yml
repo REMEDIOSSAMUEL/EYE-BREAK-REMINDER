@@ -1,0 +1,43 @@
+name: WebView2 missing-runtime and offline check
+on:
+  push:
+    branches:
+      - feature/v2.0.3-4k-60fps-performance
+    paths:
+      - .github/workflows/windows-v2.0.3-prerequisites.yml
+      - tests/windows_webview2_missing_runtime.ps1
+permissions:
+  actions: read
+  contents: read
+jobs:
+  prerequisite:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093 # v4
+        with:
+          name: webview2-development-package
+          run-id: 46923017059
+          github-token: ${{ github.token }}
+          path: ${{ runner.temp }}/ebr-package
+      - name: Verify and exercise the previously built unsigned package
+        shell: pwsh
+        run: |
+          $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
+          $setup = Join-Path $package 'EyeBreakReminder-Setup-x64.exe'
+          $app = Join-Path $package 'EyeBreakReminder.exe'
+          if ((Get-FileHash -LiteralPath $setup).Hash -cne '66D4F7BDA05411A2D4E0859A6E235095BCADD8D61ECA792E1A28BCC91EA5DD41' -or
+              (Get-FileHash -LiteralPath $app).Hash -cne 'A9B10C0320793FBF8FA3489C514F4EA5868980B61CBF5BABEFDAF3038273AAA0') {
+            throw 'Unexpected development package identity.'
+          }
+          ./tests/windows_webview2_missing_runtime.ps1 -PackageDirectory $package -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: webview2-prerequisite-evidence
+          path: ${{ runner.temp }}/ebr-evidence
+          if-no-files-found: warn
+          retention-days: 14

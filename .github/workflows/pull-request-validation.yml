@@ -8,6 +8,8 @@ on:
       - .github/workflows/pull-request-validation.yml
       - .github/workflows/windows-v2.0.3-installer-retest.yml
       - tests/windows_webview2_installer_lifecycle.ps1
+      - .github/workflows/windows-v2.0.3-prerequisites.yml
+      - tests/windows_webview2_missing_runtime.ps1
   pull_request:
     branches:
       - main
