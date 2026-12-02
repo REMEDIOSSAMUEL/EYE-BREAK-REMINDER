@@ -40,6 +40,13 @@ try{
     [IO.File]::WriteAllText((Join-Path $appData 'history.dat'),"$stamp 1 20`n")
     $fixtures=@(Get-FileHash -LiteralPath (Join-Path $appData 'settings.ini'),(Join-Path $appData 'history.dat'))
     $report.UninstallExitCode=Invoke-Package (Join-Path $target 'Uninstall.exe') '/S'
+    # NSIS launches its temporary uninstaller and the original process can exit first.
+    $cleanup=[Diagnostics.Stopwatch]::StartNew()
+    while(((Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $key)) -and $cleanup.Elapsed.TotalSeconds -lt 25){
+        Start-Sleep -Milliseconds 150
+    }
+    $report.PayloadRemoved=!(Test-Path -LiteralPath $installed)
+    $report.RegistrationRemoved=!(Test-Path -LiteralPath $key)
     $report.DataPreserved = @($fixtures | Where-Object { (Test-Path -LiteralPath $_.Path) -and (Get-FileHash -LiteralPath $_.Path).Hash -ceq $_.Hash }).Count -eq $fixtures.Count
     if($report.UninstallExitCode -ne 0 -or
        (Test-Path -LiteralPath $installed) -or (Test-Path -LiteralPath $key) -or !$report.DataPreserved){
