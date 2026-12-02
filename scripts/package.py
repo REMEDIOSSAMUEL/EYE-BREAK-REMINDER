@@ -1,7 +1,13 @@
 """Package only the actual compiled Windows files and complete source."""
 from pathlib import Path
-import zipfile, hashlib
-root=Path(__file__).resolve().parents[1];release=root/'release'
+import zipfile, hashlib, argparse
+root=Path(__file__).resolve().parents[1]
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--release-dir',type=Path,default=root/'release')
+parser.add_argument('--webview2',action='store_true')
+args=parser.parse_args()
+release=args.release_dir
+# Original output directory for legacy callers is the default above.
 for name in ['EyeBreakReminder.exe','EyeBreakReminder-Setup-x64.exe']:
  if not (release/name).is_file():raise RuntimeError('Build required: '+name)
 with zipfile.ZipFile(release/'EyeBreakReminder-Portable-x64.zip','w',zipfile.ZIP_DEFLATED,compresslevel=9) as archive:
@@ -9,6 +15,8 @@ with zipfile.ZipFile(release/'EyeBreakReminder-Portable-x64.zip','w',zipfile.ZIP
  archive.write(root/'README.md','README.md')
  for name in ['PRIVACY.md','VERIFICATION.md','THIRD-PARTY-LICENSES.txt']:
   archive.write(root/'docs'/name,name)
+ if args.webview2:
+  archive.write(root/'docs/WEBVIEW2-LOADER-LICENSE.txt','WEBVIEW2-LOADER-LICENSE.txt')
  trust=(root/'src'/'update_trust.hpp').read_text(encoding='ascii')
  if 'inline constexpr bool ProductionUpdateKeyProvisioned=false;' in trust:
   status='DEVELOPMENT CANDIDATE. Authenticode is unsigned and the production update-manifest trust key is not provisioned. This build refuses update offers and is not for production release.\n'

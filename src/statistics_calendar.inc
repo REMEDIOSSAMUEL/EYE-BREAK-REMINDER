@@ -18,8 +18,16 @@
   int scroll=0,preferredDay=0;
   bool ready=false,layingOut=false;
   std::optional<bool> paneDark;
+#ifdef EYEBREAK_WEBVIEW2
+  web::Surface web;
+  web::Model model;
+  std::vector<std::wstring> requests;
+#endif
  } calendar;
 
+#ifdef EYEBREAK_WEBVIEW2
+ #include "web_calendar.inc"
+#endif
  HWND statisticsCalendarWindow()const{return calendar.window;}
  int calendarPx(double value)const{return geometry::scaled(value,int(GetDpiForWindow(calendar.window)));}
  static std::wstring calendarDateText(insights::Day day,const wchar_t* pattern=nullptr){
@@ -58,6 +66,9 @@
   if(previousHeading)DeleteObject(previousHeading);
  }
  void layoutStatisticsCalendar(){
+#ifdef EYEBREAK_WEBVIEW2
+  if(calendar.web.ready()){publishCalendarWeb();return;}
+#endif
   if(!calendar.ready||calendar.layingOut)return;
   RECT client{};GetClientRect(calendar.window,&client);
   const int pad=calendarPx(16),gap=calendarPx(8),width=std::max(7,int(client.right)-2*pad);
@@ -487,8 +498,30 @@
   if(!owner)return DefWindowProcW(hwnd,message,w,l);
   auto& state=owner->calendar;
   switch(message){
+#ifdef EYEBREAK_WEBVIEW2
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+#ifdef EYEBREAK_DISPLAY_BATCH
+   case WEB_TEST_SCROLL:state.web.testScroll(int(w),owner->directory);return 0;
+#endif
+   case WEB_TEST_CAPTURE:state.web.capture(owner->directory+L"\\calendar-web.png");return 0;
+#endif
+   case WEB_REFRESH:owner->publishCalendarWeb();return 0;
+   case WEB_ACTION:{
+    auto requests=std::move(state.requests);state.requests.clear();
+    for(const auto& request:requests){if(owner->calendar.window!=hwnd)break;state.model.receive(request);}
+    owner->publishCalendarWeb();return 0;
+   }
+   case WEB_FAILED:
+    state.web.close();state.model.clear();
+    for(const auto& item:state.items)ShowWindow(item.handle,SW_SHOWNA);
+    owner->layoutStatisticsCalendar();return 0;
+   case WM_MOVE:state.web.geometryChanged();break;
+#endif
    case WM_CLOSE:owner->closeStatisticsCalendar(hwnd);return 0;
    case WM_NCDESTROY:
+#ifdef EYEBREAK_WEBVIEW2
+    state.web.close();
+#endif
     if(state.font)DeleteObject(state.font);
     if(state.heading)DeleteObject(state.heading);
     state={};
@@ -576,6 +609,13 @@
   const HWND window=calendar.window;
   if(!window||(message.hwnd!=window&&!IsChild(window,message.hwnd)))return false;
   const int id=GetDlgCtrlID(message.hwnd);
+#ifdef EYEBREAK_WEBVIEW2
+  if(calendar.web.ready()){
+   if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE)closeStatisticsCalendar(window);
+   else {TranslateMessage(&message);DispatchMessageW(&message);}
+   return true;
+  }
+#endif
   if(message.message==WM_MOUSEWHEEL){
    POINT point{GET_X_LPARAM(message.lParam),GET_Y_LPARAM(message.lParam)};
    HWND hovered=WindowFromPoint(point);
@@ -628,11 +668,18 @@
   const int margin=calendarPx(12);
   const int width=std::max(1,std::min(calendarPx(680*std::sqrt(textScale)),int(work.right-work.left)-2*margin));
   const int height=std::max(1,std::min(calendarPx(780*std::sqrt(textScale)),int(work.bottom-work.top)-2*margin));
-  SetWindowPos(calendar.window,nullptr,work.left+(work.right-work.left-width)/2,
-      work.top+(work.bottom-work.top-height)/2,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+  const int x=work.right-width-margin;
+#else
+  const int x=work.left+(work.right-work.left-width)/2;
+#endif
+  SetWindowPos(calendar.window,nullptr,x,work.top+(work.bottom-work.top-height)/2,width,height,SWP_NOZORDER|SWP_NOACTIVATE);
   themeStatisticsCalendar();
   calendar.selected=day.value_or(localTime(utc()).day);
   refreshStatisticsCalendar();
   ShowWindow(calendar.window,SW_SHOWNORMAL);
+#ifdef EYEBREAK_WEBVIEW2
+  openCalendarWeb();
+#endif
   SetFocus(calendar.cell[std::size_t(calendar.selected-calendar.days.front())]);
  }

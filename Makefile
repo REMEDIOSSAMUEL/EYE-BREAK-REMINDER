@@ -8,7 +8,7 @@ UPDATER_SMOKE_ARGS ?=
 FLAGS = -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -mwindows -static -static-libgcc -static-libstdc++ -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE
 LIBS = -lcomctl32 -lcomdlg32 -ldwmapi -lwtsapi32 -lwinmm -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -ladvapi32 -luxtheme -lwinhttp -lversion -lbcrypt
 APP_HEADERS = src/direct_text.hpp src/fluent.hpp src/fluent_overview.inc src/statistics.hpp src/statistics_dashboard.inc src/statistics_calendar.inc src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp
-.PHONY: all test package gui-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
+.PHONY: all test package gui-test local-render-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
 all: test release/EyeBreakReminder.exe
 release:
 	mkdir -p release
@@ -25,6 +25,11 @@ build/gui-test/EyeBreakReminder.exe: src/app.cpp $(APP_HEADERS) release/resource
 	$(CROSS_CXX) $(FLAGS) -DEYEBREAK_TEST_BUILD src/app.cpp release/resources.o -o $@ $(LIBS) -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--no-insert-timestamp
 	$(STRIP) --preserve-dates $@
 gui-test: build/gui-test/EyeBreakReminder.exe
+build/local-render-test: | build
+	mkdir -p $@
+build/local-render-test/EyeBreakReminder.exe: src/app.cpp $(APP_HEADERS) release/resources.o | build/local-render-test
+	$(CROSS_CXX) $(FLAGS) -DEYEBREAK_LOCAL_RENDER_BUILD src/app.cpp release/resources.o -o $@ $(LIBS) -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--no-insert-timestamp
+local-render-test: build/local-render-test/EyeBreakReminder.exe
 build/github-updater-smoke.exe: tests/github_updater_smoke.cpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@ -lwinhttp -lbcrypt
 github-updater-smoke: build/github-updater-smoke.exe

@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-embedded'; style-src 'nonce-embedded'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<title>Eye Break Reminder</title>
+<style nonce="embedded">
+:root { color-scheme:light; --bg:#f2f3f5; --card:#fcfcfd; --ink:#181b20; --line:#cdd1d8; --secondary:#3a4352; --accent:#1d49d8; --active:#e8edfc; }
+:root[data-dark="true"] { color-scheme:dark; --bg:#1d1e20; --card:#26272a; --ink:#f3f4f7; --line:#43464d; --secondary:#c0c7d3; --accent:#62a8ff; --active:#2e3646; }
+:root[data-contrast="true"] { --bg:Canvas; --card:Canvas; --ink:CanvasText; --line:ButtonText; --secondary:CanvasText; --accent:Highlight; --active:Canvas; }
+* { box-sizing:border-box; }
+body { margin:0; overflow:hidden; background:var(--bg); color:var(--ink); font:14px "Segoe UI Variable","Segoe UI",sans-serif; }
+main { height:100vh; overflow:auto; scrollbar-gutter:stable; overscroll-behavior:contain; padding:4px 6px 16px; }
+section { background:var(--card); border:1px solid var(--line); border-radius:12px; margin:0 0 16px; padding:12px 14px; }
+h2 { margin:2px 0 8px; font-size:1.28em; font-weight:650; }
+p { margin:5px 0; overflow-wrap:anywhere; }
+.hint { color:var(--secondary); }
+.row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:5px 0; }
+.row.indent { padding-inline-start:22px; }
+label.check { width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:32px; }
+input, select, button { font:inherit; color:inherit; }
+button, select, input:not([type=checkbox], [type=range]) { border:1px solid var(--line); background:var(--card); padding:5px 9px; border-radius:7px; min-height:32px; }
+button:hover { background:var(--active); }
+button:disabled, input:disabled, select:disabled { opacity:.65; }
+input:not([type=checkbox], [type=range]), select { max-width:100%; }
+input[type=checkbox], input[type=range] { accent-color:var(--accent); }
+:root:not([data-contrast="true"]) .check input { appearance:none; position:relative; flex:0 0 38px; width:38px; height:20px; border:1px solid var(--line); border-radius:12px; background:var(--card); cursor:pointer; }
+:root:not([data-contrast="true"]) .check input::before { content:""; position:absolute; width:12px; height:12px; inset:3px auto auto 4px; border-radius:50%; background:var(--secondary); }
+:root:not([data-contrast="true"]) .check input:checked { background:var(--accent); border-color:var(--accent); }
+:root:not([data-contrast="true"]) .check input:checked::before { inset-inline-start:20px; background:var(--card); }
+.metrics { display:grid; grid-template-columns:repeat(2,minmax(0,1fr)); gap:8px; margin:0 0 16px; }
+@media (min-width:740px) { .metrics { grid-template-columns:repeat(4,minmax(0,1fr)); } }
+@media (max-width:315px) { .metrics { grid-template-columns:1fr; } }
+.metric { border:1px solid var(--line); border-radius:12px; background:var(--card); padding:10px; }
+.metric strong { display:block; margin-top:4px; font-size:1.65em; line-height:1.1; }
+:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+pre { font:inherit; white-space:pre-wrap; overflow-wrap:anywhere; }
+.chart { height:142px; display:flex; align-items:stretch; gap:3px; margin:10px 0; overflow:hidden; }
+.bar { display:grid; grid-template-rows:1fr auto; align-items:end; gap:3px; min-width:5px; padding:0; flex:1; border:none; }
+.stack { display:flex; flex-direction:column; justify-content:flex-end; height:100%; width:100%; }
+.stack meter { accent-color:var(--accent); writing-mode:vertical-lr; direction:rtl; max-width:100%; width:100%; height:100%; }
+.bar small { max-width:100%; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+.grid { display:grid; grid-template-columns:repeat(7,minmax(0,1fr)); gap:4px; }
+.grid button { width:100%; padding:2px; font-variant-numeric:tabular-nums; }
+.grid .selected { border-color:var(--accent); background:var(--active); }
+.grid .other { color:var(--secondary); }
+ .completed{background:#12766f;min-height:0;}
+.skipped{background:repeating-linear-gradient(45deg,var(--accent) 0 1px,transparent 1px 4px);min-height:0;}
+table { width:100%; border-collapse:collapse; }
+th,td { padding:6px 4px; border-bottom:1px solid var(--line); text-align:start; }
+</style>
+<main tabindex="0" aria-label="Scrollable content"></main>
+<script nonce="embedded">
+const main = document.querySelector('main');
+const bridge = window.chrome.webview;
+const offsets = new Map();
+let model = {key:''};
+function node(tag, value, className) {
+    const result = document.createElement(tag);
+    if (value) result.textContent = value;
+    if (className) result.className = className;
+    return result;
+}
+function send(item, value = '') {
+    if (item.id > 0 && !item.disabled) bridge.postMessage(model.revision + ':' + item.id + ':' + value);
+}
+function control(item) {
+    let element;
+    if (item.type === 'select') {
+        element = node('select');
+        for (const option of item.options) element.add(new Option(option));
+        element.selectedIndex = Number(item.value);
+        element.onchange = () => send(item, element.selectedIndex);
+    } else if (item.type === 'button') {
+        element = node('button', item.text, item.className);
+        element.type = 'button';
+        element.onclick = () => send(item);
+    } else {
+        element = node('input');
+        element.type = {check:'checkbox', number:'number', slider:'range'}[item.type] || 'text';
+        element.value = item.value ?? '';
+        if (item.type === 'check') element.checked = item.value === '1';
+        if (item.type === 'number' || item.type === 'slider') {
+            element.min = item.min;
+            element.max = item.max;
+        }
+        if (item.type === 'edit') element.maxLength = item.max;
+        element.onchange = () => send(item, item.type === 'check' ? Number(element.checked) : element.value);
+    }
+    element.id = 'field-' + item.id;
+    element.disabled = item.disabled;
+    element.setAttribute('aria-label', item.label || item.text || 'Value');
+    if (item.type !== 'check') return element;
+    const label = node('label',item.text,'check');
+    label.append(element);
+    return label;
+}
+function chart(items) {
+    const plot = node('div','','chart');
+    for (const item of items) {
+        const target = control({type:'button', id:item.id, label:item.text});
+        target.className = 'bar';
+        const stack = node('div','','stack');
+        const complete = node('div','','completed');
+        const skipped = node('div','','skipped');
+        complete.style.height = (100 * item.completed / item.max) + '%';
+        skipped.style.height = (100 * item.skipped / item.max) + '%';
+        stack.append(skipped, complete);
+        target.append(stack, node('small', item.label));
+        plot.append(target);
+    }
+    return plot;
+}
+function table(item) {
+    const grid = node('table');
+    const heading = grid.createTHead().insertRow();
+    for (const label of item.columns) {
+        const cell = node('th', label);
+        cell.scope = 'col';
+        heading.append(cell);
+    }
+    const rows = grid.createTBody();
+    for (const values of item.rows) {
+        const row = rows.insertRow();
+        for (const value of values) row.insertCell().textContent = value;
+    }
+    return grid;
+}
+bridge.addEventListener('message', ({data}) => {
+    const previous = model;
+    if (data.key === 'update' && previous.key === data.key &&
+        data.dark === previous.dark && data.contrast === previous.contrast &&
+        data.accent === previous.accent && data.textScale === previous.textScale &&
+        previous.items.length === data.items.length && data.items.every((item,index) => {
+            const prior = previous.items[index];
+            return item.type === prior.type && (['pre','progress'].includes(item.type) || JSON.stringify(item) === JSON.stringify(prior));
+        })) {
+        const moving = main.querySelectorAll('pre,progress');
+        let index = 0;
+        for (const item of data.items) {
+            if(item.type === 'pre') moving[index++].textContent = item.text;
+            else if(item.type === 'progress') moving[index++].value = item.value;
+        }
+        model = data;
+        return;
+    }
+    offsets.set(model.key, main.scrollTop);
+    const active = document.activeElement.id;
+    const keep = model.key === data.key;
+    model = data;
+    document.documentElement.dataset.dark = String(data.dark);
+    document.documentElement.dataset.contrast = String(data.contrast);
+    document.documentElement.style.setProperty('--accent', data.contrast ? 'Highlight' : data.accent);
+    document.body.style.fontSize = (14 * data.textScale) + 'px';
+    main.replaceChildren();
+    let section = node('section');
+    let row = null;
+    for (const item of data.items) {
+        if (item.type === 'heading') {
+            if (section.childElementCount) main.append(section);
+            main.append(node('h2',item.text));
+            section = node('section');
+            row = null;
+        } else if (item.type === 'metrics') {
+            if(section.childElementCount) main.append(section);
+            const metrics = node('div','','metrics');
+            for(const entry of item.items) {
+                const card = node('div','','metric');
+                card.append(node('span',entry.label),node('strong',entry.value));
+                metrics.append(card);
+            }
+            main.append(metrics); section = node('section'); row = null;
+        } else if (item.type === 'inline') {
+            if (!row || !item.same) { row = node('div','','row'); section.append(row); }
+            row.append(node('span',item.text));
+        } else if (item.type === 'chart') {
+            section.append(chart(item.items)); row = null;
+        } else if (item.type === 'grid') {
+            const grid = node('div','','grid');
+            for (const cell of item.items) grid.append(cell.id ? control(cell) : node('span',cell.text));
+            section.append(grid); row = null;
+        } else if (item.type === 'progress') {
+            const progress = node('progress');
+            progress.max = item.max;
+            progress.value = item.value;
+            progress.setAttribute('aria-label','Download progress');
+            section.append(progress); row = null;
+        } else if (item.type === 'table') {
+            section.append(table(item)); row = null;
+        } else if (item.type === 'text' || item.type === 'hint' || item.type === 'pre') {
+            if (item.same && row) row.append(node('span',item.text,item.type));
+            else { section.append(node(item.type === 'pre' ? 'pre' : 'p',item.text,item.type)); row = null; }
+        } else {
+            if (!row || !item.same) { row = node('div','','row'+(item.indent ? ' indent' : '')); section.append(row); }
+            row.append(control(item));
+        }
+    }
+    if (section.childElementCount) main.append(section);
+    if (keep && active) document.getElementById(active)?.focus({preventScroll:true});
+    main.scrollTop = offsets.get(model.key) || 0;
+});
+bridge.postMessage('ready');
+</script>
+</html>

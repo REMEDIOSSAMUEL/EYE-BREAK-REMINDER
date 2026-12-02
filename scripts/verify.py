@@ -1,7 +1,12 @@
 """Verify real Windows PE files/resources and packaged bytes; no Windows runtime test."""
 from pathlib import Path
-import struct, hashlib, json, zipfile, xml.etree.ElementTree as ET
+import struct, hashlib, json, zipfile, argparse, xml.etree.ElementTree as ET
 ROOT=Path(__file__).resolve().parents[1]
+parser=argparse.ArgumentParser(description=__doc__)
+parser.add_argument('--release-dir',type=Path,default=ROOT/'release')
+parser.add_argument('--webview2',action='store_true')
+args=parser.parse_args()
+RELEASE=args.release_dir
 checks=0
 
 def require(value,message):
@@ -65,14 +70,22 @@ class PE:
      raw=self.offset(data_rva);out[route]=self.data[raw:raw+length]
   walk(0,());return out
 
-app=PE(ROOT/'release/EyeBreakReminder.exe')
+app=PE(RELEASE/'EyeBreakReminder.exe')
 require(app.machine==0x8664 and app.magic==0x20b,'Application must be x64 PE32+')
-require(app.timestamp==0,'Application PE timestamp is normalized for deterministic builds')
+if args.webview2:
+ rva,size=app.directory(6)
+ require(rva!=0 and size%28==0,'MSVC debug directory identifies deterministic linking')
+ offset=app.offset(rva)
+ require(any(struct.unpack_from('<I',app.data,offset+i+12)[0]==16 for i in range(0,size,28)),
+         'MSVC reproducible-build marker (IMAGE_DEBUG_TYPE_REPRO)')
+else:
+ require(app.timestamp==0,'Application PE timestamp is normalized for deterministic builds')
 require(app.subsystem==2,'Application must use Windows GUI subsystem')
 require(app.flags&0x160==0x160,'ASLR, NX and high-entropy VA flags')
 require(app.directory(4)==(0,0),'Expected unsigned release')
 imports=app.imports()
 allowed={'advapi32.dll','bcrypt.dll','comctl32.dll','comdlg32.dll','dwmapi.dll','gdi32.dll','gdiplus.dll','kernel32.dll','msvcrt.dll','ole32.dll','oleaut32.dll','shell32.dll','user32.dll','wtsapi32.dll','winmm.dll','uxtheme.dll','winhttp.dll','version.dll'}
+if args.webview2: allowed.add('shlwapi.dll')
 require(all(d.lower() in allowed or d.lower().startswith(('api-ms-win-','ext-ms-win-')) for d in imports),'Only built-in Windows DLLs and OS API-set contracts')
 require('comdlg32.dll' in {d.lower() for d in imports},'Native Windows common-dialog library is linked for ChooseColorW')
 require(not any('libgcc' in d.lower() or 'libstdc++' in d.lower() for d in imports),'No external GCC/C++ runtime DLLs')
@@ -87,6 +100,9 @@ require(b'PerMonitorV2' in manifest and b'processorArchitecture="amd64"' in mani
 require(b'Microsoft.Windows.Common-Controls' in manifest,'Visual styles activation manifest')
 version=resource(16,1)
 release_version=(ROOT/'VERSION').read_text().strip()
+if args.webview2:
+ require(resource(10,300)==(ROOT/'src/web_surface.html').read_bytes(),'Embedded local browser document matches source')
+ require(resource(10,301)==(ROOT/'docs/WEBVIEW2-LOADER-LICENSE.txt').read_bytes(),'Embedded WebView2 loader licence matches source')
 for value in ['Eye Break Reminder',release_version,release_version+'.0']:
  require(value.encode('utf-16le') in version,'Version metadata '+value)
 require('CompanyName'.encode('utf-16le') not in version and 'LegalCopyright'.encode('utf-16le') not in version,'No invented publisher/copyright')
@@ -98,7 +114,7 @@ for i in range(count):
 require(sizes=={(n,n) for n in [16,20,24,32,40,48,64,128,256]},'Embedded icon dimensions')
 for i,name in enumerate(['Gentle','Bell','Chime','Clear','Soft']):
  require(resource(10,101+i)==(ROOT/'assets'/f'{name}.wav').read_bytes(),'Embedded sound bytes '+name)
-installer_path=ROOT/'release/EyeBreakReminder-Setup-x64.exe'
+installer_path=RELEASE/'EyeBreakReminder-Setup-x64.exe'
 if installer_path.exists():
  installer=PE(installer_path)
  require(installer.subsystem==2,'Installer uses Windows GUI subsystem')
@@ -107,8 +123,9 @@ if installer_path.exists():
  script=(ROOT/'installer/setup.nsi').read_text()
  require('IsNativeAMD64' in script and '22000' in script,'Installer restricts native Windows 11 x64')
  require('RequestExecutionLevel user' in script,'Per-user non-elevated installer')
+ require('"DisplayVersion" "${EB_PRODUCT_VERSION}"' in script,'Installed Apps version follows the installer product version')
 for name in ['EyeBreakReminder-Portable-x64.zip','EyeBreakReminder-Source.zip']:
- path=ROOT/'release'/name
+ path=RELEASE/name
  if path.exists():
   with zipfile.ZipFile(path) as archive:
    require(archive.testzip() is None,'Archive CRCs '+name)
@@ -166,11 +183,11 @@ for name in ['EyeBreakReminder-Portable-x64.zip','EyeBreakReminder-Source.zip']:
     require(actual_source==expected_source,'Source ZIP file list exactly matches the package policy for this checked-out source snapshot')
     for relative in sorted(expected_source):
      require(archive.read('EyeBreakReminder/'+relative)==(ROOT/Path(relative)).read_bytes(),'Source ZIP bytes match checked-out source '+relative)
-hashes=ROOT/'release/EyeBreakReminder-SHA256.txt'
+hashes=RELEASE/'EyeBreakReminder-SHA256.txt'
 if hashes.exists():
  for line in hashes.read_text().splitlines():
   digest,name=line.split('  ',1)
-  require(hashlib.sha256((ROOT/'release'/name).read_bytes()).hexdigest()==digest,'SHA256 '+name)
+  require(hashlib.sha256((RELEASE/name).read_bytes()).hexdigest()==digest,'SHA256 '+name)
 report={'application':'EyeBreakReminder.exe','machine':'AMD64 / x64','subsystem':'Windows GUI','windows_dll_imports':imports,'embedded_icon_sizes':sorted(sizes),'embedded_alarm_count':5,'unsigned':True,'runtime_tested_by_this_script':False,'binary_and_package_assertions_passed':checks}
-(ROOT/'release/BINARY-VERIFICATION.json').write_text(json.dumps(report,indent=2)+'\n')
+(RELEASE/'BINARY-VERIFICATION.json').write_text(json.dumps(report,indent=2)+'\n')
 print(f'PASS: {checks} binary/package assertions. Actual x64 Windows GUI executable; ChooseColorW common-dialog library linked; 5 embedded sounds; 9 icon sizes. Runtime checks are reported separately.')

@@ -21,13 +21,13 @@ $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelet
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
 $successorTag = "v$ExpectedSuccessorVersion"
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
@@ -61,6 +61,14 @@ if ($signedUpdate) {
   if ($ExpectedBaselineVersion -ceq '1.4.0') {
     $publishedBaselineHash = '90880BE4B515AF59967FF221E379AB5958D84C2E98F2EF50AC4CC5AECC9DC6A9'
     if ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash) { throw 'The supplied predecessor hash disagrees with the published v1.4.0 executable.' }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if ($ExpectedSuccessorVersion -ceq '2.0.3') {
+    $publishedBaselineHash = '13EC378E00148EFA5AA52A9C710C05314EA0B4822BE628230309C16FE9F14587'
+    if ($ExpectedBaselineVersion -cne '2.0.2' -or
+        ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
+      throw 'The v2.0.3 successor requires the exact published v2.0.2 predecessor.'
+    }
     $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
   }
   if (-not $ExpectedBaselineExecutableSHA256 -or (Get-FileHash -LiteralPath $candidateExecutablePath).Hash -ine $ExpectedBaselineExecutableSHA256) {
@@ -503,7 +511,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
@@ -512,12 +520,35 @@ try {
       Assert ($dashboard.Names -contains 'Completed breaks' -and $dashboard.Names -contains 'Completion rate') 'Signed successor exposes the Statistics dashboard'
       $expected = if ($signedDelete) { '0' } else { '1' }
       $expectedRate = if ($signedDelete) { 'N/A' } else { '100%' }
-      $panel = [EBR_PROD_UI]::FindChild($dashboard.Handle, 'EyeBreakReminder.Statistics')
-      Assert ($panel -ne [IntPtr]::Zero -and [EBR_PROD_UI]::IsWindowVisible($panel)) 'History navigation exposed the native dashboard'
-      Assert ([EBR_PROD_UI]::ControlText($panel,1010) -ceq $expected -and [EBR_PROD_UI]::ControlText($panel,1014) -ceq $expectedRate) 'Dashboard totals reflect the retained or deleted predecessor history'
+      if ($ExpectedSuccessorVersion -ceq '2.0.3') {
+        $documentCondition = [System.Windows.Automation.PropertyCondition]::new(
+          [System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::Document)
+        $layoutWait = [Diagnostics.Stopwatch]::StartNew()
+        $found = $false
+        do {
+          $documents = $dashboard.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,$documentCondition)
+          foreach($document in $documents){
+            $names = @(Get-UiaNames $document)
+            $countIndex = [array]::IndexOf($names,'Completed breaks')
+            $rateIndex = [array]::IndexOf($names,'Completion rate')
+            if($countIndex -ge 0 -and $countIndex+1 -lt $names.Count -and $rateIndex -ge 0 -and $rateIndex+1 -lt $names.Count -and
+               $names[$countIndex+1] -ceq $expected -and $names[$rateIndex+1] -ceq $expectedRate){
+              $found = $true
+              break
+            }
+          }
+          if(!$found){Start-Sleep -Milliseconds 100}
+        }while(!$found -and $layoutWait.Elapsed.TotalSeconds -lt 10)
+        Assert $found 'Accessible WebView2 dashboard totals reflect retained or deleted predecessor history' $names
+      } else {
+        $panel = [EBR_PROD_UI]::FindChild($dashboard.Handle, 'EyeBreakReminder.Statistics')
+        Assert ($panel -ne [IntPtr]::Zero -and [EBR_PROD_UI]::IsWindowVisible($panel)) 'History navigation exposed the native dashboard'
+        Assert ([EBR_PROD_UI]::ControlText($panel,1010) -ceq $expected -and [EBR_PROD_UI]::ControlText($panel,1014) -ceq $expectedRate) 'Dashboard totals reflect the retained or deleted predecessor history'
+
+      }
       Invoke-Button $dashboard 'Calendar history'
       $calendar = Find-Dialog 'Calendar History' $updated.Id 15
-      Assert ($calendar.WindowTitle.StartsWith('Calendar History')) 'Signed successor opens native Calendar history'
+      Assert ($calendar.WindowTitle.StartsWith('Calendar History')) 'Signed successor opens Calendar history'
       Save-Screenshot $calendar 'signed-successor-calendar.png'
       [void][EBR_PROD_UI]::PostMessageW($calendar.Handle, 0x0010, [IntPtr]::Zero, [IntPtr]::Zero)
     }

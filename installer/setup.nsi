@@ -7,11 +7,17 @@ Target x86-unicode
 !include "WinVer.nsh"
 !include "FileFunc.nsh"
 !define EB_PROJECT_ROOT "${__FILEDIR__}\.."
+!ifndef EB_APPLICATION_EXE
+  !define EB_APPLICATION_EXE "${EB_PROJECT_ROOT}\release\EyeBreakReminder.exe"
+!endif
+!ifndef EB_SETUP_OUTPUT
+  !define EB_SETUP_OUTPUT "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Setup-x64.exe"
+!endif
 !define EB_COORDINATOR_MUTEX "Local\EyeBreakReminder.UpdateCoordinator.1"
 !define EB_RUNONCE_KEY "Software\Microsoft\Windows\CurrentVersion\RunOnce"
 !define EB_RECOVERY_VALUE "!EyeBreakReminderUpdateRecovery"
 Name "Eye Break Reminder"
-OutFile "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Setup-x64.exe"
+OutFile "${EB_SETUP_OUTPUT}"
 InstallDir "$LOCALAPPDATA\Programs\EyeBreakReminder"
 InstallDirRegKey HKCU "Software\EyeBreakReminder" "InstallDir"
 RequestExecutionLevel user
@@ -19,11 +25,18 @@ ManifestSupportedOS Win10
 ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 BrandingText "Eye Break Reminder"
-VIProductVersion "2.0.2.0"
+!ifdef EBR_WEBVIEW2
+  !define EB_SETUP_VERSION "2.0.3.0"
+  !define EB_PRODUCT_VERSION "2.0.3"
+!else
+  !define EB_SETUP_VERSION "2.0.2.0"
+  !define EB_PRODUCT_VERSION "2.0.2"
+!endif
+VIProductVersion "${EB_SETUP_VERSION}"
 VIAddVersionKey /LANG=1033 "ProductName" "Eye Break Reminder"
 VIAddVersionKey /LANG=1033 "FileDescription" "Eye Break Reminder Setup"
-VIAddVersionKey /LANG=1033 "FileVersion" "2.0.2.0"
-VIAddVersionKey /LANG=1033 "ProductVersion" "2.0.2"
+VIAddVersionKey /LANG=1033 "FileVersion" "${EB_SETUP_VERSION}"
+VIAddVersionKey /LANG=1033 "ProductVersion" "${EB_PRODUCT_VERSION}"
 !define MUI_ICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_UNICON "${EB_PROJECT_ROOT}\assets\App.ico"
 !define MUI_WELCOMEFINISHPAGE_BITMAP "${EB_PROJECT_ROOT}\assets\installer-wizard.bmp"
@@ -102,6 +115,24 @@ Function .onInit
     MessageBox MB_OK|MB_ICONINFORMATION "Eye Break Reminder requires Windows 11 (build 22000 or newer)."
     Abort
   valid:
+!ifdef EBR_WEBVIEW2
+  SetRegView 32
+  ReadRegStr $0 HKLM "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  SetRegView 64
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    ReadRegStr $0 HKCU "Software\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}" "pv"
+  ${EndIf}
+  ${If} $0 == ""
+  ${OrIf} $0 == "0.0.0.0"
+    SetErrorLevel 3
+    IfSilent webview_abort
+    MessageBox MB_YESNO|MB_ICONINFORMATION|MB_DEFBUTTON2 "Setup requires the Microsoft Evergreen WebView2 Runtime. Open Microsoft's download page? For offline use, download the Evergreen Standalone Installer for x64 on another PC." IDNO webview_abort
+    ExecShell "open" "https://developer.microsoft.com/microsoft-edge/webview2/#download-section"
+  webview_abort:
+    Abort
+  ${EndIf}
+!endif
 FunctionEnd
 Function un.onInit
   ; Silent uninstall has a stable, conservative policy: keep settings/history.
@@ -334,7 +365,7 @@ Section "Eye Break Reminder (required)" MainSection
     Delete "$LOCALAPPDATA\EyeBreakReminder\timer.dat"
   keep_timer:
   SetOutPath "$INSTDIR"
-  File "${EB_PROJECT_ROOT}\release\EyeBreakReminder.exe"
+  File "/oname=EyeBreakReminder.exe" "${EB_APPLICATION_EXE}"
   File "${EB_PROJECT_ROOT}\README.md"
   File "${EB_PROJECT_ROOT}\docs\PRIVACY.md"
   File "${EB_PROJECT_ROOT}\docs\VERIFICATION.md"
@@ -343,7 +374,7 @@ Section "Eye Break Reminder (required)" MainSection
   CreateShortcut "$SMPROGRAMS\Eye Break Reminder\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
   WriteRegStr HKCU "Software\EyeBreakReminder" "InstallDir" "$INSTDIR"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayName" "Eye Break Reminder"
-  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "2.0.2"
+  WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayVersion" "${EB_PRODUCT_VERSION}"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "UninstallString" '$\"$INSTDIR\Uninstall.exe$\"'
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "DisplayIcon" "$INSTDIR\EyeBreakReminder.exe"
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "InstallLocation" "$INSTDIR"

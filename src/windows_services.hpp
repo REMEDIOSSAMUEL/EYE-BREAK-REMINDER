@@ -12,7 +12,14 @@
 #include <commctrl.h>
 #include <shellapi.h>
 #include <shlobj.h>
+#ifdef _MSC_VER
+#include <initguid.h>
+#endif
 #include <oleacc.h>
+#ifdef _MSC_VER
+#undef INITGUID
+#include <guiddef.h>
+#endif
 #include <dwmapi.h>
 #include <wtsapi32.h>
 #include <uxtheme.h>
@@ -29,6 +36,12 @@ inline std::wstring executable(){std::wstring path(32768,L' ');DWORD n=GetModule
 #ifdef EYEBREAK_TEST_BUILD
 inline constexpr double monotonicScale=10.0;
 inline std::wstring dataDirectory(){wchar_t overridePath[32768]{};DWORD length=GetEnvironmentVariableW(L"EBR_GUI_TEST_DATA_DIRECTORY",overridePath,DWORD(std::size(overridePath)));if(length&&length<std::size(overridePath)){std::wstring path(overridePath,length);std::filesystem::create_directories(path);return path;}std::wstring path=executable();const auto slash=path.find_last_of(L"\\/");if(slash==std::wstring::npos)throw std::runtime_error("Test executable folder unavailable");path.resize(slash+1);path+=L"test-data";std::filesystem::create_directories(path);return path;}
+#elif defined(EYEBREAK_LOCAL_RENDER_BUILD)
+inline std::wstring dataDirectory(){
+ auto path=std::filesystem::path(executable()).parent_path()/L"local-render-data";
+ std::filesystem::create_directories(path);
+ return path.wstring();
+}
 #else
 inline std::wstring dataDirectory(){PWSTR raw=nullptr;if(FAILED(SHGetKnownFolderPath(FOLDERID_LocalAppData,0,nullptr,&raw)))throw std::runtime_error("Local data folder unavailable");std::wstring dir=raw;CoTaskMemFree(raw);dir+=L"\\EyeBreakReminder";std::filesystem::create_directories(dir);return dir;}
 #endif
@@ -71,10 +84,15 @@ inline bool writeAtomic(const std::wstring&path,const std::string&data){
 }
 inline void quarantine(const std::wstring&path){MoveFileExW(path.c_str(),(path+L".corrupt").c_str(),MOVEFILE_REPLACE_EXISTING);}
 inline std::wstring startupCommand(){return L"\""+executable()+L"\" --startup";}
+#ifdef EYEBREAK_LOCAL_RENDER_BUILD
+inline bool startupEnabled(){return false;}
+inline bool setStartup(bool){return false;}
+#else
 inline bool startupEnabled(){HKEY key{};if(RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,KEY_QUERY_VALUE,&key)!=ERROR_SUCCESS)return false;
  wchar_t value[32768]{};DWORD type=0,size=sizeof(value);LONG result=RegQueryValueExW(key,L"EyeBreakReminder",nullptr,&type,reinterpret_cast<BYTE*>(value),&size);RegCloseKey(key);return result==ERROR_SUCCESS&&type==REG_SZ&&startupCommand()==value;}
 inline bool setStartup(bool on){HKEY key{};if(RegCreateKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\Run",0,nullptr,0,KEY_SET_VALUE,nullptr,&key,nullptr)!=ERROR_SUCCESS)return false;
  auto command=startupCommand();LONG result=on?RegSetValueExW(key,L"EyeBreakReminder",0,REG_SZ,reinterpret_cast<const BYTE*>(command.c_str()),DWORD((command.size()+1)*sizeof(wchar_t))):RegDeleteValueW(key,L"EyeBreakReminder");RegCloseKey(key);return result==ERROR_SUCCESS||(!on&&result==ERROR_FILE_NOT_FOUND);}
+#endif
 struct Monitor {HMONITOR handle{};std::wstring device;RECT bounds{},work{};bool primary=false;};
 inline std::vector<Monitor> monitors(){std::vector<Monitor> list;EnumDisplayMonitors(nullptr,nullptr,[](HMONITOR h,HDC,LPRECT,LPARAM p)->BOOL{MONITORINFOEXW info{};info.cbSize=sizeof(info);if(GetMonitorInfoW(h,&info))reinterpret_cast<std::vector<Monitor>*>(p)->push_back({h,info.szDevice,info.rcMonitor,info.rcWork,(info.dwFlags&MONITORINFOF_PRIMARY)!=0});return TRUE;},reinterpret_cast<LPARAM>(&list));return list;}
 inline Monitor preferred(const Settings&s,HWND active){auto list=monitors();if(list.empty())return{};auto primary=std::find_if(list.begin(),list.end(),[](auto&m){return m.primary;});Monitor fallback=primary!=list.end()?*primary:list[0];
