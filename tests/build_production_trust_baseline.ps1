@@ -32,12 +32,22 @@ if ($sourceVersion -cnotmatch '^\d+\.\d+\.\d+$') { throw 'The checkout VERSION i
 $sourceResourceVersion = $sourceVersion.Replace('.', ',') + ',0'
 $baselineResourceVersion = $BaselineVersion.Replace('.', ',') + ',0'
 $resourcePath = Join-Path $fixtureRoot 'src\resources.rc'
-$resourceText = [IO.File]::ReadAllText($resourcePath).Replace($sourceResourceVersion, $baselineResourceVersion).Replace($sourceVersion, $BaselineVersion)
-if (-not $resourceText.Contains("PRODUCTVERSION $baselineResourceVersion") -or -not $resourceText.Contains(('"ProductVersion", "{0}\0"' -f $BaselineVersion))) { throw "The isolated baseline version resource does not identify v$BaselineVersion." }
+$resourceText = [IO.File]::ReadAllText($resourcePath)
+if ($resourceText.Contains('PRODUCTVERSION EB_VERSION_NUMBER')) {
+  $resourceText = [regex]::Replace($resourceText,'(?m)^#define EB_VERSION_NUMBER [0-9,]+', "#define EB_VERSION_NUMBER $baselineResourceVersion")
+  $resourceText = [regex]::Replace($resourceText,'(?m)^#define EB_FILE_VERSION "[^"]+"', ('#define EB_FILE_VERSION "{0}.0\0"' -f $BaselineVersion))
+  $resourceText = [regex]::Replace($resourceText,'(?m)^#define EB_PRODUCT_VERSION "[^"]+"', ('#define EB_PRODUCT_VERSION "{0}\0"' -f $BaselineVersion))
+  if (-not $resourceText.Contains(('#define EB_PRODUCT_VERSION "{0}\0"' -f $BaselineVersion))) { throw 'Fixture version macros were not set.' }
+} else {
+  $resourceText = $resourceText.Replace($sourceResourceVersion, $baselineResourceVersion).Replace($sourceVersion, $BaselineVersion)
+  if (-not $resourceText.Contains("PRODUCTVERSION $baselineResourceVersion") -or -not $resourceText.Contains(('"ProductVersion", "{0}\0"' -f $BaselineVersion))) { throw "The isolated baseline version resource does not identify v$BaselineVersion." }
+}
 [IO.File]::WriteAllText($resourcePath, $resourceText, [Text.UTF8Encoding]::new($false))
 $manifestPath = Join-Path $fixtureRoot 'src\app.manifest'
-$manifestText = [IO.File]::ReadAllText($manifestPath).Replace("version=""$sourceVersion.0""", "version=""$BaselineVersion.0""")
-if (-not $manifestText.Contains("version=""$BaselineVersion.0""")) { throw "The isolated baseline application manifest does not identify v$BaselineVersion." }
+$manifestText = [IO.File]::ReadAllText($manifestPath)
+$identity='(<assemblyIdentity name="EyeBreakReminder" version=")[0-9.]+(")'
+if([regex]::Matches($manifestText,$identity).Count -ne 1){throw 'The exact application manifest identity is unavailable.'}
+$manifestText = [regex]::Replace($manifestText,$identity,('${1}' + $BaselineVersion + '.0${2}'))
 [IO.File]::WriteAllText($manifestPath, $manifestText, [Text.UTF8Encoding]::new($false))
 
 $compilerArgs = @(

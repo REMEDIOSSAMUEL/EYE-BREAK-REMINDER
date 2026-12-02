@@ -1,0 +1,46 @@
+name: Windows updater security and recovery fixtures
+on:
+  push:
+    branches:
+      - feature/v2.0.3-4k-60fps-performance
+    paths:
+      - .github/workflows/windows-v2.0.3-recovery-fixtures.yml
+      - src/update_coordinator.hpp
+      - src/update_trust.hpp
+      - tests/build_production_trust_baseline.ps1
+      - tests/updater_windows_tests.cpp
+permissions:
+  contents: read
+jobs:
+  recovery:
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-binutils
+      - name: Build the established Windows security and transaction fixtures
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          make build/updater-windows-tests.exe build/updater-production-policy-test.exe HOST_CXX=g++
+          printf 'MSYS2_ROOT=%s\n' "$(cygpath -aw /)" >> "$GITHUB_ENV"
+      - name: Run CNG, production URL policy, and rollback fixture checks
+        shell: pwsh
+        run: |
+          ./build/updater-windows-tests.exe --test-signatures
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/updater-production-policy-test.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/build_production_trust_baseline.ps1 -BaselineVersion '1.4.0'
+          $env:EBR_TEST_PREVIOUS_APP = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-ProductionTrust-Baseline-1.4.0/release/EyeBreakReminder.exe'
+          ./build/updater-windows-tests.exe
+          exit $LASTEXITCODE
