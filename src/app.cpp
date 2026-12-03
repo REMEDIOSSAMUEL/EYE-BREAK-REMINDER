@@ -56,7 +56,8 @@ constexpr wchar_t BREAK_CLASS[]=L"EyeBreakReminder.Break";
 constexpr wchar_t TRAY_MENU_CLASS[]=L"EyeBreakReminder.TrayMenu";
 constexpr UINT TRAY_MESSAGE=WM_APP+1, ENGINE_MESSAGE=WM_APP+2, PREVIEW_REFRESH=WM_APP+5, RESIZE_REFRESH=WM_APP+6;
 #ifdef EYEBREAK_WEBVIEW2
-constexpr UINT WEB_REFRESH=WM_APP+10, WEB_ACTION=WM_APP+11, WEB_FAILED=WM_APP+12, WEB_FOCUS=WM_APP+16;
+constexpr UINT WEB_REFRESH=WM_APP+10, WEB_ACTION=WM_APP+11, WEB_FAILED=WM_APP+12, WEB_FOCUS=WM_APP+16, WEB_PREPARED=WM_APP+17;
+constexpr UINT_PTR WEB_PREPARE_TIMER=8;
 #ifdef EYEBREAK_LOCAL_RENDER_BUILD
 constexpr UINT WEB_TEST_CAPTURE=WM_APP+13;
 constexpr UINT WEB_TEST_INPUT=WM_APP+14, WEB_TEST_SCROLL=WM_APP+15;
@@ -1526,7 +1527,7 @@ public:
    InvalidateRect(nav[i],nullptr,TRUE);
   }
  }
- void selectSection(int index){
+ void selectSection(int index,bool relayout=true){
   const int section=std::clamp(index,0,SECTION_COUNT-1);
   if(section!=settingsSection){
    if(!restoreSectionScroll)settingsScrollDips[settingsSection]=settingsScroller.position()*96.0/dpi;
@@ -1539,15 +1540,41 @@ public:
    SendMessageW(sectionPicker,CB_SETCURSEL,settingsSection,0);
   }
   for(int i=0;i<SECTION_COUNT;++i){SendMessageW(sectionNav[i],BM_SETCHECK,i==settingsSection?BST_CHECKED:BST_UNCHECKED,0);InvalidateRect(sectionNav[i],nullptr,TRUE);}
-  updateNavigationSelection();
-  if(page==2)layout();
+  if(relayout){
+#ifdef EYEBREAK_WEBVIEW2
+   if(page==2)publishWebContent();
+#endif
+   updateNavigationSelection();
+   if(page==2)layout();
+  }
  }
- void switchPage(int next){
-  page=next;
-  if(page==1&&!dashboardWindow){
+ void ensureDashboard(){
+  if(!dashboardWindow){
    dashboardCreate();
    SetWindowPos(dashboardWindow,nav.back(),0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
   }
+ }
+ void switchPage(int next,int section=-1){
+#ifdef EYEBREAK_WEBVIEW2
+  if(page==0&&next!=0&&mainWeb.ready()&&!hidden&&!IsIconic(main)){
+   prepareWebNavigation(next,section);
+   return;
+  }
+  cancelWebNavigation();
+#endif
+  commitPage(next,section);
+ }
+ void commitPage(int next,int section){
+  if(section>=0)selectSection(section,false);
+  page=next;
+  if(page==1)ensureDashboard();
+#ifdef EYEBREAK_WEBVIEW2
+  if(page==1)dashboardRefresh();
+  // Submit the destination while the shell is still handling the navigation command.
+  // WEB_REFRESH remains coalesced for layout, background changes and initial WebView startup.
+  publishWebContent();
+  if(page==0)showWebSurface(nullptr);
+#endif
   settleScroll();
   updateNavigationSelection();
   for(auto&c:controls)if(c.page!=2)ShowWindow(c.handle,c.page==page?SW_SHOW:SW_HIDE);
@@ -1555,9 +1582,11 @@ public:
    if(overviewDay!=localTime(utc()).day)refreshOverviewToday();
    updateAccessibleTimer();
   }
+#ifndef EYEBREAK_WEBVIEW2
   ShowWindow(settingsPane,page==2?SW_SHOW:SW_HIDE);
   if(dashboardWindow)ShowWindow(dashboardWindow,page==1?SW_SHOW:SW_HIDE);
   if(page==1)dashboardRefresh();
+#endif
   layout();
   updateRenderTimer();
  }
@@ -1627,12 +1656,12 @@ public:
   if(settingsVisible&&!compactSections&&sectionFocus==sectionPicker)SetFocus(sectionNav[settingsSection]);
   if(page==2)move(settingsPane,col.x,paneTop,col.width,std::max(1,h-paneTop-px(12)));
   moveAll(moves,true);
-  if(page==2)layoutSettings();
 #ifdef EYEBREAK_WEBVIEW2
   openMainWeb();
   showWebSurface(page==2?settingsPane:page==1?dashboardWindow:nullptr);
   queueWebRefresh();
 #endif
+  if(page==2)layoutSettings();
   InvalidateRect(main,nullptr,FALSE);
  }
  // Computes content-space geometry once per layout; scrolling only re-applies the offset (positionSettings).
@@ -1676,7 +1705,7 @@ public:
  void layoutSettings(){
   if(!settingsPane)return;
 #ifdef EYEBREAK_WEBVIEW2
-  queueWebRefresh();
+  if(mainWeb.ready()){queueWebRefresh();return;}
 #endif
   RECT paneWindow{},pane{};GetWindowRect(settingsPane,&paneWindow);GetClientRect(settingsPane,&pane);
   const int shellWidth=int(paneWindow.right-paneWindow.left);
@@ -2121,7 +2150,7 @@ public:
   SetWindowPos(trayMenuOwner,HWND_NOTOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE);
   // Return focus to the tray only when the command doesn't open an app window.
   if(chosen!=1&&chosen!=3&&chosen!=5&&chosen!=6)Shell_NotifyIconW(NIM_SETFOCUS,&trayData);
-  switch(chosen){case 1:showMain();break;case 2:togglePause();break;case 3:engine->takeBreak();break;case 4:settings.alarm=!settings.alarm;if(!settings.alarm)audio->stop();settingsChanged();if(page==2)buildSettings();break;case 5:selectSection(previousSettingsSection);switchPage(2);buildSettings();showMain(false);SetFocus(nav[2]);break;case 6:exit();break;}
+  switch(chosen){case 1:showMain();break;case 2:togglePause();break;case 3:engine->takeBreak();break;case 4:settings.alarm=!settings.alarm;if(!settings.alarm)audio->stop();settingsChanged();if(page==2)buildSettings();break;case 5:switchPage(2,previousSettingsSection);buildSettings();showMain(false);SetFocus(nav[2]);break;case 6:exit();break;}
  }
  void togglePause(){if(engine->snapshot().paused){observeEnvironment(true);engine->resume();}else {engine->pause();audio->stop();}}
  void settingsChanged(){settings.validate();if(engine->configure(settings)){observeEnvironment(true,false);tickTimer();schedule();}dirtySettings=true;applyTheme();updateTray();updateScheduleStatus();InvalidateRect(main,nullptr,TRUE);}
@@ -2183,11 +2212,11 @@ public:
   if(loading)return;
   if(code==EN_SETFOCUS||code==CBN_SETFOCUS||code==BN_SETFOCUS)ensureFocused(find(id));
   if(code==BN_CLICKED){
-   if(id==NAV_ABOUT){selectSection(SECTION_COUNT-1);switchPage(2);return;}
-   if(id==NAV_SETTINGS&&settingsSection==SECTION_COUNT-1)selectSection(previousSettingsSection);
+   if(id==NAV_ABOUT){switchPage(2,SECTION_COUNT-1);return;}
+   if(id==NAV_SETTINGS&&settingsSection==SECTION_COUNT-1){switchPage(2,previousSettingsSection);return;}
    if(id>=NAV_TIMER&&id<=NAV_SETTINGS){switchPage(id-NAV_TIMER);return;}
    if(id==OVERVIEW_HISTORY){switchPage(1);SetFocus(nav[1]);return;}
-   if(id==OVERVIEW_SETTINGS){selectSection(3);switchPage(2);SetFocus(nav[2]);return;}
+   if(id==OVERVIEW_SETTINGS){switchPage(2,3);SetFocus(nav[2]);return;}
   }
   if(id==SECTION_PICKER&&code==CBN_SELCHANGE){
    const int section=int(SendMessageW(sectionPicker,CB_GETCURSEL,0,0));
@@ -2576,8 +2605,12 @@ public:
    case WEB_FOCUS:a.focusFromWeb(w!=0);return 0;
    case WEB_REFRESH:a.mainWebRefreshPending=false;a.publishWebSurface();return 0;
    case WEB_ACTION:a.publishWebSurface();a.runWebActions();return 0;
+   case WEB_PREPARED:a.finishWebNavigation(static_cast<int>(w));return 0;
    case WEB_FAILED:
-    a.mainWeb.close();a.mainWebModel.clear();a.mainWebFailed=true;a.publishWebSurface();return 0;
+    a.mainWeb.close();a.mainWebModel.clear();a.mainWebFailed=true;
+    if(a.pendingWebPage)a.finishWebNavigation(a.pendingWebRevision);
+    else a.layout();
+    return 0;
    case WM_MOVE:a.mainWeb.geometryChanged();break;
 #endif
    case WM_SIZE:if(a.settingsPane&&!a.applyingMainDpi){if(w==SIZE_MINIMIZED){if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);a.updateRenderTimer();}else {a.layout();a.updateRenderTimer();}}return 0;
@@ -2632,7 +2665,11 @@ public:
    case WM_DISPLAYCHANGE:a.refreshDisplays();return 0;
    case WM_VSCROLL:if(l&&reinterpret_cast<HWND>(l)==a.overviewBar){a.scrollOverview(LOWORD(w));return 0;}break;
    case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
-   case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();return 0;
+   case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();
+#ifdef EYEBREAK_WEBVIEW2
+    else if(w==WEB_PREPARE_TIMER)a.finishWebNavigation(a.pendingWebRevision);
+#endif
+    return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
     case DEFERRED_UPDATE:a.dispatchDeferredAutomaticUpdate();return 0;
     case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
@@ -2697,7 +2734,7 @@ public:
 #ifdef EYEBREAK_WEBVIEW2
    if(enterWebContent(message))continue;
 #endif
-   if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(handleScrollKey(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();selectSection(previousSettingsSection);switchPage(2);SetFocus(nav[2]);continue;}}
+   if(handleStatisticsCalendarMessage(message))continue;if(message.message==WM_MOUSEWHEEL&&handleWheel(message))continue;if(handleScrollKey(message))continue;if(message.message==WM_KEYDOWN&&GetKeyState(VK_CONTROL)<0){if(message.wParam=='R'){engine->reset();continue;}if(message.wParam=='B'&&GetKeyState(VK_SHIFT)<0){engine->takeBreak();continue;}if(message.wParam==VK_OEM_COMMA){showMain();switchPage(2,previousSettingsSection);SetFocus(nav[2]);continue;}}
    if(message.message==WM_SYSKEYDOWN&&message.wParam=='T'&&GetKeyState(VK_MENU)<0&&
       GetAncestor(message.hwnd,GA_ROOT)==main){switchPage(0);SetFocus(nav[0]);continue;}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_RETURN){HWND focus=GetFocus();wchar_t clsName[32]{};GetClassNameW(focus,clsName,32);if(wcscmp(clsName,L"Button")==0){SendMessageW(focus,BM_CLICK,0,0);continue;}

@@ -178,7 +178,7 @@ public:
     void show(RECT bounds, bool visible) {
         if (!state_ || !state_->controller) return;
         auto& state = *state_;
-        if ((!state.boundsKnown || !EqualRect(&state.appliedBounds, &bounds)) &&
+        if (visible && (!state.boundsKnown || !EqualRect(&state.appliedBounds, &bounds)) &&
             SUCCEEDED(state.controller->put_Bounds(bounds))) {
             state.appliedBounds = bounds;
             state.boundsKnown = true;
@@ -188,6 +188,15 @@ public:
             state.visible = visible;
             state.visibilityKnown = true;
         }
+    }
+    void stage() {
+        if (!ready()) return;
+        RECT client{};
+        GetClientRect(state_->parent, &client);
+        RECT bounds = state_->appliedBounds;
+        if (!state_->boundsKnown) bounds = client;
+        OffsetRect(&bounds, client.right - bounds.left, 0);
+        show(bounds, true);
     }
     bool focus(bool backwards) {
         return ready() && SUCCEEDED(state_->controller->MoveFocus(backwards ?

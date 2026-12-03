@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.0.3 — 4K Rendering & 60 FPS Performance (in development)
+## 2.0.4 — Navigation Responsiveness (in development)
+
+- Prepare the selected WebView2 page before revealing it from Overview. Skip duplicate layout when switching between Settings and About.
+
+## 2.0.3 — 4K Rendering & Smooth Scrolling (released)
 
 - Render scrollable Settings, History and Insights, Calendar, About and updater content with the Microsoft Evergreen WebView2 Runtime.
 - Retain the native timer and tray integration, settings and history, and signed update verification.

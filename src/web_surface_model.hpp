@@ -135,15 +135,17 @@ class Model {
     std::wstring content_;
     std::vector<Action> actions_;
 public:
-    void publish(Surface& surface, std::wstring_view key, bool dark, bool contrast, double scale, Document doc, COLORREF accent = RGB(29, 73, 216)) {
+    int publish(Surface& surface, std::wstring_view key, bool dark, bool contrast, double scale, Document doc, COLORREF accent = RGB(29, 73, 216), bool prepare = false) {
         std::wstring content = L",\"key\":" + quote(key) + (dark ? L",\"dark\":true" : L",\"dark\":false") +
             (contrast ? L",\"contrast\":true" : L",\"contrast\":false") +
             L",\"accent\":" + quote(cssColor(accent)) + L",\"textScale\":" + std::to_wstring(scale) + L",\"items\":[" + doc.items + L"]}";
         actions_ = std::move(doc.actions);
-        if (content == content_) return;
+        if (!prepare && content == content_) return revision_;
         revision_ = revision_ == 999999999 ? 1 : revision_ + 1;
         content_ = std::move(content);
-        surface.publish(L"{\"revision\":" + std::to_wstring(revision_) + content_);
+        surface.publish(L"{\"revision\":" + std::to_wstring(revision_) +
+                        (prepare ? L",\"prepare\":true" : L"") + content_);
+        return revision_;
     }
     void receive(std::wstring_view request) {
         const auto first = request.find(L':');

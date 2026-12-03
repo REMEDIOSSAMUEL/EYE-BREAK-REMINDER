@@ -1,10 +1,11 @@
-param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$EvidenceDirectory)
+param([Parameter(Mandatory)][string]$Executable,[Parameter(Mandatory)][string]$EvidenceDirectory,
+    [string]$ExpectedProductVersion='2.0.3')
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){throw 'Requires a disposable GitHub-hosted Windows runner'}
 $data=Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EyeBreakReminder'
 $profile=Join-Path $data 'webview2-profile'
 if((Test-Path -LiteralPath $data) -or (Get-Process -Name EyeBreakReminder -ErrorAction SilentlyContinue)){throw 'Existing application session or data'}
-if((Get-Item -LiteralPath $Executable).VersionInfo.ProductVersion -cne '2.0.3'){throw 'Unexpected test executable'}
+if((Get-Item -LiteralPath $Executable).VersionInfo.ProductVersion -cne $ExpectedProductVersion){throw 'Unexpected test executable'}
 [void](New-Item -ItemType Directory -Path $data,$EvidenceDirectory)
 [IO.File]::WriteAllText((Join-Path $data 'settings.ini'),"tray=1`ntrayExplained=1`nautoStart=0`nstartup=0`nautoCheckUpdates=0`nnotifications=0`n")
 Add-Type -Namespace Ebr -Name HostedWindow -MemberDefinition @"
@@ -50,7 +51,14 @@ try {
     Wait-For {$app.Refresh(); $app.MainWindowHandle -ne [IntPtr]::Zero} 'No interactive app window'
     $main=$app.MainWindowHandle
     if(![Ebr.HostedWindow]::Post($main,0x111,[IntPtr]12,[IntPtr]::Zero)){throw 'Settings navigation failed'}
-    Wait-For { @(Get-OwnedTree).Count -gt 1 } 'WebView2 process tree did not start'
+    # Exclude Chromium startup from the hidden idle window.
+    Wait-For {
+        $ownedPids=@((Get-OwnedTree).Pid)
+        $commands=@(Get-WebViewProcesses | Where-Object { $_.ProcessId -in $ownedPids } |
+            ForEach-Object CommandLine)
+        ($commands -match '(?:^|\s)--type=renderer(?:\s|$)').Count -gt 0 -and
+            ($commands -match '(?:^|\s)--type=gpu-process(?:\s|$)').Count -gt 0
+    } 'WebView2 renderer and GPU process did not start'
     Start-Sleep -Seconds 2
     $report.Visible=@(Get-OwnedTree)
     if(![Ebr.HostedWindow]::Post($main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Close-to-tray input failed'}

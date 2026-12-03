@@ -1,6 +1,7 @@
 param(
     [Parameter(Mandatory)][string]$PackageDirectory,
-    [Parameter(Mandatory)][string]$EvidenceDirectory
+    [Parameter(Mandatory)][string]$EvidenceDirectory,
+    [string]$ExpectedProductVersion='2.0.3'
 )
 $ErrorActionPreference='Stop'
 if($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows'){
@@ -14,9 +15,9 @@ $key='HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder
 if((Test-Path -LiteralPath $appData) -or (Test-Path -LiteralPath $key)){
     throw 'Existing application data or registration is present.'
 }
-if((Get-Item -LiteralPath $setup).VersionInfo.ProductVersion -cne '2.0.3'){throw 'Unexpected installer version'}
+if((Get-Item -LiteralPath $setup).VersionInfo.ProductVersion -cne $ExpectedProductVersion){throw 'Unexpected installer version'}
 [void](New-Item -ItemType Directory -Path $EvidenceDirectory -Force)
-$report=[ordered]@{Version='2.0.3';SetupHash=(Get-FileHash -LiteralPath $setup).Hash;InstallExitCode=$null;
+$report=[ordered]@{Version=$ExpectedProductVersion;SetupHash=(Get-FileHash -LiteralPath $setup).Hash;InstallExitCode=$null;
     AppHashMatched=$false;RegistrationVersion=$null;UninstallExitCode=$null;DataPreserved=$false}
 function Invoke-Package([string]$exe,[string]$arguments) {
     $process=Start-Process -FilePath $exe -ArgumentList $arguments -PassThru
@@ -33,7 +34,7 @@ try{
     $installed=Join-Path $target 'EyeBreakReminder.exe'
     $report.AppHashMatched=(Get-FileHash -LiteralPath $installed).Hash -ceq (Get-FileHash -LiteralPath $standalone).Hash
     $report.RegistrationVersion=(Get-ItemProperty -LiteralPath $key).DisplayVersion
-    if(!$report.AppHashMatched -or $report.RegistrationVersion -cne '2.0.3'){throw 'Installed payload or registration version differs'}
+    if(!$report.AppHashMatched -or $report.RegistrationVersion -cne $ExpectedProductVersion){throw 'Installed payload or registration version differs'}
     [void](New-Item -ItemType Directory -Path $appData)
     [IO.File]::WriteAllText((Join-Path $appData 'settings.ini'),"workMinutes=31`n")
     $stamp=[DateTimeOffset]::UtcNow.ToUnixTimeSeconds()-120

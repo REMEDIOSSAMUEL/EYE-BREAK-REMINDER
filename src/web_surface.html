@@ -152,24 +152,24 @@ bridge.addEventListener('message', ({data}) => {
     document.documentElement.dataset.contrast = String(data.contrast);
     document.documentElement.style.setProperty('--accent', data.contrast ? 'Highlight' : data.accent);
     document.body.style.fontSize = (14 * data.textScale) + 'px';
-    main.replaceChildren();
+    const content = document.createDocumentFragment();
     let section = node('section');
     let row = null;
     for (const item of data.items) {
         if (item.type === 'heading') {
-            if (section.childElementCount) main.append(section);
-            main.append(node('h2',item.text));
+            if (section.childElementCount) content.append(section);
+            content.append(node('h2',item.text));
             section = node('section');
             row = null;
         } else if (item.type === 'metrics') {
-            if(section.childElementCount) main.append(section);
+            if(section.childElementCount) content.append(section);
             const metrics = node('div','','metrics');
             for(const entry of item.items) {
                 const card = node('div','','metric');
                 card.append(node('span',entry.label),node('strong',entry.value));
                 metrics.append(card);
             }
-            main.append(metrics); section = node('section'); row = null;
+            content.append(metrics); section = node('section'); row = null;
         } else if (item.type === 'inline') {
             if (!row || !item.same) { row = node('div','','row'); section.append(row); }
             row.append(node('span',item.text));
@@ -195,9 +195,15 @@ bridge.addEventListener('message', ({data}) => {
             row.append(control(item));
         }
     }
-    if (section.childElementCount) main.append(section);
+    if (section.childElementCount) content.append(section);
+    main.replaceChildren(content);
     if (keep && active) document.getElementById(active)?.focus({preventScroll:true});
     main.scrollTop = offsets.get(model.key) || 0;
+    if (data.prepare) {
+        requestAnimationFrame(() => requestAnimationFrame(() => {
+            if (model.revision === data.revision) bridge.postMessage('prepared:' + data.revision);
+        }));
+    }
 });
 bridge.postMessage('ready');
 </script>
