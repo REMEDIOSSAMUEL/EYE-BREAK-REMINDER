@@ -1,0 +1,13 @@
+{
+  "signed_run_id": "47192674750",
+  "signed_commit": "c44281ddffe72f786035b17b503c918e1d8d85a1",
+  "signed_artifact_id": "15768802948",
+  "signed_artifact_digest": "sha256:9dfca4d9f2fe012fedd764c2e49d8bc2a908ddbfefcde348382133116b2bf5a3",
+  "previous_retest_run": "47194250749",
+  "previous_retest_commit": "57297d4edbe13621b29498d19302cc24425ffa07",
+  "failed_job": "144568027222",
+  "passing_job_ids": [
+    "144568027331",
+    "144568027420"
+  ]
+}

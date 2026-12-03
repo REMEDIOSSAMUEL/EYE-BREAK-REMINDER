@@ -14,6 +14,7 @@ import hashlib
 import json
 import re
 import socket
+import sys
 import threading
 import time
 from datetime import datetime, timezone
@@ -30,13 +31,17 @@ class TLSHTTPServer(ThreadingHTTPServer):
     daemon_threads = True
     allow_reuse_address = True
 
-    def get_request(self):
-        connection, address = super().get_request()
+    def process_request_thread(self, connection, address):
+        # Handshake in the worker so a second loopback connection can be accepted immediately.
+        connection.settimeout(10)
         try:
-            return self.ssl_context.wrap_socket(connection, server_side=True), address
-        except Exception:
+            secure = self.ssl_context.wrap_socket(connection, server_side=True)
+        except OSError as error:
             connection.close()
-            raise
+            print(f"TLS handshake closed on {address[0]}:{address[1]}: {error}", file=sys.stderr, flush=True)
+            return
+        secure.settimeout(None)
+        super().process_request_thread(secure, address)
 
 
 class IPv6ThreadingHTTPServer(TLSHTTPServer):
@@ -108,6 +113,13 @@ def make_handler(
 
         def log_message(self, _format, *_args):
             return
+
+        def do_HEAD(self):
+            host = self.headers.get("Host", "").lower().removesuffix(":443")
+            self.send_response(204 if self.path == "/__ebr_fixture_health" and host in {"api.github.com", "github.com"} else 404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
 
         def do_GET(self):
             host = self.headers.get("Host", "").lower()

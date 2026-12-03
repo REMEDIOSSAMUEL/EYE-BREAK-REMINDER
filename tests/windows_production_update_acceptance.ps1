@@ -20,17 +20,19 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update trans
 $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelete')
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
-$v205InstalledPreserve = $ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed'
-if ($v205InstalledPreserve) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
+$waitForCompleteProgress = $ExpectedSuccessorVersion -ceq '2.0.6' -or
+  ($ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed')
+$checkFixtureTransport = $ExpectedSuccessorVersion -ceq '2.0.6' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed'
+if ($waitForCompleteProgress) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
 $successorTag = "v$ExpectedSuccessorVersion"
-$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5')
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')
+$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5','2.0.6')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
@@ -87,6 +89,14 @@ if ($signedUpdate) {
     if ($ExpectedBaselineVersion -cne '2.0.4' -or
         ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
       throw 'The v2.0.5 successor requires the exact published v2.0.4 predecessor.'
+    }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if ($ExpectedSuccessorVersion -ceq '2.0.6') {
+    $publishedBaselineHash = '72EF5036557DFDEA1552D1449F7F6F591466D29F897CB496D5E9D0A2D9C739D2'
+    if ($ExpectedBaselineVersion -cne '2.0.5' -or
+        ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
+      throw 'The v2.0.6 successor requires the exact published v2.0.5 predecessor.'
     }
     $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
   }
@@ -175,6 +185,35 @@ public static class EBR_PROD_UI {
  }
  public static string Countdown(IntPtr hwnd){return ControlText(hwnd,40);}
  public static bool ExitWindow(IntPtr hwnd){uint message=RegisterWindowMessageW("EyeBreakReminder.Exit.Native.1");return PostMessageW(hwnd,message,IntPtr.Zero,IntPtr.Zero);}
+ [DllImport("winhttp.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr WinHttpOpen(string agent,uint access,string proxy,string bypass,uint flags);
+ [DllImport("winhttp.dll",SetLastError=true)] static extern bool WinHttpSetTimeouts(IntPtr session,int resolve,int connect,int send,int receive);
+ [DllImport("winhttp.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr WinHttpConnect(IntPtr session,string host,ushort port,uint reserved);
+ [DllImport("winhttp.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern IntPtr WinHttpOpenRequest(IntPtr connection,string verb,string path,string version,string referer,IntPtr types,uint flags);
+ [DllImport("winhttp.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool WinHttpSendRequest(IntPtr request,string headers,uint length,IntPtr data,uint bytes,uint total,IntPtr context);
+ [DllImport("winhttp.dll",SetLastError=true)] static extern bool WinHttpReceiveResponse(IntPtr request,IntPtr reserved);
+ [DllImport("winhttp.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern bool WinHttpQueryHeaders(IntPtr request,uint query,string name,out uint status,ref uint size,IntPtr index);
+ [DllImport("winhttp.dll")] static extern bool WinHttpCloseHandle(IntPtr handle);
+ public static string ProbeSecureFixture(string host){
+   IntPtr session=IntPtr.Zero,connection=IntPtr.Zero,request=IntPtr.Zero;
+   try{
+     session=WinHttpOpen("Eye Break Reminder fixture health",0,null,null,0);
+     if(session==IntPtr.Zero)return "open/"+Marshal.GetLastWin32Error();
+     if(!WinHttpSetTimeouts(session,5000,5000,5000,10000))return "timeouts/"+Marshal.GetLastWin32Error();
+     connection=WinHttpConnect(session,host,443,0);
+     if(connection==IntPtr.Zero)return "connect/"+Marshal.GetLastWin32Error();
+     request=WinHttpOpenRequest(connection,"HEAD","/__ebr_fixture_health",null,null,IntPtr.Zero,0x800000);
+     if(request==IntPtr.Zero)return "request/"+Marshal.GetLastWin32Error();
+     if(!WinHttpSendRequest(request,null,0,IntPtr.Zero,0,0,IntPtr.Zero))return "send/"+Marshal.GetLastWin32Error();
+     if(!WinHttpReceiveResponse(request,IntPtr.Zero))return "receive/"+Marshal.GetLastWin32Error();
+     uint bytes=4,status=0;
+     if(!WinHttpQueryHeaders(request,0x20000013,null,out status,ref bytes,IntPtr.Zero))return "status/"+Marshal.GetLastWin32Error();
+     return "HTTP/"+status;
+   }finally{
+     if(request!=IntPtr.Zero)WinHttpCloseHandle(request);
+     if(connection!=IntPtr.Zero)WinHttpCloseHandle(connection);
+     if(session!=IntPtr.Zero)WinHttpCloseHandle(session);
+   }
+ }
 }
 '@
 Add-Type -TypeDefinition $native -ErrorAction Stop
@@ -184,6 +223,23 @@ Add-Type -AssemblyName System.Drawing -ErrorAction Stop
 
 function Record([string]$Name,[string]$Status,$Details=$null) { $entry=[pscustomobject]@{Name=$Name;Status=$Status;Details=$Details;Utc=[DateTime]::UtcNow.ToString('o')};$script:events.Add($entry);Write-Host ('EBR_UPDATE_EVENT '+($entry|ConvertTo-Json -Depth 10 -Compress)) }
 function Assert([bool]$Ok,[string]$Name,$Details=$null) { if(-not $Ok){Record $Name 'FAIL' $Details;throw "Production updater acceptance failed: $Name ($Details)"};$script:assertions++;Record $Name 'PASS' $Details }
+function Confirm-FixtureTransport {
+  for($attempt=1;$attempt-le3;$attempt++){
+    $results=[ordered]@{}
+    foreach($hostName in @('api.github.com','github.com')){
+      $addresses=@([Net.Dns]::GetHostAddresses($hostName)|ForEach-Object IPAddressToString)
+      if($addresses.Count-ne2-or$addresses-notcontains'127.0.0.1'-or$addresses-notcontains'::1'){throw "Fixture routing changed for $hostName"}
+      $results[$hostName]=[EBR_PROD_UI]::ProbeSecureFixture($hostName)
+    }
+    Record 'WinHTTP authenticated fixture transport readiness' 'INFO' ([pscustomobject]@{Attempt=$attempt;Results=$results})
+    if(@($results.Values|Where-Object {$_-cne'HTTP/204'}).Count-eq0){return}
+    if(@($results.Values|Where-Object {$_-cne'HTTP/204'-and$_-notmatch'/12007$'}).Count){break}
+    & ipconfig.exe /flushdns | Out-Host
+    if($LASTEXITCODE){throw 'Could not refresh isolated DNS after a WinHTTP resolution failure.'}
+    Start-Sleep -Milliseconds 500
+  }
+  throw 'WinHTTP could not verify both isolated HTTPS endpoints with normal certificate checks.'
+}
 function Read-SettingsMap([string]$Path) { $map=@{};foreach($line in Get-Content -LiteralPath $Path){$separator=$line.IndexOf('=');if($separator-gt0){$map[$line.Substring(0,$separator)]=$line.Substring($separator+1)}};return $map }
 function Get-UiaNames($Root) { $names=[Collections.Generic.List[string]]::new();try{if($Root.Current.Name){$names.Add($Root.Current.Name)}}catch{};try{$all=$Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition);foreach($item in $all){try{if($item.Current.Name){$names.Add($item.Current.Name)}}catch{}}}catch{};return $names.ToArray() }
 function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120,[string[]]$RequiredText=@()) {
@@ -270,14 +326,23 @@ function Wait-SelectedUpdateOption($Dialog,[string]$Name) {
   } while ($watch.Elapsed.TotalSeconds -lt 5)
   return $false
 }
-function Find-CheckboxToggle($Dialog,[string]$Name) {
+function Find-CheckboxToggle($Dialog,[string]$Name,[int]$WaitSeconds=0) {
   $nameCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$Name)
   $typeCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::CheckBox)
   $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($nameCondition,$typeCondition))
-  $element = $Dialog.Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
-  $toggle = $null
-  if (-not $element -or -not $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) { throw "The application did not expose the '$Name' checkbox and its accessible toggle action." }
-  return $toggle
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  do {
+    try {
+      $root=if($WaitSeconds){[System.Windows.Automation.AutomationElement]::FromHandle($Dialog.Handle)}else{$Dialog.Root}
+      $element=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+      $toggle=$null
+      if($element -and (!$WaitSeconds -or ($element.Current.IsEnabled -and !$element.Current.IsOffscreen)) -and
+         $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)){return $toggle}
+    } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    if($watch.Elapsed.TotalSeconds -ge $WaitSeconds){break}
+    Start-Sleep -Milliseconds 100
+  } while($true)
+  throw "The application did not expose the '$Name' checkbox and its accessible toggle action."
 }
 function Wait-SavedSetting([string]$Path,[string]$Key,[string]$Value) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -484,9 +549,19 @@ try {
     Invoke-Button (Find-Dialog 'Eye Break Reminder' $appProcess.Id 30) 'Settings'
     Invoke-Button (Find-Dialog 'About' $appProcess.Id 15) 'About'
     $about = Find-Dialog 'Check for Updates' $appProcess.Id 20
+    if($checkFixtureTransport){Confirm-FixtureTransport}
     $check = Find-Button $about 'Check for Updates'
     if ($check.Current.IsEnabled) { Invoke-Button $about 'Check for Updates' }
-    $choice = Find-Dialog 'Eye Break Reminder Update Available' $appProcess.Id 60
+    try { $choice = Find-Dialog 'Eye Break Reminder Update Available' $appProcess.Id 60 }
+    catch {
+      if(-not$checkFixtureTransport-or$_.Exception.Message-notmatch'DNS could not resolve the signed update metadata host'){throw}
+      $staged=Join-Path $dataDir 'updates'
+      if((Test-Path -LiteralPath $staged) -and @(Get-ChildItem -LiteralPath $staged -Force).Count){throw 'Cannot retry a DNS failure while a transaction is staged.'}
+      Record 'Published predecessor returned a DNS error before staging' 'INFO' 'Retrying once after the isolated WinHTTP endpoint check.'
+      Confirm-FixtureTransport
+      Invoke-Button $about 'Check for Updates' -Visible -WaitSeconds 10
+      $choice=Find-Dialog 'Eye Break Reminder Update Available' $appProcess.Id 60
+    }
     $choiceText = $choice.Names -join ' | '
     Assert ($choiceText.Contains("Current version: $ExpectedBaselineVersion") -and $choiceText.Contains("Available version: $successorTag")) "Production v$ExpectedBaselineVersion discovered the newer signed offer" $choiceText
     Assert (Wait-SelectedUpdateOption $choice 'Preserve my settings (Recommended)') 'Preserve Settings is selected'
@@ -497,22 +572,25 @@ try {
       Assert (Wait-SelectedUpdateOption $choice $cleanName) 'The user selected Clean Install'
     }
     Save-Screenshot $choice 'signed-update-offer.png'
-    Invoke-Button $choice 'Download & Install'
+    if($ExpectedSuccessorVersion -ceq '2.0.6'){Invoke-Button $choice 'Download & Install' -Visible -WaitSeconds 10}
+    else{Invoke-Button $choice 'Download & Install'}
     if ($signedClean) {
       $confirmation = Find-Dialog 'Clean Installation' $appProcess.Id 15
       Assert (($confirmation.Names -join ' ').Contains('history and statistics will be preserved')) 'Clean Install confirmation explains default history retention'
-      $historyToggle = Find-CheckboxToggle $confirmation 'Also delete existing history and statistics'
+      $checkboxWait=if($ExpectedSuccessorVersion -ceq '2.0.6'){10}else{0}
+      $historyToggle = Find-CheckboxToggle $confirmation 'Also delete existing history and statistics' -WaitSeconds $checkboxWait
       Assert ($historyToggle.Current.ToggleState -eq $toggleOff) 'History deletion is initially unchecked'
       if ($signedDelete) {
         $historyToggle.Toggle()
         Assert ($historyToggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) 'The user explicitly selected history deletion'
       }
       Save-Screenshot $confirmation 'signed-clean-install-confirmation.png'
-      Invoke-Button $confirmation 'Confirm Clean Install'
+      if($ExpectedSuccessorVersion -ceq '2.0.6'){Invoke-Button $confirmation 'Confirm Clean Install' -Visible -WaitSeconds 10}
+      else{Invoke-Button $confirmation 'Confirm Clean Install'}
     }
     Save-Screenshot (Find-Dialog 'Downloading Eye Break Reminder' $appProcess.Id 30) 'signed-update-progress.png'
     $requiredReadyText = @()
-    if ($v205InstalledPreserve) {
+    if ($waitForCompleteProgress) {
       $requiredReadyText = @('(100%)','SHA-256 digest matches GitHub','Install Update')
     }
     $ready = Find-Dialog 'Ready to install.' $appProcess.Id 45 -RequiredText $requiredReadyText
@@ -528,7 +606,7 @@ try {
       $seedLost = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAtHandoff[$_] })
       Assert ($seedLost.Count -eq 0) 'All nondefault preferences, including the new keys, are present before Clean Install' $seedLost
     }
-    if ($v205InstalledPreserve) {
+    if ($waitForCompleteProgress) {
       Invoke-Button $ready 'Install Update' -Visible -WaitSeconds 10
     } else {
       Invoke-Button $ready 'Install Update'
@@ -588,7 +666,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
@@ -1048,7 +1126,7 @@ finally {
       Record 'Remove disposable startup registration' 'PASS' 'Only the exact runner-owned Eye Break Reminder command was removed; an already-removed value is accepted.'
     }catch{Record 'Remove disposable startup registration' 'FAIL' $_.Exception.Message}
   }
-  if ($v205InstalledPreserve -and (Test-Path -LiteralPath $dataDir)) {
+  if ($waitForCompleteProgress -and (Test-Path -LiteralPath $dataDir)) {
     try {
       $attempts = Remove-SoakProfile $dataDir
       Record 'Remove disposable Eye Break Reminder profile fixture' 'PASS' @{Path=$dataDir; Attempts=$attempts}

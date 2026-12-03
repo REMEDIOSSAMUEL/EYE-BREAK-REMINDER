@@ -335,7 +335,14 @@ inline bool setRecoveryRegistration(const Transaction&t,bool enabled){
     return ok;
 }
 inline bool recoveryRegistrationAbsent(){HKEY key{};LONG open=RegOpenKeyExW(HKEY_CURRENT_USER,L"Software\\Microsoft\\Windows\\CurrentVersion\\RunOnce",0,KEY_QUERY_VALUE,&key);if(open==ERROR_FILE_NOT_FOUND)return true;if(open!=ERROR_SUCCESS)return false;DWORD type=0,bytes=0;LONG result=RegQueryValueExW(key,L"!EyeBreakReminderUpdateRecovery",nullptr,&type,nullptr,&bytes);RegCloseKey(key);return result==ERROR_FILE_NOT_FOUND;}
-inline bool acquireCoordinatorMutex(HANDLE&mutex,const wchar_t*name=L"Local\\EyeBreakReminder.UpdateCoordinator.1"){
+inline constexpr wchar_t CoordinatorMutexName[]=L"Local\\EyeBreakReminder.UpdateCoordinator.1";
+inline bool coordinatorActive(){
+    HANDLE mutex=OpenMutexW(SYNCHRONIZE,FALSE,CoordinatorMutexName);
+    if(!mutex)return GetLastError()!=ERROR_FILE_NOT_FOUND;
+    CloseHandle(mutex);
+    return true;
+}
+inline bool acquireCoordinatorMutex(HANDLE&mutex,const wchar_t*name=CoordinatorMutexName){
     mutex=CreateMutexW(nullptr,FALSE,name);if(!mutex)return false;
     if(GetLastError()==ERROR_ALREADY_EXISTS){CloseHandle(mutex);mutex=nullptr;return false;}
     return true;

@@ -1,0 +1,95 @@
+name: Verify v2.0.6 soak picker persistence
+on:
+  push:
+    branches: [fix/v2.0.6-automatic-updater]
+    paths:
+      - 'release-inputs/v2.0.6/soak-picker-recovery.json'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify-picker-persistence:
+    runs-on: windows-2025
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: Verify original candidate and soak identities
+        id: original
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $p = Get-Content release-inputs/v2.0.6/soak-picker-recovery.json -Raw | ConvertFrom-Json
+          git merge-base --is-ancestor $p.frozen_commit HEAD
+          if ($LASTEXITCODE) { throw 'Recovery must descend from the frozen commit.' }
+          git diff --exit-code $p.frozen_commit HEAD -- src assets installer VERSION
+          if ($LASTEXITCODE) { throw 'The approved application and package inputs changed.' }
+          $api = "repos/$env:GITHUB_REPOSITORY/actions"
+          $run = gh api "$api/runs/$($p.frozen_run_id)" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -cne $p.frozen_commit -or $run.head_branch -cne $env:GITHUB_REF_NAME -or
+              $run.path -cne '.github/workflows/windows-v2.0.6-production-candidate.yml' -or $run.status -cne 'completed' -or
+              $run.conclusion -cne 'failure') { throw 'Wrong original candidate run.' }
+          $jobs = gh api "$api/runs/$($p.frozen_run_id)/jobs?filter=latest&per_page=100" | ConvertFrom-Json
+          $failed = @($jobs.jobs | Where-Object conclusion -CNE success)
+          if ($LASTEXITCODE -or $jobs.total_count -ne 8 -or $failed.Count -ne 1 -or $failed[0].id -ne $p.original_soak_job_id -or
+              $failed[0].name -cne 'Verify frozen executable (established-resource-soak)' -or $failed[0].conclusion -cne 'failure') {
+            throw 'The original run has a different failed gate.'
+          }
+          $artifacts = @{
+            $p.frozen_build_artifact_id = "eye-break-reminder-v2.0.6-candidate-$($p.frozen_run_id)"
+            $p.original_soak_artifact_id = "eye-break-reminder-v2.0.6-candidate-established-resource-soak-$($p.frozen_run_id)"
+          }
+          foreach ($id in $artifacts.Keys) {
+            $entry = gh api "$api/artifacts/$id" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $entry.expired -or $entry.workflow_run.id -ne $p.frozen_run_id -or
+                $entry.workflow_run.head_sha -cne $p.frozen_commit -or $entry.name -cne $artifacts[$id]) { throw 'Original artifact mismatch.' }
+          }
+          "run=$($p.frozen_run_id)" >> $env:GITHUB_OUTPUT
+          "candidate=$($p.frozen_build_artifact_id)" >> $env:GITHUB_OUTPUT
+          "soak=$($p.original_soak_artifact_id)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.original.outputs.candidate }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.original.outputs.run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.original.outputs.soak }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.original.outputs.run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: original-soak
+      - name: Reconcile original picker evidence and replay on the exact executable
+        shell: pwsh
+        run: |
+          $exe = 'frozen/release/EyeBreakReminder.exe'
+          $sha = (Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant()
+          $p = Get-Content release-inputs/v2.0.6/soak-picker-recovery.json -Raw | ConvertFrom-Json
+          . ./tests/verify_v206_picker_soak.ps1
+          $original = Assert-V206OriginalSoak $p original-soak $sha
+          [void](New-Item -ItemType Directory -Path picker-recovery)
+          Copy-Item -LiteralPath original-soak -Destination picker-recovery/resource -Recurse
+          ./tests/windows_resource_soak_summary_tests.ps1 -ExecutablePath $exe -EvidenceDirectory picker-recovery/resource
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -ExpectedProductVersion '2.0.6' -PickerPersistenceProbe -EvidenceDirectory picker-recovery/picker-probe
+          $probe = Assert-V206PickerProbe $p picker-recovery/picker-probe/soak-summary.json $sha
+          [ordered]@{
+            Status='PASS'; FrozenCommit=$p.frozen_commit; FrozenExecutableSHA256=$sha; OriginalSoakJobId=$p.original_soak_job_id
+            OriginalSoakArtifactId=$p.original_soak_artifact_id; OriginalReminderCycles=$original.CompletedCycles
+            PickerOperations=100; PickerOk=50; PickerCancel=50; FocusedCycles=$probe.CompletedCycles
+            Cause='The accepted picker closed before the settings write, observed in the original run before the next Break Cancel.'
+          } | ConvertTo-Json | Set-Content picker-recovery/picker-recovery-proof.json
+          Assert-V206SoakRecovery $p original-soak picker-recovery $sha
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: eye-break-reminder-v2.0.6-soak-picker-recovery
+          path: picker-recovery/
+          if-no-files-found: warn
+          retention-days: 90

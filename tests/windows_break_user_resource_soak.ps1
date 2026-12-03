@@ -2,8 +2,9 @@ param(
   [Parameter(Mandatory=$true)][string]$ExecutablePath,
   [string]$EvidenceDirectory='build/hotfix-user-object-evidence/soak',
   [ValidateRange(10,200)][int]$Cycles=120,
-  [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')][string]$ExpectedProductVersion='1.2.1',
-  [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth'
+  [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')][string]$ExpectedProductVersion='1.2.1',
+  [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth',
+  [switch]$PickerPersistenceProbe
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows_resource_telemetry.ps1')
@@ -120,6 +121,13 @@ function Set-Theme([int]$Theme,[int]$Cycle){
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,10))){throw 'Timer navigation did not respond after theme change.'}
 }
 function Get-SavedSetting([string]$Key){$content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw;$match=[regex]::Match($content,"(?m)^$([regex]::Escape($Key))=(.*)$");if(-not $match.Success){return $null};return $match.Groups[1].Value}
+function Read-AccentPreference([string]$ColorKey,[string]$CustomKey){
+ $content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw
+ [pscustomobject]@{
+  Color=[regex]::Match($content,"(?m)^$([regex]::Escape($ColorKey))=(.*)$").Groups[1].Value
+  Custom=[regex]::Match($content,"(?m)^$([regex]::Escape($CustomKey))=(.*)$").Groups[1].Value
+ }
+}
 function Get-PickerFieldText([IntPtr]$Field){
  $messageResult=[IntPtr]::Zero;$sent=[EBR_SOAK_NATIVE]::SendMessageTimeoutW($Field,0x000E,[IntPtr]::Zero,[IntPtr]::Zero,[uint32]2,[uint32]3000,[ref]$messageResult)
  if($sent-eq[IntPtr]::Zero){throw "Timed out reading ChooseColorW RGB edit length for HWND 0x$('{0:X}' -f $Field.ToInt64())."}
@@ -139,7 +147,7 @@ function Set-PickerRgb([IntPtr]$Dialog,[int]$Red,[int]$Green,[int]$Blue){
 }
 function Invoke-PickerOperation([int]$Cycle){
  $work=($Cycle%2-eq 1);$buttonId=if($work){127}else{128};$mode=if($work){'Work'}else{'Break'};$desired=if($work){@(139,92,246)}else{@(249,115,22)};$desiredColor=if($work){0x8B5CF6}else{0xF97316};$cancelColor=if($work){@(1,2,3)}else{@(3,2,1)};$key=if($work){'workAccentColor'}else{'breakAccentColor'};$customKey=if($work){'customWorkAccent'}else{'customBreakAccent'}
- $beforeColor=Get-SavedSetting $key;$beforeCustom=Get-SavedSetting $customKey
+ $before=Read-AccentPreference $key $customKey
  [void](Sample $Cycle 'before-picker')
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,12))){throw "Cycle $Cycle Settings navigation failed before $mode picker."}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,134))){throw "Cycle $Cycle Appearance section failed before $mode picker."}
@@ -153,9 +161,15 @@ function Invoke-PickerOperation([int]$Cycle){
  $resultId=if($accept){1}else{2};$resultButton=[EBR_SOAK_NATIVE]::ChildById($dialog,$resultId);if($resultButton-eq[IntPtr]::Zero-or-not[EBR_SOAK_NATIVE]::Click($resultButton)){throw "Cycle $Cycle native picker $(if($accept){'OK'}else{'Cancel'}) failed."}
  $watch=[Diagnostics.Stopwatch]::StartNew();while([EBR_SOAK_NATIVE]::IsWindow($dialog)-and$watch.Elapsed.TotalSeconds-lt8){Start-Sleep -Milliseconds 50};if([EBR_SOAK_NATIVE]::IsWindow($dialog)){throw "Cycle $Cycle native picker failed to close."}
  [void](Sample $Cycle 'picker-closed')
- if($accept){$expectedFlag='1';$expectedValue=[string]$desiredColor}else{$expectedFlag=$beforeCustom;$expectedValue=$beforeColor}
- $actualFlag=Get-SavedSetting $customKey;$actualValue=Get-SavedSetting $key
- Check ($actualFlag-eq$expectedFlag-and$actualValue-eq$expectedValue) "Cycle $Cycle $mode picker $(if($accept){'OK'}else{'Cancel'}) $(if($accept){'persists selected RGB'}else{'preserves saved RGB'})" ([pscustomobject]@{Mode=$mode;Accepted=$accept;ExpectedCustom=$expectedFlag;ActualCustom=$actualFlag;ExpectedColor=$expectedValue;ActualColor=$actualValue})
+ if($accept){$expectedFlag='1';$expectedValue=[string]$desiredColor}else{$expectedFlag=$before.Custom;$expectedValue=$before.Color}
+ $first=Read-AccentPreference $key $customKey;$actual=$first
+ $persistence=[Diagnostics.Stopwatch]::StartNew()
+ # ChooseColorW closes the window before its caller applies and saves the selection.
+ while($accept-and($actual.Custom-ne$expectedFlag-or$actual.Color-ne$expectedValue)-and$persistence.ElapsedMilliseconds-lt5000){
+  Start-Sleep -Milliseconds 25
+  $actual=Read-AccentPreference $key $customKey
+ }
+ Check ($actual.Custom-eq$expectedFlag-and$actual.Color-eq$expectedValue) "Cycle $Cycle $mode picker $(if($accept){'OK'}else{'Cancel'}) $(if($accept){'persists selected RGB'}else{'preserves saved RGB'})" ([pscustomobject]@{Mode=$mode;Accepted=$accept;ExpectedCustom=$expectedFlag;ActualCustom=$actual.Custom;ExpectedColor=$expectedValue;ActualColor=$actual.Color;FirstCustom=$first.Custom;FirstColor=$first.Color;PersistenceWaitMs=$persistence.ElapsedMilliseconds})
  if(-not[EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,10))){throw "Cycle $Cycle Timer navigation failed after $mode picker."}
 }
 function Act-On-Break([IntPtr]$Window,[string]$Action,[int]$Cycle){
@@ -228,7 +242,8 @@ try{
  if($countdownStart -lt 55 -or $countdownStart -gt 60){throw "Reset timer countdown should be near one minute; UI shows '$(CountdownText)' and saved duration $($savedTimer[3]) seconds."}
  if(-not (Wait-Until {(CountdownSeconds) -lt $countdownStart} 8 'real-countdown-decreasing' 0)){throw "The real application countdown did not decrease from $countdownStart seconds; UI shows '$(CountdownText)'."}
  Add-Event 'Real application countdown decreased after reset' 'PASS' ([pscustomobject]@{StartSeconds=$countdownStart;ObservedSeconds=(CountdownSeconds);SavedDurationSeconds=$savedTimer[3];Mode='Unaccelerated production executable'})
- for($i=1;$i-le$Cycles;$i++){
+ $cycleLimit=if($PickerPersistenceProbe){4}else{$Cycles}
+ for($i=1;$i-le$cycleLimit;$i++){
   $before=Sample $i 'before-break-window'
   $window=Wait-Break 105 $i
   $opened=[EBR_SOAK_NATIVE]::CountWindows($script:process.Id,'EyeBreakReminder.Break')
@@ -259,6 +274,10 @@ try{
    Check $true "Cycle $i pause and resume preserved timer operation"
   }
   if($i%10-eq 0){Write-Output ("{0}/{1} scheduled cycles; USER={2}; GDI={3}; handles={4}; elapsed={5}"-f$i,$Cycles,$after.UserObjects,$after.GdiObjects,$after.HandleCount,$script:started.Elapsed.ToString('hh\:mm\:ss'))}
+ }
+ if($PickerPersistenceProbe){
+  $script:result=[pscustomobject]@{Version=$ExpectedProductVersion;SHA256=$hash;Mode='Focused picker persistence';CompletedCycles=$script:cycleRecords.Count;DurationSeconds=[math]::Round($script:started.Elapsed.TotalSeconds,1);Events=@();Pass=0;Fail=0;NotTested=0}
+  return
  }
  $pickerOk=@($script:events|Where-Object{$_.Name-match'picker OK' -and $_.Status-eq'PASS'}).Count;$pickerCancel=@($script:events|Where-Object{$_.Name-match'picker Cancel' -and $_.Status-eq'PASS'}).Count
  Check ($Cycles-ge110-and$pickerOk-ge50-and$pickerCancel-ge50) 'Combined soak completed at least 110 reminder cycles and 100 native picker operations with both OK and Cancel' ([pscustomobject]@{ReminderCycles=$script:cycleRecords.Count;PickerOk=$pickerOk;PickerCancel=$pickerCancel;PickerTotal=$pickerOk+$pickerCancel})

@@ -1,0 +1,163 @@
+name: Verify exact signed v2.0.6 Installed Preserve after runner DNS failure
+on:
+  push:
+    branches: [fix/v2.0.6-automatic-updater]
+    paths:
+      - 'release-inputs/v2.0.6/installed-preserve-retest.json'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  exact-inputs:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    outputs:
+      run: ${{ steps.identity.outputs.run }}
+      artifact: ${{ steps.identity.outputs.artifact }}
+      routes: ${{ steps.identity.outputs.routes }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Select only the failed routes and pin the verified signed files
+        id: identity
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $p = Get-Content release-inputs/v2.0.6/installed-preserve-retest.json -Raw | ConvertFrom-Json
+          git merge-base --is-ancestor $p.previous_retest_commit HEAD
+          if ($LASTEXITCODE) { throw 'The original signed verification commit is not an ancestor.' }
+          $changes = @(git diff --name-only $p.previous_retest_commit HEAD)
+          $allowed = @('.github/workflows/windows-v2.0.6-installed-preserve-retest.yml','release-inputs/v2.0.6/installed-preserve-retest.json',
+            'tests/production_update_test_feed.py','tests/windows_production_update_acceptance.ps1')
+          if ($LASTEXITCODE -or (Compare-Object $allowed $changes -CaseSensitive)) { throw 'A non-retest input differs from the original signed run.' }
+          $api = "repos/$env:GITHUB_REPOSITORY/actions"
+          $previous = gh api "$api/runs/$($p.previous_retest_run)" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $previous.head_sha -cne $p.previous_retest_commit -or $previous.head_branch -cne $env:GITHUB_REF_NAME -or
+              $previous.path -cne '.github/workflows/windows-v2.0.6-signed-route-retest.yml' -or
+              $previous.status -cne 'completed' -or $previous.conclusion -cne 'failure') { throw 'Wrong previous targeted run.' }
+          $jobs = gh api "$api/runs/$($p.previous_retest_run)/jobs?per_page=100" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $jobs.total_count -ne 4) { throw 'Wrong previous job set.' }
+          $failed = @($jobs.jobs | Where-Object conclusion -CNE success)
+          if ($failed.Count -ne 1 -or $failed[0].id -ne $p.failed_job -or
+              $failed[0].name -cne 'verify-and-update (installed, SignedPreserve, installed)') { throw 'Unexpected last failed route.' }
+          $passing = $jobs.jobs | Where-Object { $_.id -in @($p.passing_job_ids) -and $_.conclusion -ceq 'success' }
+          if (@($passing).Count -ne 2) { throw 'Previous passing routes are missing.' }
+          $artifact = gh api "$api/artifacts/$($p.signed_artifact_id)" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $artifact.expired -or $artifact.digest -cne $p.signed_artifact_digest -or
+              $artifact.name -cne 'EyeBreakReminder-v2.0.6-production-candidate' -or
+              $artifact.workflow_run.id -ne $p.signed_run_id -or $artifact.workflow_run.head_sha -cne $p.signed_commit) { throw 'Wrong signed artifact.' }
+          $routes = @(@{kind='installed'; scenario='SignedPreserve'; evidence='installed'})
+          "run=$($p.signed_run_id)" >> $env:GITHUB_OUTPUT
+          "artifact=$($p.signed_artifact_id)" >> $env:GITHUB_OUTPUT
+          "routes=$(ConvertTo-Json -InputObject $routes -Compress)" >> $env:GITHUB_OUTPUT
+
+  verify-and-update:
+    needs: exact-inputs
+    strategy:
+      fail-fast: false
+      matrix:
+        include: ${{ fromJSON(needs.exact-inputs.outputs.routes) }}
+    runs-on: windows-2025
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.exact-inputs.outputs.artifact }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.exact-inputs.outputs.run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: signed-candidate
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-openssl
+      - name: Check all downloaded files and verify the production signature with Windows CNG
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          python scripts/finalize_candidate.py --verify-existing --release-dir signed-candidate/release \
+            --report build/v2.0.6-updater-evidence/independent-verification.json
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          assembled = Path('signed-candidate/candidate-evidence/assembled.json').read_bytes()
+          verified = Path('build/v2.0.6-updater-evidence/independent-verification.json').read_bytes()
+          if assembled != verified:
+              raise SystemExit('Independent seven-file identity report differs from the assembly report.')
+          if json.loads(verified)['production_key_id'] != 'p256-0aff97759ea95258':
+              raise SystemExit('Production key identity mismatch.')
+          manifest = Path('signed-candidate/release/EyeBreakReminder-UpdateManifest.json')
+          offer = json.loads(manifest.read_bytes())
+          Path('build/v2.0.6-updater-evidence/manifest-window.json').write_text(
+              json.dumps({key: offer[key] for key in ('key_id', 'issued_at', 'expires_at')}, indent=2) + '\n',
+              encoding='ascii',
+          )
+          PY
+          make build/updater-windows-tests.exe
+          ./build/updater-windows-tests.exe --verify-production-manifest \
+            signed-candidate/release/EyeBreakReminder-UpdateManifest.json \
+            signed-candidate/release/EyeBreakReminder-UpdateManifest.sig v2.0.6 2.0.5 \
+            | tee build/v2.0.6-updater-evidence/production-cng.log
+          printf 'MSYS2_ROOT=%s\n' "$(cygpath -aw /)" >> "$GITHUB_ENV"
+          printf '%s\n' "$(cygpath -aw /mingw64/bin)" >> "$GITHUB_PATH"
+      - name: Verify public predecessor and run the exact signed update
+        shell: pwsh
+        env:
+          PACKAGE_KIND: ${{ matrix.kind }}
+          UPDATE_SCENARIO: ${{ matrix.scenario }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $base = 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.5'
+          $baselineManifest = Get-Content release-inputs/v2.0.5/EyeBreakReminder-UpdateManifest.json -Raw | ConvertFrom-Json
+          if ($baselineManifest.version -cne '2.0.5' -or $baselineManifest.key_id -cne 'p256-0aff97759ea95258' -or
+              $baselineManifest.repository -cne $env:GITHUB_REPOSITORY) { throw 'Wrong public predecessor metadata.' }
+          $baselineApp = @($baselineManifest.assets | Where-Object { $_.name -ceq 'EyeBreakReminder.exe' })
+          $baselineSetup = @($baselineManifest.assets | Where-Object { $_.name -ceq 'EyeBreakReminder-Setup-x64.exe' })
+          if ($baselineApp.Count -ne 1 -or $baselineSetup.Count -ne 1) { throw 'Wrong public predecessor asset set.' }
+          $expectedExeHash = [string]$baselineApp[0].sha256
+          $previous = New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'public-v2.0.5')
+          $app = Join-Path $previous.FullName 'EyeBreakReminder.exe'
+          $setup = Join-Path $previous.FullName 'EyeBreakReminder-Setup-x64.exe'
+          # Avoid a cached GitHub asset redirect whose signed URL has expired.
+          $downloadQuery = "run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Invoke-WebRequest "$base/EyeBreakReminder.exe?$downloadQuery" -OutFile $app
+          Invoke-WebRequest "$base/EyeBreakReminder-Setup-x64.exe?$downloadQuery" -OutFile $setup
+          if ((Get-Item $app).Length -ne $baselineApp[0].size -or (Get-FileHash $app).Hash -ine $expectedExeHash -or
+              (Get-Item $setup).Length -ne $baselineSetup[0].size -or (Get-FileHash $setup).Hash -ine $baselineSetup[0].sha256) {
+            throw 'Public predecessor identity mismatch.'
+          }
+          $release = Join-Path $PWD 'signed-candidate/release'
+          $parameters = @{
+            Scenario = $env:UPDATE_SCENARIO
+            PackageKind = $env:PACKAGE_KIND
+            ExpectedBaselineVersion = '2.0.5'
+            ExpectedSuccessorVersion = '2.0.6'
+            ExpectedBaselineExecutableSHA256 = $expectedExeHash
+            CandidateInstaller = $setup
+            CandidateExecutable = $app
+            ControlledInstaller = Join-Path $release 'EyeBreakReminder-Setup-x64.exe'
+            ControlledExecutable = Join-Path $release 'EyeBreakReminder.exe'
+            ProductionManifest = Join-Path $release 'EyeBreakReminder-UpdateManifest.json'
+            ProductionSignature = Join-Path $release 'EyeBreakReminder-UpdateManifest.sig'
+            EvidenceDirectory = 'build/v2.0.6-updater-evidence'
+          }
+          & ./tests/windows_production_update_acceptance.ps1 @parameters
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: EyeBreakReminder-v2.0.6-evidence-${{ matrix.evidence }}
+          path: build/v2.0.6-updater-evidence/
+          if-no-files-found: error
+          retention-days: 90

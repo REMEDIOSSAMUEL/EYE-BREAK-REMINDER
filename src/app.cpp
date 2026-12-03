@@ -102,6 +102,7 @@ struct DownloadDialogState {std::atomic_bool cancelled{false},done{false};mutabl
 struct UpdateChoiceResult {bool install=false,clean=false,deferred=false;};
 class Application;
 enum class UpdateModalKind {Choice,CleanInstall,Download,Notice,Confirm};
+enum class UpdatePhase {Idle,Checking,Offering,Downloading,Installing};
 struct UpdateModalState {
  Application* owner=nullptr;UpdateModalKind kind=UpdateModalKind::Choice;DownloadDialogState* download=nullptr;HWND window{},heading{},body{},options{},preserve{},clean{},notesLabel{},notesText{},deleteHistory{},primary{},secondary{},notesButton{},progressBar{};
 #ifdef EYEBREAK_WEBVIEW2
@@ -145,7 +146,8 @@ public:
  std::optional<std::uint64_t> fullscreenExitSince;
  // Dynamic Annotation gives schedule fields full accessible names ("Monday, period 1, start time") beyond their short visible labels.
  IAccPropServices* accessibility{};std::vector<HWND> annotated;
- std::atomic_bool updateCheckActive{false};std::thread updateCheckWorker;std::shared_ptr<UpdateDispatch> updateDispatch;std::wstring updateReleaseUrl;std::string dismissedUpdateVersion;std::optional<UpdateMessage> deferredAutomaticUpdate;bool updateExitPending=false;
+ UpdatePhase updatePhase=UpdatePhase::Idle;HWND activeUpdateDialog{};
+ std::thread updateCheckWorker;std::shared_ptr<UpdateDispatch> updateDispatch;std::wstring updateReleaseUrl;std::string dismissedUpdateVersion;std::optional<UpdateMessage> deferredAutomaticUpdate;bool updateExitPending=false;
  static Application* app;
  UINT mainFontDpi{};
  double mainFontScale=0;
@@ -879,6 +881,24 @@ public:
   return updates::latestStableReleaseResponse();
  }
  void setUpdateLabel(int id,const std::wstring&value){if(HWND h=find(id))SetWindowTextW(h,value.c_str());if(page==2&&settingsSection==5)layoutSettings();}
+ const wchar_t* updateButtonText()const{
+  switch(updatePhase){
+   case UpdatePhase::Checking:return L"Checking…";
+   case UpdatePhase::Offering:return L"Update options open";
+   case UpdatePhase::Downloading:return L"Update in progress";
+   case UpdatePhase::Installing:return L"Installing update…";
+   default:return L"Check for Updates";
+  }
+ }
+ void setUpdatePhase(UpdatePhase phase){
+  updatePhase=phase;
+  if(HWND button=find(UPDATE_CHECK)){
+   SetWindowTextW(button,updateButtonText());
+   EnableWindow(button,phase==UpdatePhase::Idle);
+   InvalidateRect(button,nullptr,TRUE);
+  }
+  if(page==2&&settingsSection==5)layoutSettings();
+ }
   static constexpr int UPDATE_INSTALL_BUTTON=12001,UPDATE_LATER_BUTTON=12002,UPDATE_NOTES_BUTTON=12003,UPDATE_PRESERVE_RADIO=12101,UPDATE_CLEAN_RADIO=12102;
   static constexpr int DOWNLOAD_INSTALL_BUTTON=12201,DOWNLOAD_CANCEL_BUTTON=12202;
   static int modalDpiPx(const UpdateModalState&state,int value){return std::max(1,MulDiv(value,int(state.dpi),96));}
@@ -1027,9 +1047,54 @@ public:
    }();
    if(setBehavior)setBehavior(dialog,DDC_DISABLE_ALL,DDC_DISABLE_ALL);
   }
+  static void refreshDownloadModal(UpdateModalState& state,bool breaking){
+   if(breaking!=state.breakHidden){
+    state.breakHidden=breaking;
+    ShowWindow(state.window,breaking?SW_HIDE:SW_SHOWNORMAL);
+    if(!breaking)SetForegroundWindow(state.window);
+   }
+
+   updates::DownloadProgress progress;
+   bool done=false,ok=false;
+   {
+    std::lock_guard<std::mutex> lock(state.download->mutex);
+    progress=state.download->progress;
+    done=state.download->done.load();
+    ok=state.download->result.ok;
+   }
+   const bool cancelled=state.download->cancelled.load();
+   const auto position=progress.total?std::min<std::uint64_t>(1000,progress.received*1000/progress.total):0;
+   const auto displayed=done?(ok?1000:0):position;
+   if(displayed!=std::uint64_t(SendMessageW(state.progressBar,PBM_GETPOS,0,0)))
+    SendMessageW(state.progressBar,PBM_SETPOS,WPARAM(displayed),0);
+   if(done){
+    const wchar_t* heading=ok?L"Ready to install.":cancelled?L"Download cancelled":L"Download failed.";
+    if(state.headingText!=heading){state.headingText=heading;SetWindowTextW(state.heading,heading);}
+    if(!ok&&IsWindowVisible(state.progressBar))ShowWindow(state.progressBar,SW_HIDE);
+   }
+   auto status=updates::presentation::nativeLines(progressText(*state.download));
+   if(state.bodyText!=status){
+    state.bodyText=std::move(status);
+    SetWindowTextW(state.body,state.bodyText.c_str());
+    layoutModal(state);
+   }
+   EnableWindow(state.primary,done&&ok&&!breaking);
+   EnableWindow(state.secondary,done||!cancelled);
+
+   std::wstring summary;
+   if(breaking)summary=L"The update dialog will return when your eye break ends.";
+   else if(done)summary=ok?L"Download verified. Choose Install Update in the update dialog.":state.headingText;
+   else if(cancelled)summary=L"Cancelling the update download…";
+   else if(progress.verifying)summary=L"Verifying the downloaded package…";
+   else if(progress.total)summary=L"Downloading the verified update… "+std::to_wstring(position/10)+L"%";
+   else summary=L"Downloading the verified update…";
+   if(HWND label=state.owner->find(UPDATE_STATUS);label&&windowText(label)!=summary)
+    state.owner->setUpdateLabel(UPDATE_STATUS,summary);
+  }
   static INT_PTR CALLBACK updateModalProc(HWND hwnd,UINT message,WPARAM w,LPARAM l){UpdateModalState*state=reinterpret_cast<UpdateModalState*>(GetWindowLongPtrW(hwnd,GWLP_USERDATA));if(message==WM_INITDIALOG){state=reinterpret_cast<UpdateModalState*>(l);if(!state)return FALSE;state->window=hwnd;ownModalDpiLayout(hwnd);state->dpi=GetDpiForWindow(hwnd);SetWindowLongPtrW(hwnd,GWLP_USERDATA,reinterpret_cast<LONG_PTR>(state));if(!createModalControls(*state)){state->result=IDCANCEL;state->finished=true;return FALSE;}
 #ifdef EYEBREAK_WEBVIEW2
-   openModalWeb(*state);
+   // Keep the update controls and their focus stable throughout each decision.
+   if(state->kind==UpdateModalKind::Notice||state->kind==UpdateModalKind::Confirm)openModalWeb(*state);
 #endif
    return TRUE;}if(!state)return FALSE;
    switch(message){
@@ -1089,18 +1154,13 @@ public:
       if(!state->scroller.animating()){KillTimer(hwnd,UPDATE_MODAL_SCROLL_TIMER);state->scrollTimer=false;}
       return TRUE;
      }
-     if(w==UPDATE_MODAL_BREAK_TIMER){const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;if(state->kind!=UpdateModalKind::Download&&breaking){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}if(state->kind==UpdateModalKind::Download&&state->download){if(breaking&&!state->breakHidden){state->breakHidden=true;ShowWindow(hwnd,SW_HIDE);}else if(!breaking&&state->breakHidden){state->breakHidden=false;ShowWindow(hwnd,SW_SHOWNORMAL);SetForegroundWindow(hwnd);}updates::DownloadProgress p;bool done=false,ok=false;{std::lock_guard<std::mutex>lock(state->download->mutex);p=state->download->progress;done=state->download->done.load();ok=state->download->result.ok;}const auto position=p.total?std::min<std::uint64_t>(1000,p.received*1000/p.total):0;const auto displayPosition=done?(ok?1000:0):position;if(displayPosition!=std::uint64_t(SendMessageW(state->progressBar,PBM_GETPOS,0,0)))SendMessageW(state->progressBar,PBM_SETPOS,WPARAM(displayPosition),0);auto status=updates::presentation::nativeLines(progressText(*state->download));
-     if(done){
-      const wchar_t* heading=ok?L"Ready to install.":state->download->cancelled?L"Download cancelled":L"Download failed.";
-      if(state->headingText!=heading){state->headingText=heading;SetWindowTextW(state->heading,heading);}
-      if(!ok&&IsWindowVisible(state->progressBar))ShowWindow(state->progressBar,SW_HIDE);
+     if(w==UPDATE_MODAL_BREAK_TIMER){
+      const bool breaking=state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break;
+      if(state->kind==UpdateModalKind::Download)refreshDownloadModal(*state,breaking);
+      else if(breaking){state->deferred=true;finishModal(*state,IDCANCEL);}
+      return TRUE;
      }
-     if(state->bodyText!=status){state->bodyText=std::move(status);SetWindowTextW(state->body,state->bodyText.c_str());layoutModal(*state);}
-     if(done){EnableWindow(state->primary,ok);EnableWindow(state->secondary,TRUE);}else if(state->download->cancelled.load())EnableWindow(state->secondary,FALSE);
-#ifdef EYEBREAK_WEBVIEW2
-     publishModalWeb(*state);
-#endif
-     }return TRUE;}return FALSE;
+     return FALSE;
     case WM_NOTIFY:SetWindowLongPtrW(hwnd,DWLP_MSGRESULT,state->owner->drawButton(reinterpret_cast<NMHDR*>(l),state->owner->formCardBrush));return TRUE;
     case WM_ERASEBKGND:{RECT r{};GetClientRect(hwnd,&r);HDC dc=reinterpret_cast<HDC>(w);FillRect(dc,&r,state->owner->backgroundBrush);
      InflateRect(&r,-modalDpiPx(*state,9),-modalDpiPx(*state,9));
@@ -1120,7 +1180,10 @@ public:
      else if(id==UPDATE_CONFIRM_BUTTON){if(state->owner->engine&&state->owner->engine->snapshot().phase==Phase::Break){state->deferred=true;finishModal(*state,IDCANCEL);return TRUE;}state->removeHistory=SendMessageW(state->deleteHistory,BM_GETCHECK,0,0)==BST_CHECKED;finishModal(*state,UPDATE_CONFIRM_BUTTON);return TRUE;}
      else if(id==UPDATE_CONFIRM_CANCEL){finishModal(*state,IDCANCEL);return TRUE;}
      else if(state->kind==UpdateModalKind::Download&&id==DOWNLOAD_CANCEL_BUTTON){if(!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);}else finishModal(*state,IDCANCEL);return TRUE;}
-     else if(state->kind==UpdateModalKind::Download&&id==UPDATE_INSTALL_BUTTON&&state->download->done.load()&&state->download->result.ok){state->install=true;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;}
+     else if(state->kind==UpdateModalKind::Download&&id==UPDATE_INSTALL_BUTTON&&state->download->done.load()&&
+             state->download->result.ok&&state->owner->engine->snapshot().phase!=Phase::Break){
+      state->install=true;finishModal(*state,UPDATE_INSTALL_BUTTON);return TRUE;
+     }
      return FALSE;}
     case WM_CLOSE:if(state->kind==UpdateModalKind::Download&&state->download&&!state->download->done.load()){state->download->cancelled=true;EnableWindow(state->secondary,FALSE);return TRUE;}finishModal(*state,IDCANCEL);return TRUE;
     case WM_DESTROY:
@@ -1161,6 +1224,8 @@ public:
    setModalBounds(state,RECT{x,y,x+outerWidth,y+outerHeight},display);
    state.changingDpi=false;
    layoutModal(state);
+   const bool updateDialog=state.kind==UpdateModalKind::Choice||state.kind==UpdateModalKind::CleanInstall||state.kind==UpdateModalKind::Download;
+   if(updateDialog)state.owner->activeUpdateDialog=dialog;
    ShowWindow(dialog,SW_SHOWNORMAL);
    SetForegroundWindow(dialog);
    SetActiveWindow(dialog);
@@ -1203,6 +1268,7 @@ public:
     if(owner&&!IsWindow(owner)&&!state.finished)finishModal(state,IDCANCEL);
    }
    if(state.window)DestroyWindow(state.window);
+   if(updateDialog)state.owner->activeUpdateDialog=nullptr;
    if(state.result==IDCANCEL)testUpdateDiagnostic("modal-ended-cancelled\n");
    if(ownerEnabled&&owner&&IsWindow(owner))EnableWindow(owner,TRUE);
    if(owner&&IsWindow(owner))SetForegroundWindow(owner);
@@ -1293,7 +1359,7 @@ public:
    CloseHandle(process.hThread);CloseHandle(process.hProcess);updateExitPending=true;PostMessageW(main,quitMessage,0,0);return true;
   }
   void handleAvailableUpdate(const UpdateMessage&message){
-   if(dismissedUpdateVersion==message.release.tag){testUpdateDiagnostic("available-update-skipped-dismissed-version\n");return;}
+   if(message.automatic&&dismissedUpdateVersion==message.release.tag){testUpdateDiagnostic("available-update-skipped-dismissed-version\n");return;}
     if(engine->snapshot().phase==Phase::Break){testUpdateDiagnostic("available-update-deferred-active-break\n");deferredAutomaticUpdate=message;setUpdateLabel(UPDATE_STATUS,L"An update is available. Eye Break Reminder will wait until your active break ends before showing update options.");return;}
    std::wstring installDir;const bool installed=updates::registeredInstallDirectory(installDir)&&updates::samePath(installDir,updates::parentPath(executable()));
    const auto selected=updates::selectAuthenticatedAsset(message.release,installed?updates::PackageKind::Installed:updates::PackageKind::Portable);
@@ -1304,47 +1370,64 @@ public:
    if(message.automatic&&settings.autoDownloadUpdates){
     if(engine->snapshot().phase==Phase::Break){setUpdateLabel(UPDATE_STATUS,L"An update is available. Automatic download is waiting until your active break ends.");return;}
     if(!updates::createStagingDirectory(directory,stage)){setUpdateLabel(UPDATE_STATUS,L"There is not enough space or permission to prepare the automatic download.");return;}
-    setUpdateLabel(UPDATE_STATUS,L"Downloading the stable update…");if(!downloadUpdate(selected.asset,stage,artifact)){cleanupStage(stage);setUpdateLabel(UPDATE_STATUS,L"The update was not downloaded. Your installed application is unchanged.");return;}ready=true;
+    setUpdatePhase(UpdatePhase::Downloading);
+    setUpdateLabel(UPDATE_STATUS,L"Downloading the verified update…");if(!downloadUpdate(selected.asset,stage,artifact)){cleanupStage(stage);setUpdateLabel(UPDATE_STATUS,L"The update was not installed. Your current version and data are unchanged.");return;}ready=true;
    }
+    setUpdatePhase(UpdatePhase::Offering);
+    setUpdateLabel(UPDATE_STATUS,ready?L"Download verified. Choose your installation options in the update dialog.":L"An update is available. Choose your installation options in the update dialog.");
     testUpdateDiagnostic("update-choice-requested\n");
     const auto choice=showUpdateChoice(message.release,selected,ready);
     if(choice.deferred){deferredAutomaticUpdate=message;if(ready)cleanupStage(stage);setUpdateLabel(UPDATE_STATUS,L"An update is available. Installation is waiting until your active break ends.");return;}
-    if(!choice.install){if(ready)cleanupStage(stage);return;}
-    bool deleteHistory=false,confirmationDeferred=false;if(choice.clean&&!confirmCleanInstall(deleteHistory,confirmationDeferred)){if(ready)cleanupStage(stage);if(confirmationDeferred){deferredAutomaticUpdate=message;setUpdateLabel(UPDATE_STATUS,L"An update is available. Installation is waiting until your active break ends.");}return;}
+    if(!choice.install){if(ready)cleanupStage(stage);setUpdateLabel(UPDATE_STATUS,L"An update is available. Use Check for Updates to open the update options again.");return;}
+    bool deleteHistory=false,confirmationDeferred=false;if(choice.clean&&!confirmCleanInstall(deleteHistory,confirmationDeferred)){if(ready)cleanupStage(stage);if(confirmationDeferred){deferredAutomaticUpdate=message;setUpdateLabel(UPDATE_STATUS,L"An update is available. Installation is waiting until your active break ends.");}else setUpdateLabel(UPDATE_STATUS,L"Installation cancelled. Use Check for Updates to reopen the update options.");return;}
    if(!ready){if(!updates::createStagingDirectory(directory,stage)){setUpdateLabel(UPDATE_STATUS,L"Windows could not prepare a private update download folder.");return;}
+    setUpdatePhase(UpdatePhase::Downloading);
     setUpdateLabel(UPDATE_STATUS,L"Downloading the verified update…");if(!downloadUpdate(selected.asset,stage,artifact)){cleanupStage(stage);setUpdateLabel(UPDATE_STATUS,L"The update was not installed. Your current version and data are unchanged.");return;}}
+   setUpdatePhase(UpdatePhase::Installing);
    setUpdateLabel(UPDATE_STATUS,L"Ready to install. The current application will close and restart automatically.");
-   if(!launchUpdateCoordinator(message.release,selected,applicationAsset,stage,artifact,choice.clean,deleteHistory)){cleanupStage(stage);return;}
+   if(!launchUpdateCoordinator(message.release,selected,applicationAsset,stage,artifact,choice.clean,deleteHistory)){cleanupStage(stage);setUpdateLabel(UPDATE_STATUS,L"Installation did not start. Use Check for Updates to try again.");}
   }
   void dispatchDeferredAutomaticUpdate(){
-   if(!deferredAutomaticUpdate||!engine||engine->snapshot().phase==Phase::Break)return;
+   if(updatePhase!=UpdatePhase::Idle||!deferredAutomaticUpdate||!engine||engine->snapshot().phase==Phase::Break||updates::coordinatorActive())return;
    testUpdateDiagnostic("deferred-update-dispatch\n");
-   UpdateMessage deferred=std::move(*deferredAutomaticUpdate);deferredAutomaticUpdate.reset();handleAvailableUpdate(deferred);
+   UpdateMessage deferred=std::move(*deferredAutomaticUpdate);deferredAutomaticUpdate.reset();
+   setUpdatePhase(UpdatePhase::Offering);
+   handleAvailableUpdate(deferred);
+   if(!updateExitPending)setUpdatePhase(UpdatePhase::Idle);
   }
   void queueDeferredAutomaticUpdate(){
-   if(deferredAutomaticUpdate&&engine&&engine->snapshot().phase!=Phase::Break&&main&&!quitting)PostMessageW(main,DEFERRED_UPDATE,0,0);
+   if(updatePhase==UpdatePhase::Idle&&deferredAutomaticUpdate&&engine&&engine->snapshot().phase!=Phase::Break&&main&&!quitting)PostMessageW(main,DEFERRED_UPDATE,0,0);
   }
   void applyUpdateResult(UpdateMessage message){
    if(updateCheckWorker.joinable())updateCheckWorker.join();
-   updateCheckActive=false;EnableWindow(find(UPDATE_CHECK),TRUE);SetWindowTextW(find(UPDATE_CHECK),L"Check for Updates");
+   if(updates::coordinatorActive()){
+    setUpdateLabel(UPDATE_STATUS,L"An update is being installed. Check again after it finishes.");
+    setUpdatePhase(UpdatePhase::Idle);
+    return;
+   }
    const auto&result=message.result;updateReleaseUrl.clear();
    if(result.state==updates::State::Failed){setUpdateLabel(UPDATE_LATEST,L"Latest stable version: unavailable");setUpdateLabel(UPDATE_STATUS,wide(result.error));EnableWindow(find(UPDATE_OPEN),FALSE);}
    else{
     settings.updateLastCheck=std::int64_t(std::time(nullptr));saveSettings();setUpdateLabel(UPDATE_LATEST,L"Latest stable version: "+wide(result.latestVersion));setUpdateLabel(UPDATE_LAST_CHECK,L"Last successful check: "+formatDate(settings.updateLastCheck));
     updateReleaseUrl=wide(result.releaseUrl);EnableWindow(find(UPDATE_OPEN),TRUE);
-    if(result.state==updates::State::UpdateAvailable){setUpdateLabel(UPDATE_STATUS,L"A newer stable version is available.");handleAvailableUpdate(message);}
+    if(result.state==updates::State::UpdateAvailable){setUpdatePhase(UpdatePhase::Offering);handleAvailableUpdate(message);}
     else if(result.state==updates::State::InstalledNewer)setUpdateLabel(UPDATE_STATUS,L"The installed version is newer than the latest stable release.");
     else setUpdateLabel(UPDATE_STATUS,L"Eye Break Reminder is up to date.");
    }
-   if(HWND h=find(UPDATE_CHECK))InvalidateRect(h,nullptr,TRUE);
+   if(!updateExitPending){setUpdatePhase(UpdatePhase::Idle);queueDeferredAutomaticUpdate();}
    if(HWND h=find(UPDATE_OPEN))InvalidateRect(h,nullptr,TRUE);
   }
   void startUpdateCheck(bool automatic=false){
 #ifdef EYEBREAK_LOCAL_RENDER_BUILD
    return;
 #endif
-   bool expected=false;if(!updateCheckActive.compare_exchange_strong(expected,true))return;
-   HWND button=find(UPDATE_CHECK);if(button){EnableWindow(button,FALSE);SetWindowTextW(button,L"Checking…");InvalidateRect(button,nullptr,TRUE);}
+   if(updatePhase!=UpdatePhase::Idle||quitting)return;
+   if(updates::coordinatorActive()){
+    setUpdateLabel(UPDATE_STATUS,L"An update is being installed. Check again after it finishes.");
+    return;
+   }
+   deferredAutomaticUpdate.reset();
+   setUpdatePhase(UpdatePhase::Checking);
    setUpdateLabel(UPDATE_STATUS,L"Checking the official stable release on GitHub…");setUpdateLabel(UPDATE_LATEST,L"Latest stable version: checking…");EnableWindow(find(UPDATE_OPEN),FALSE);updateReleaseUrl.clear();
    const std::wstring installed=installedVersion();auto dispatch=updateDispatch;
    try{updateCheckWorker=std::thread([dispatch,installed,automatic]{
@@ -1355,7 +1438,7 @@ public:
      std::lock_guard<std::mutex> lock(dispatch->mutex);
      if(dispatch->alive&&dispatch->target&&PostMessageW(dispatch->target,UPDATE_RESULT,0,reinterpret_cast<LPARAM>(message.get())))message.release();
     });}
-   catch(...){updateCheckActive=false;EnableWindow(find(UPDATE_CHECK),TRUE);SetWindowTextW(find(UPDATE_CHECK),L"Check for Updates");setUpdateLabel(UPDATE_STATUS,L"Windows could not start the update check.");}
+   catch(...){setUpdateLabel(UPDATE_STATUS,L"Windows could not start the update check.");setUpdatePhase(UpdatePhase::Idle);}
   }
  void openOfficialRelease(){if(updateReleaseUrl.empty())return;auto result=reinterpret_cast<INT_PTR>(ShellExecuteW(main,L"open",updateReleaseUrl.c_str(),nullptr,nullptr,SW_SHOWNORMAL));if(result<=32)error(L"The official release page couldn't be opened. Check your default browser settings.");}
   void confirmUpdateStartup(){
@@ -1460,8 +1543,7 @@ public:
   label(updateStatus.c_str(),Kind::Hint,false,UPDATE_STATUS);
   const std::wstring lastCheck=settings.updateLastCheck?L"Last successful check: "+formatDate(settings.updateLastCheck):L"Last successful check: Never";
   label(lastCheck.c_str(),Kind::Hint,false,UPDATE_LAST_CHECK);
-  const bool checking=updateCheckActive.load();
-  EnableWindow(control(L"BUTTON",checking?L"Checking…":L"Check for Updates",BS_PUSHBUTTON,UPDATE_CHECK,2,Kind::Button,settingsPane),!checking);
+  EnableWindow(control(L"BUTTON",updateButtonText(),BS_PUSHBUTTON,UPDATE_CHECK,2,Kind::Button,settingsPane),updatePhase==UpdatePhase::Idle);
   control(L"BUTTON",L"View Release Notes",BS_PUSHBUTTON,UPDATE_OPEN,2,Kind::Button,settingsPane);controls.back().sameRow=true;EnableWindow(find(UPDATE_OPEN),!updateReleaseUrl.empty());
 #if defined(EYEBREAK_WEBVIEW2) && defined(EYEBREAK_LOCAL_RENDER_BUILD)
   control(L"BUTTON",L"Preview update dialog (test fixture)",BS_PUSHBUTTON,UPDATE_TEST_PREVIEW,2,Kind::Button,settingsPane);
@@ -2307,8 +2389,8 @@ public:
   if(id==THEME)layoutSettings();
  }
  void captureBounds(){if(!main||IsIconic(main)||IsZoomed(main)||hidden)return;RECT r{};GetWindowRect(main,&r);settings.x=r.left;settings.y=r.top;settings.width=MulDiv(r.right-r.left,96,int(dpi));settings.height=MulDiv(r.bottom-r.top,96,int(dpi));settings.validate();normalBounds=r;haveNormalBounds=true;}
- void showMain(bool focusBreak=true){hidden=false;ShowWindow(main,IsIconic(main)?SW_RESTORE:SW_SHOW);dashboardRefresh();updateAccessibleTimer();InvalidateRect(main,nullptr,FALSE);SetForegroundWindow(main);updateRenderTimer();if(focusBreak&&engine->snapshot().phase==Phase::Break){if(!breakWindow)showBreak();else SetForegroundWindow(breakWindow);}}
- void hideMain(){if(!trayAdded){error(L"The tray icon isn't available. The window will stay open so you can control the timer.");ShowWindow(main,SW_RESTORE);return;}captureBounds();hidden=true;ShowWindow(main,SW_HIDE);saveSettings();saveTimer();updateRenderTimer();}
+ void showMain(bool focusBreak=true){hidden=false;ShowWindow(main,IsIconic(main)?SW_RESTORE:SW_SHOW);dashboardRefresh();updateAccessibleTimer();InvalidateRect(main,nullptr,FALSE);SetForegroundWindow(main);updateRenderTimer();if(focusBreak&&engine->snapshot().phase==Phase::Break){if(!breakWindow)showBreak();else SetForegroundWindow(breakWindow);}else if(activeUpdateDialog&&IsWindowVisible(activeUpdateDialog))SetForegroundWindow(activeUpdateDialog);}
+ void hideMain(){if(activeUpdateDialog&&IsWindow(activeUpdateDialog))return;if(!trayAdded){error(L"The tray icon isn't available. The window will stay open so you can control the timer.");ShowWindow(main,SW_RESTORE);return;}captureBounds();hidden=true;ShowWindow(main,SW_HIDE);saveSettings();saveTimer();updateRenderTimer();}
  void closeMain(){if(!settings.tray){exit();return;}if(!settings.trayExplained){settings.trayExplained=true;saveSettings();messageDialog(L"The timer keeps running in the system tray",L"Closing keeps your reminders active. To quit, right-click the tray icon and choose Exit. You can change this in Settings.");}hideMain();}
   void updateRenderTimer(){
    if(!main)return;
@@ -2845,7 +2927,7 @@ int WINAPI wWinMain(HINSTANCE instance,HINSTANCE,LPWSTR,int show){
   }
   LocalFree(arguments);
  }
-  if(!authorizedUpdateStart){HANDLE update=OpenMutexW(SYNCHRONIZE,FALSE,L"Local\\EyeBreakReminder.UpdateCoordinator.1");if(update){CloseHandle(update);return 0;}}
+  if(!authorizedUpdateStart&&updates::coordinatorActive())return 0;
 #endif
 #ifdef EYEBREAK_WEBVIEW2
  if(!web::runtimeAvailable()){
