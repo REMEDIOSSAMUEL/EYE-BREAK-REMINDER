@@ -53,10 +53,47 @@ jobs:
             @{kind='installed'; scenario='SignedClean'; evidence='installed-clean'},
             @{kind='installed'; scenario='SignedCleanDelete'; evidence='installed-clean-delete'}
           )
-          if (Compare-Object $metadataPaths $paths -CaseSensitive) { throw 'Only the three signed metadata files may differ from the freeze.' }
+          $recoveryCommit = [string]$pointer.picker_recovery_commit
+          $recoveryRun = [string]$pointer.picker_recovery_run_id
+          $recover = $recoveryCommit -ne '' -or $recoveryRun -ne ''
+          $expectedChanges = $metadataPaths
+          if ($recover) {
+            if ($recoveryCommit -cnotmatch '^[a-f0-9]{40}$' -or $recoveryRun -notmatch '^\d+$') { throw 'Invalid picker recovery pointer.' }
+            $expectedChanges += @(
+              "A`t.github/workflows/windows-v2.0.6-soak-picker-recovery.yml",
+              "M`t.github/workflows/windows-v2.0.6-finalize-production-candidate.yml",
+              "A`trelease-inputs/v2.0.6/soak-picker-recovery.json",
+              "A`ttests/verify_v206_picker_soak.ps1",
+              "M`ttests/windows_break_user_resource_soak.ps1"
+            )
+          }
+          if (Compare-Object $expectedChanges $paths -CaseSensitive) { throw 'Unexpected changes since the frozen candidate.' }
           $base = "repos/$env:GITHUB_REPOSITORY"
+          $expectedConclusion = if ($recover) { 'failure' } else { 'success' }
+          if ($recover) {
+            $identity = Get-Content release-inputs/v2.0.6/soak-picker-recovery.json -Raw | ConvertFrom-Json
+            if ($identity.frozen_commit -cne $source -or $identity.frozen_run_id -ne $run -or $identity.frozen_build_artifact_id -ne $id) {
+              throw 'Picker recovery identifies a different frozen package.'
+            }
+            git merge-base --is-ancestor $recoveryCommit $env:GITHUB_SHA
+            if ($LASTEXITCODE) { throw 'Picker recovery commit is not an ancestor.' }
+            $proofPaths = @('.github/workflows/windows-v2.0.6-soak-picker-recovery.yml','release-inputs/v2.0.6/soak-picker-recovery.json',
+              'tests/verify_v206_picker_soak.ps1','tests/windows_break_user_resource_soak.ps1')
+            git diff --exit-code $recoveryCommit $env:GITHUB_SHA -- @proofPaths
+            if ($LASTEXITCODE) { throw 'Tested picker proof inputs changed after recovery.' }
+            $recovery = gh api "$base/actions/runs/$recoveryRun" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $recovery.path -cne '.github/workflows/windows-v2.0.6-soak-picker-recovery.yml' -or
+                $recovery.head_sha -cne $recoveryCommit -or $recovery.head_branch -cne $env:GITHUB_REF_NAME -or
+                $recovery.status -cne 'completed' -or $recovery.conclusion -cne 'success') { throw 'The exact focused recovery did not pass.' }
+            $proof = gh api "$base/actions/runs/$recoveryRun/artifacts?per_page=100" | ConvertFrom-Json
+            $recovered = @($proof.artifacts | Where-Object { $_.name -ceq 'eye-break-reminder-v2.0.6-soak-picker-recovery' -and -not $_.expired -and
+              $_.workflow_run.id -eq $recoveryRun -and $_.workflow_run.head_sha -ceq $recoveryCommit })
+            if ($LASTEXITCODE -or $recovered.Count -ne 1) { throw 'Focused picker recovery artifact identity failed.' }
+            "recovery_run=$recoveryRun" >> $env:GITHUB_OUTPUT
+            "recovery_artifact=$($recovered[0].id)" >> $env:GITHUB_OUTPUT
+          }
           $build = gh api "$base/actions/runs/$run" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $build.status -cne 'completed' -or $build.conclusion -cne 'success' -or $build.head_sha -cne $source -or
+          if ($LASTEXITCODE -or $build.status -cne 'completed' -or $build.conclusion -cne $expectedConclusion -or $build.head_sha -cne $source -or
               $build.head_branch -cne $env:GITHUB_REF_NAME -or $build.path -cne '.github/workflows/windows-v2.0.6-production-candidate.yml') {
             throw 'Wrong or unsuccessful candidate build run.'
           }
@@ -72,7 +109,11 @@ jobs:
             'Verify frozen executable (established-resource-soak)'
           )
           if ($LASTEXITCODE) { throw 'Unable to obtain the frozen job identities.' }
-          $badJobs = @($jobs.jobs | Where-Object { $_.status -cne 'completed' -or $_.conclusion -cne 'success' })
+          $badJobs = @($jobs.jobs | Where-Object {
+            $conclusion = 'success'
+            if ($recover -and $_.id -eq $identity.original_soak_job_id -and $_.name -ceq 'Verify frozen executable (established-resource-soak)') { $conclusion = 'failure' }
+            $_.status -cne 'completed' -or $_.conclusion -cne $conclusion
+          })
           if ($jobs.total_count -ne $required.Count -or
               (Compare-Object $required $jobs.jobs.name -CaseSensitive) -or
               $badJobs.Count) {
@@ -103,6 +144,15 @@ jobs:
           github-token: ${{ github.token }}
           merge-multiple: true
           path: resource-soak
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ steps.candidate.outputs.recovery_run != '' }}
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.recovery_artifact }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.candidate.outputs.recovery_run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: picker-recovery
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
         with:
           msystem: MINGW64
@@ -115,6 +165,7 @@ jobs:
         env:
           SOURCE: ${{ steps.candidate.outputs.source }}
           RUN_ID: ${{ steps.candidate.outputs.run }}
+          PICKER_RECOVERY: ${{ steps.candidate.outputs.recovery_run }}
         run: |
           $ErrorActionPreference = 'Stop'
           $p = Get-Content unsigned/candidate-evidence/candidate-provenance.json -Raw | ConvertFrom-Json
@@ -129,7 +180,12 @@ jobs:
           }
           $summary = Get-Content resource-soak/soak-summary.json -Raw | ConvertFrom-Json
           $sha = (Get-FileHash unsigned/release/EyeBreakReminder.exe).Hash.ToLowerInvariant()
-          if ($summary.Version -cne '2.0.6' -or $summary.SHA256 -cne $sha -or
+          if ($env:PICKER_RECOVERY) {
+            . ./tests/verify_v206_picker_soak.ps1
+            $identity = Get-Content release-inputs/v2.0.6/soak-picker-recovery.json -Raw | ConvertFrom-Json
+            Assert-V206SoakRecovery $identity resource-soak picker-recovery $sha
+            Copy-Item picker-recovery/picker-recovery-proof.json unsigned/candidate-evidence/
+          } elseif ($summary.Version -cne '2.0.6' -or $summary.SHA256 -cne $sha -or
               $summary.ExpectedBehavior -cne 'NoGrowth' -or $summary.RequestedCycles -ne 110 -or
               $summary.CompletedCycles -ne 110 -or $summary.Fail -ne 0 -or $summary.DiagnosticTelemetryComplete -ne $true) {
             throw 'Resource soak evidence does not certify the exact frozen candidate.'
