@@ -69,7 +69,18 @@ jobs:
               "A`ttests/windows_soak_profile_cleanup.ps1",
               "A`ttests/verify_v205_soak_cleanup_proof.ps1"
             )
-            if (Compare-Object $recoveryPaths $paths -CaseSensitive) { throw 'Unexpected change after the production freeze.' }
+            $installedRetest = $false
+            if (Compare-Object $recoveryPaths $paths -CaseSensitive) {
+              $retestPaths = $recoveryPaths + "M`ttests/windows_production_update_acceptance.ps1"
+              if (Compare-Object $retestPaths $paths -CaseSensitive) { throw 'Unexpected change after the production freeze.' }
+              $prior = '99ed972a94f686838da03603c1c4f511ef3d02e5'
+              $priorChanges = @(git diff --name-status --no-renames $prior $env:GITHUB_SHA)
+              if ($LASTEXITCODE -or (Compare-Object @(
+                "M`t.github/workflows/windows-v2.0.5-finalize-production-candidate.yml",
+                "M`ttests/windows_production_update_acceptance.ps1"
+              ) $priorChanges -CaseSensitive)) { throw 'The signed retest inputs differ from the original verification run.' }
+              $installedRetest = $true
+            }
             . ./tests/verify_v205_soak_cleanup_proof.ps1
             $identity = Get-Content release-inputs/v2.0.5/soak-cleanup-recovery.json -Raw | ConvertFrom-Json
             if ($identity.frozen_commit -cne $source -or $identity.frozen_run_id -cne $run -or
@@ -85,7 +96,9 @@ jobs:
             "recovery_run=$recoveryRun" >> $env:GITHUB_OUTPUT
             "recovery_artifact=$recoveryArtifact" >> $env:GITHUB_OUTPUT
           }
-          if ($recover -or -not (Compare-Object $metadataPaths $paths -CaseSensitive)) {
+          if ($installedRetest) {
+            $routes = @($routes[0])
+          } elseif ($recover -or -not (Compare-Object $metadataPaths $paths -CaseSensitive)) {
             $routes += @(
               @{kind='installed'; scenario='SignedClean'; evidence='installed-clean'},
               @{kind='installed'; scenario='SignedCleanDelete'; evidence='installed-clean-delete'}

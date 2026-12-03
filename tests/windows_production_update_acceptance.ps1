@@ -20,6 +20,8 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update trans
 $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelete')
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
+$v205InstalledPreserve = $ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed'
+if ($v205InstalledPreserve) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
 $successorTag = "v$ExpectedSuccessorVersion"
 $webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5')
 $modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')
@@ -202,14 +204,31 @@ function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120)
   foreach($hwnd in $diagnosticHandles){try{$title=[EBR_PROD_UI]::Title($hwnd);$root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd);$items=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition);$controls=@($items|ForEach-Object{try{[pscustomobject]@{Type=$_.Current.ControlType.ProgrammaticName;Name=$_.Current.Name;Offscreen=$_.Current.IsOffscreen;Enabled=$_.Current.IsEnabled;NativeHandle=$_.Current.NativeWindowHandle}}catch{}});$snapshot+=,[pscustomobject]@{WindowTitle=$title;RootName=$root.Current.Name;Controls=$controls}}catch{}}
   throw "Timed out waiting for actual application UI text '$Marker'. Visible UIA snapshot: $(ConvertTo-Json $snapshot -Depth 8 -Compress)"
 }
-function Find-Button($Dialog,[string]$Name,[switch]$Visible) {
-  $items=$Dialog.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-  foreach($item in $items){try{if((!$Visible -or !$item.Current.IsOffscreen)-and$item.Current.Name-ceq$Name-and($item.Current.ControlType-eq[System.Windows.Automation.ControlType]::Button-or$item.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton)){return $item}}catch{}}
+function Find-Button($Dialog,[string]$Name,[switch]$Visible,[int]$WaitSeconds=0) {
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $root = $Dialog.Root
+    if ($WaitSeconds) {
+      $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog.Handle)
+    }
+    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($item in $items) {
+      try {
+        $control = $item.Current
+        if ((!$Visible -or !$control.IsOffscreen) -and (!$WaitSeconds -or $control.IsEnabled) -and
+            $control.Name -ceq $Name -and $control.ControlType -in @(
+              [System.Windows.Automation.ControlType]::Button,[System.Windows.Automation.ControlType]::RadioButton
+            )) { return $item }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
+    if ($watch.Elapsed.TotalSeconds -ge $WaitSeconds) { break }
+    Start-Sleep -Milliseconds 100
+  } while ($true)
   $observed=@($items|ForEach-Object{try{"$($_.Current.ControlType.ProgrammaticName):$($_.Current.Name)"}catch{}}|Where-Object{$_}) -join ' | '
   throw "The production update UI did not expose the '$Name' button or tab. Observed controls: $observed"
 }
-function Invoke-Button($Dialog,[string]$Name,[switch]$Visible) {
-  $button=Find-Button $Dialog $Name -Visible:$Visible;$pattern=$null
+function Invoke-Button($Dialog,[string]$Name,[switch]$Visible,[int]$WaitSeconds=0) {
+  $button=Find-Button $Dialog $Name -Visible:$Visible -WaitSeconds $WaitSeconds;$pattern=$null
   if($button.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton){
     if(-not$button.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){throw "The production update tab '$Name' has no accessible SelectionItem action."}
     $pattern.Select();return
@@ -490,7 +509,11 @@ try {
       $seedLost = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAtHandoff[$_] })
       Assert ($seedLost.Count -eq 0) 'All nondefault preferences, including the new keys, are present before Clean Install' $seedLost
     }
-    Invoke-Button $ready 'Install Update'
+    if ($v205InstalledPreserve) {
+      Invoke-Button $ready 'Install Update' -Visible -WaitSeconds 10
+    } else {
+      Invoke-Button $ready 'Install Update'
+    }
     $success = Find-Dialog 'Update complete.' 0 150
     Save-Screenshot $success 'signed-update-complete.png'
     Invoke-Button $success 'Close'
@@ -1006,7 +1029,12 @@ finally {
       Record 'Remove disposable startup registration' 'PASS' 'Only the exact runner-owned Eye Break Reminder command was removed; an already-removed value is accepted.'
     }catch{Record 'Remove disposable startup registration' 'FAIL' $_.Exception.Message}
   }
-  if(Test-Path -LiteralPath $dataDir){
+  if ($v205InstalledPreserve -and (Test-Path -LiteralPath $dataDir)) {
+    try {
+      $attempts = Remove-SoakProfile $dataDir
+      Record 'Remove disposable Eye Break Reminder profile fixture' 'PASS' @{Path=$dataDir; Attempts=$attempts}
+    } catch { Record 'Remove disposable Eye Break Reminder profile fixture' 'FAIL' $_.Exception.Message }
+  } elseif(Test-Path -LiteralPath $dataDir){
     try{$resolved=[IO.Path]::GetFullPath($dataDir);if($resolved-ine$expectedDataDir){throw 'Refusing to remove an unexpected user-data path.'};if((Get-Item -LiteralPath $resolved).Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'Refusing to remove a reparse-point user-data path.'};Remove-Item -LiteralPath $resolved -Recurse -Force;Record 'Remove disposable Eye Break Reminder profile fixture' 'PASS' $resolved}catch{Record 'Remove disposable Eye Break Reminder profile fixture' 'FAIL' $_.Exception.Message}
   }
   try{$resolvedTestRoot=[IO.Path]::GetFullPath($testRoot);if($resolvedTestRoot-ine$testRoot-or-not$resolvedTestRoot.StartsWith($runnerPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Refusing to remove files outside the isolated production-update runner folder.'};if(Test-Path -LiteralPath $resolvedTestRoot){if((Get-Item -LiteralPath $resolvedTestRoot).Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'Refusing to remove a reparse-point test folder.'};Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force};if(Test-Path -LiteralPath $resolvedTestRoot){throw 'Disposable TLS keys and transaction files remain in RUNNER_TEMP.'};Record 'Remove disposable TLS private keys and test folder' 'PASS' $resolvedTestRoot}catch{Record 'Remove disposable TLS private keys and test folder' 'FAIL' $_.Exception.Message}
