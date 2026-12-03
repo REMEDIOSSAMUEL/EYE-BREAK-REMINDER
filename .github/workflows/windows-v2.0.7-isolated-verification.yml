@@ -1,0 +1,70 @@
+name: v2.0.7 isolated release verification
+on:
+  push:
+    branches: [verify/v2.0.7-installed-preserve]
+    paths:
+      - '.github/workflows/windows-v2.0.7-isolated-verification.yml'
+      - '.github/v207-verification/**'
+permissions:
+  contents: read
+  actions: read
+jobs:
+  build:
+    if: "!contains(github.event.head_commit.message, 'Verify signed v2.0.7')"
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          ref: 6e633528dd4119c872be3df140de5a3de7a02c66
+          persist-credentials: false
+      - uses: nsis-dev/setup-nsis@99783963764acafc24a5e3335ddfce26d03c20a2
+        with:
+          version: '3.11'
+      - name: Build exact published source and version-only candidate with identical tooling
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $review = (Get-Location).Path
+          $work = Join-Path $env:RUNNER_TEMP 'ebr-v207'
+          $collected = Join-Path $work 'collected'
+          New-Item -ItemType Directory -Path $work, $collected | Out-Null
+          $baselineZip = Join-Path $work 'public-source.zip'
+          $public = 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.6'
+          Invoke-WebRequest "$public/EyeBreakReminder-Source.zip?run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT" -OutFile $baselineZip
+          if ((Get-FileHash $baselineZip).Hash -ine 'de866351cda8f9c1143e43ee06ff34e2f01af5e7cb18bd1d5d3c4d8ae3560962') { throw 'Published source archive identity mismatch.' }
+          $sdkVersion='1.0.4370.26'
+          $sdkZip=Join-Path $work 'sdk.zip'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$sdkVersion/microsoft.web.webview2.$sdkVersion.nupkg" -OutFile $sdkZip
+          if ((Get-FileHash $sdkZip).Hash -ine '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4') { throw 'Wrong pinned WebView2 SDK.' }
+          Expand-Archive -LiteralPath $sdkZip -DestinationPath "$work/sdk"
+          $env:EBR_WEBVIEW2_SDK_NATIVE=Join-Path $work 'sdk/build/native'
+          $env:EBR_WEBVIEW2_MAKENSIS=Join-Path $env:NSISDIR 'makensis.exe'
+          Expand-Archive -LiteralPath $baselineZip -DestinationPath "$work/source"
+          Set-Location -LiteralPath "$work/source/EyeBreakReminder"
+          $env:EBR_WEBVIEW2_OUTPUT=Join-Path $collected 'baseline-rebuilt'
+          & ./scripts/build-webview2.cmd package
+          if ($LASTEXITCODE) { throw 'Baseline build failed.' }
+          foreach ($name in 'VERSION','README.md','CHANGELOG.md','src/resources.rc','installer/setup.nsi') {
+            Copy-Item -LiteralPath (Join-Path $review $name) -Destination $name -Force
+          }
+          $env:EBR_WEBVIEW2_OUTPUT=Join-Path $work 'candidate'
+          & ./scripts/build-webview2.cmd package
+          if ($LASTEXITCODE) { throw 'Candidate build failed.' }
+          python ./scripts/package.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+          if ($LASTEXITCODE) { throw 'Candidate packaging failed.' }
+          python ./scripts/verify.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+          if ($LASTEXITCODE) { throw 'Candidate package verification failed.' }
+          New-Item -ItemType Directory -Path "$collected/candidate" | Out-Null
+          foreach ($name in 'EyeBreakReminder.exe','EyeBreakReminder-Setup-x64.exe','EyeBreakReminder-Portable-x64.zip','EyeBreakReminder-Source.zip','EyeBreakReminder-SHA256.txt','BINARY-VERIFICATION.json') {
+            Copy-Item -LiteralPath (Join-Path $env:EBR_WEBVIEW2_OUTPUT $name) -Destination "$collected/candidate/$name"
+          }
+          foreach ($name in 'app.obj','app.res') { Remove-Item -LiteralPath "$collected/baseline-rebuilt/$name" }
+          @{review_commit='6e633528dd4119c872be3df140de5a3de7a02c66'; run=$env:GITHUB_RUN_ID; version='2.0.7'} |
+            ConvertTo-Json | Set-Content -LiteralPath "$collected/provenance.json"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: ebr-v207-version-only-build
+          path: ${{ runner.temp }}/ebr-v207/collected
+          if-no-files-found: error
+          retention-days: 14
