@@ -26,8 +26,8 @@ ManifestDPIAwareness PerMonitorV2
 SetCompressor /SOLID lzma
 BrandingText "Eye Break Reminder"
 !ifdef EBR_WEBVIEW2
-  !define EB_SETUP_VERSION "2.0.5.0"
-  !define EB_PRODUCT_VERSION "2.0.5"
+  !define EB_SETUP_VERSION "2.0.6.0"
+  !define EB_PRODUCT_VERSION "2.0.6"
 !else
   !define EB_SETUP_VERSION "2.0.2.0"
   !define EB_PRODUCT_VERSION "2.0.2"

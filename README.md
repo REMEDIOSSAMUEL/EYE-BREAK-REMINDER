@@ -1,4 +1,4 @@
-# Eye Break Reminder 2.0.5 — Windows 11 x64
+# Eye Break Reminder 2.0.6 — Windows 11 x64
 
 A C++17 desktop eye-break utility with native Windows timer, tray and dialog integration. Microsoft Evergreen WebView2 renders the embedded Settings, History, Calendar, About and updater content.
 
@@ -93,7 +93,7 @@ See [CHANGELOG.md](CHANGELOG.md) for releases and [CONTRIBUTING.md](CONTRIBUTING
 
 ## Build and test
 
-The v2.0.5 release package builds on Windows with MSVC x64, NSIS x86 and the official Microsoft WebView2 SDK 1.0.4370.26. Set `EBR_WEBVIEW2_SDK_NATIVE` to the extracted SDK `build/native` directory, `EBR_WEBVIEW2_MAKENSIS` to `makensis.exe` and `EBR_WEBVIEW2_OUTPUT` to the desired output directory.
+The WebView2 release package builds on Windows with MSVC x64, NSIS x86 and the official Microsoft WebView2 SDK 1.0.4370.26. Set `EBR_WEBVIEW2_SDK_NATIVE` to the extracted SDK `build/native` directory, `EBR_WEBVIEW2_MAKENSIS` to `makensis.exe` and `EBR_WEBVIEW2_OUTPUT` to the desired output directory.
 
 ```powershell
 ./scripts/build-webview2.cmd package

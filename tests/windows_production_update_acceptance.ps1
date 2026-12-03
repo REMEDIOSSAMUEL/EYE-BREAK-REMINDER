@@ -20,17 +20,18 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update trans
 $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelete')
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
-$v205InstalledPreserve = $ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed'
-if ($v205InstalledPreserve) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
+$waitForCompleteProgress = $ExpectedSuccessorVersion -ceq '2.0.6' -or
+  ($ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed')
+if ($waitForCompleteProgress) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
 $successorTag = "v$ExpectedSuccessorVersion"
-$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5')
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')
+$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5','2.0.6')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
@@ -87,6 +88,14 @@ if ($signedUpdate) {
     if ($ExpectedBaselineVersion -cne '2.0.4' -or
         ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
       throw 'The v2.0.5 successor requires the exact published v2.0.4 predecessor.'
+    }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if ($ExpectedSuccessorVersion -ceq '2.0.6') {
+    $publishedBaselineHash = '72EF5036557DFDEA1552D1449F7F6F591466D29F897CB496D5E9D0A2D9C739D2'
+    if ($ExpectedBaselineVersion -cne '2.0.5' -or
+        ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
+      throw 'The v2.0.6 successor requires the exact published v2.0.5 predecessor.'
     }
     $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
   }
@@ -512,7 +521,7 @@ try {
     }
     Save-Screenshot (Find-Dialog 'Downloading Eye Break Reminder' $appProcess.Id 30) 'signed-update-progress.png'
     $requiredReadyText = @()
-    if ($v205InstalledPreserve) {
+    if ($waitForCompleteProgress) {
       $requiredReadyText = @('(100%)','SHA-256 digest matches GitHub','Install Update')
     }
     $ready = Find-Dialog 'Ready to install.' $appProcess.Id 45 -RequiredText $requiredReadyText
@@ -528,7 +537,7 @@ try {
       $seedLost = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAtHandoff[$_] })
       Assert ($seedLost.Count -eq 0) 'All nondefault preferences, including the new keys, are present before Clean Install' $seedLost
     }
-    if ($v205InstalledPreserve) {
+    if ($waitForCompleteProgress) {
       Invoke-Button $ready 'Install Update' -Visible -WaitSeconds 10
     } else {
       Invoke-Button $ready 'Install Update'
@@ -588,7 +597,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
@@ -1048,7 +1057,7 @@ finally {
       Record 'Remove disposable startup registration' 'PASS' 'Only the exact runner-owned Eye Break Reminder command was removed; an already-removed value is accepted.'
     }catch{Record 'Remove disposable startup registration' 'FAIL' $_.Exception.Message}
   }
-  if ($v205InstalledPreserve -and (Test-Path -LiteralPath $dataDir)) {
+  if ($waitForCompleteProgress -and (Test-Path -LiteralPath $dataDir)) {
     try {
       $attempts = Remove-SoakProfile $dataDir
       Record 'Remove disposable Eye Break Reminder profile fixture' 'PASS' @{Path=$dataDir; Attempts=$attempts}

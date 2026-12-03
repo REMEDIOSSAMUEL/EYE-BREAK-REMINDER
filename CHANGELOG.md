@@ -1,6 +1,11 @@
 # Changelog
 
-## 2.0.5 — Sidebar Rendering Fix (in development)
+## 2.0.6 — Automatic Updater Fix (in development)
+
+- Keep one update flow active from the release check through the installation handoff.
+- Keep update choices, download progress and installation confirmation in native dialogs, with progress also shown in About.
+
+## 2.0.5 — Sidebar Rendering Fix (released)
 
 - Present each main sidebar destination as a complete page with its heading, controls, and selection.
 
