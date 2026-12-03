@@ -1,5 +1,9 @@
 # Changelog
 
+## 2.0.7 — Update Verification Release
+
+This version-only maintenance release is intended to verify the automatic updater improvements introduced in v2.0.6. There are no functional changes.
+
 ## 2.0.6 — Automatic Updater Fix (in development)
 
 - Keep one update flow active from the release check through the installation handoff.

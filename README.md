@@ -1,4 +1,4 @@
-# Eye Break Reminder 2.0.6 — Windows 11 x64
+# Eye Break Reminder 2.0.7 — Windows 11 x64
 
 A C++17 desktop eye-break utility with native Windows timer, tray and dialog integration. Microsoft Evergreen WebView2 renders the embedded Settings, History, Calendar, About and updater content.
 
