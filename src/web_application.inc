@@ -4,20 +4,193 @@ web::Model mainWebModel;
 std::vector<std::wstring> mainWebRequests;
 bool mainWebFailed = false;
 bool mainWebRefreshPending = false;
-int pendingWebPage = 0;
-int pendingWebSection = -1;
-int pendingWebRevision = 0;
+HWND pagePresentation{};
+int pagePresentationRevision = 0;
+bool mainWebPresented = false;
+bool pagePresentationNeedsPreview = false;
+int queuedPage = -1;
+int queuedSection = -1;
+HWND sidebarVisual{};
+bool sidebarPaintPending = false;
+std::array<UINT, 4> sidebarStates{};
 
-void cancelWebNavigation() {
-    if (pendingWebPage) KillTimer(main, WEB_PREPARE_TIMER);
-    pendingWebPage = 0;
+void queueSidebarPaint() {
+    if (!sidebarPaintPending)
+        sidebarPaintPending = PostMessageW(main, WEB_SIDEBAR, 0, 0) != FALSE;
 }
 
-void finishWebNavigation(int revision) {
-    if (!pendingWebPage || revision != pendingWebRevision) return;
-    const int next = pendingWebPage;
-    cancelWebNavigation();
-    commitPage(next, pendingWebSection);
+void composeSidebar(HDC target, const RECT& bounds) {
+    paintSidebar(target, bounds);
+    for (int i = 0; i < static_cast<int>(nav.size()); ++i) {
+        const HWND button = nav[i];
+        RECT position{};
+        GetWindowRect(button, &position);
+        MapWindowPoints(nullptr, main, reinterpret_cast<POINT*>(&position), 2);
+        const int saved = SaveDC(target);
+        if (!saved) continue;
+        SetViewportOrgEx(target, position.left, position.top, nullptr);
+        NMCUSTOMDRAW draw{};
+        draw.hdc = target;
+        draw.uItemState = sidebarStates[i];
+        GetClientRect(button, &draw.rc);
+        drawTab(&draw, button, NAV_TIMER + i, i == navigationSelection(),
+                (draw.uItemState & CDIS_HOT) != 0, (draw.uItemState & CDIS_SELECTED) != 0);
+        RestoreDC(target, saved);
+    }
+}
+
+void presentSidebar(bool preparing = false) {
+    if (colors.systemContrast) {
+        if (sidebarVisual) ShowWindow(sidebarVisual, SW_HIDE);
+        return;
+    }
+    if (pagePresentation && !preparing) return;
+    RECT client{};
+    GetClientRect(main, &client);
+    RECT rail{0, 0, railWidth(client.right), client.bottom};
+    if (IsRectEmpty(&rail)) return;
+    const HDC target = GetDC(main);
+    const HDC buffer = target ? CreateCompatibleDC(target) : nullptr;
+    const HBITMAP bitmap = buffer ? CreateCompatibleBitmap(target, rail.right, rail.bottom) : nullptr;
+    if (bitmap) {
+        const auto previous = SelectObject(buffer, bitmap);
+        composeSidebar(buffer, rail);
+        if (!sidebarVisual)
+            sidebarVisual = CreateWindowExW(WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_NOACTIVATE,
+                                            L"STATIC", nullptr, WS_CHILD, 0, 0, 0, 0,
+                                            main, nullptr, instance, nullptr);
+        POINT origin{};
+        SIZE size{rail.right, rail.bottom};
+        if (sidebarVisual && UpdateLayeredWindow(sidebarVisual, target, nullptr, &size, buffer,
+                                                 &origin, 0, nullptr, ULW_OPAQUE))
+            SetWindowPos(sidebarVisual, pagePresentation ? pagePresentation : HWND_TOP, 0, 0, 0, 0,
+                         SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW);
+        SelectObject(buffer, previous);
+        DeleteObject(bitmap);
+    }
+    if (buffer) DeleteDC(buffer);
+    if (target) ReleaseDC(main, target);
+}
+
+static LRESULT CALLBACK pagePresentationProc(HWND window, UINT message, WPARAM w, LPARAM l,
+                                            UINT_PTR id, DWORD_PTR) {
+    if (message == WM_NCHITTEST) {
+        POINT point{GET_X_LPARAM(l), GET_Y_LPARAM(l)};
+        ScreenToClient(window, &point);
+        RECT client{};
+        GetClientRect(window, &client);
+        return point.x < app->railWidth(client.right) ? HTTRANSPARENT : HTCLIENT;
+    }
+    if (message == WM_GETOBJECT) return 0;
+    if (message == WM_NCDESTROY) RemoveWindowSubclass(window, pagePresentationProc, id);
+    return DefSubclassProc(window, message, w, l);
+}
+
+void beginPagePresentation() {
+    pagePresentationRevision = 0;
+    pagePresentationNeedsPreview = !mainWebPresented;
+    if (hidden || !IsWindowVisible(main) || IsIconic(main)) return;
+    RECT client{};
+    GetClientRect(main, &client);
+    if (IsRectEmpty(&client)) return;
+
+    // Keep the complete client frame visible while Win32 and Chromium prepare the new one.
+    HDC target = GetDC(main);
+    HDC buffer = target ? CreateCompatibleDC(target) : nullptr;
+    HBITMAP bitmap = buffer ? CreateCompatibleBitmap(target, client.right, client.bottom) : nullptr;
+    if (bitmap) {
+        const auto previous = SelectObject(buffer, bitmap);
+        if (PrintWindow(main, buffer, PW_CLIENTONLY | PW_RENDERFULLCONTENT)) {
+            if (!colors.systemContrast)
+                composeSidebar(buffer, {0, 0, railWidth(client.right), client.bottom});
+            HWND cover = CreateWindowExW(WS_EX_LAYERED | WS_EX_NOACTIVATE, L"STATIC", nullptr,
+                                        WS_CHILD, 0, 0, 0, 0, main, nullptr, instance, nullptr);
+            POINT origin{};
+            SIZE size{client.right, client.bottom};
+            if (cover && SetWindowSubclass(cover, pagePresentationProc, 1, 0) &&
+                UpdateLayeredWindow(cover, target, nullptr, &size, buffer, &origin, 0, nullptr, ULW_OPAQUE) &&
+                SetWindowPos(cover, HWND_TOP, 0, 0, 0, 0, SWP_NOSIZE | SWP_NOACTIVATE | SWP_SHOWWINDOW)) {
+                pagePresentation = cover;
+            } else if (cover) {
+                DestroyWindow(cover);
+            }
+        }
+        SelectObject(buffer, previous);
+        DeleteObject(bitmap);
+    }
+    if (buffer) DeleteDC(buffer);
+    if (target) ReleaseDC(main, target);
+    // First use may still be starting the Evergreen runtime and restoring its profile.
+    const UINT timeout = mainWeb.ready() ? 1600 : 8000;
+    if (pagePresentation) {
+        if (SetTimer(main, WEB_PREPARE_TIMER, timeout, nullptr))
+            DwmFlush();
+        else DestroyWindow(std::exchange(pagePresentation, nullptr));
+    }
+}
+
+void dismissPagePresentation() {
+    if (!pagePresentation) return;
+    KillTimer(main, WEB_PREPARE_TIMER);
+    DestroyWindow(std::exchange(pagePresentation, nullptr));
+    pagePresentationRevision = 0;
+}
+
+void suspendPagePresentation() {
+    if (!pagePresentation) return;
+    dismissPagePresentation();
+    if (queuedPage >= 0) commitPage(std::exchange(queuedPage, -1), queuedSection);
+    else updateNavigationSelection();
+}
+
+void endPagePresentation() {
+    if (!pagePresentation) return;
+    if (queuedPage >= 0) {
+        const int next = std::exchange(queuedPage, -1);
+        const int section = queuedSection;
+        if (next != page || section != settingsSection) {
+            pagePresentationRevision = 0;
+            commitPage(next, section);
+            return;
+        }
+    }
+    updateNavigationSelection();
+    constexpr UINT repaint = RDW_INVALIDATE | RDW_UPDATENOW;
+    RedrawWindow(main, nullptr, nullptr, repaint | RDW_NOCHILDREN);
+    const auto flush = [](HWND child) {
+        if (child && IsWindowVisible(child)) RedrawWindow(child, nullptr, nullptr, repaint | RDW_ALLCHILDREN);
+    };
+    for (const HWND button : nav) flush(button);
+    for (const HWND category : sectionNav) flush(category);
+    for (const auto& c : controls) if (c.page != 2) flush(c.handle);
+    for (const HWND child : {pageHeading, overviewBar, sectionPicker, settingsPane, dashboardWindow}) flush(child);
+    // Submit the native changes before withdrawing the frame that covers them.
+    // Update the live sidebar below the outgoing image before the compositor sees either new area.
+    presentSidebar(true);
+    DwmFlush();
+    dismissPagePresentation();
+    queueWebRefresh();
+}
+
+void finishPagePresentation(int revision) {
+    if (!pagePresentation || revision != pagePresentationRevision) return;
+    if (pagePresentationNeedsPreview) {
+        pagePresentationNeedsPreview = false;
+        // A visible DOM can acknowledge a render cycle before the newly shown controller has a frame.
+        if (mainWeb.afterPreview([target = main, revision] {
+                PostMessageW(target, WEB_PREPARED, revision, 0);
+            })) return;
+    }
+    mainWebPresented = true;
+    endPagePresentation();
+}
+
+void failMainWeb() {
+    mainWeb.close();
+    mainWebModel.clear();
+    mainWebFailed = true;
+    layout();
+    endPagePresentation();
 }
 
 void queueWebRefresh() {
@@ -34,7 +207,7 @@ void showWebSurface(HWND native) {
         GetWindowRect(native, &bounds);
         MapWindowPoints(nullptr, main, reinterpret_cast<POINT*>(&bounds), 2);
     }
-    if (!pendingWebPage) mainWeb.show(bounds, visible);
+    mainWeb.show(bounds, visible);
 }
 
 int publishWebContent(int target, int section, bool prepare) {
@@ -125,29 +298,18 @@ int publishWebContent(int target, int section, bool prepare) {
 }
 
 void publishWebContent() {
-    if (!pendingWebPage) publishWebContent(page, settingsSection, false);
-}
-
-void prepareWebNavigation(int next, int section) {
-    if (next == 1) {
-        ensureDashboard();
-        dashboardRefresh(true);
-    }
-    pendingWebPage = next;
-    pendingWebSection = section;
-    mainWeb.stage();
-    pendingWebRevision = publishWebContent(next, section < 0 ? settingsSection : section, true);
-    updateNavigationSelection();
-    if (!SetTimer(main, WEB_PREPARE_TIMER, 500, nullptr)) finishWebNavigation(pendingWebRevision);
+    if (pagePresentation && pagePresentationRevision) return;
+    const int revision = publishWebContent(page, settingsSection, pagePresentation && page != 0);
+    if (pagePresentation) pagePresentationRevision = revision;
 }
 
 void publishWebSurface() {
-    publishWebContent();
     showWebSurface(page == 2 ? settingsPane : page == 1 ? dashboardWindow : nullptr);
+    publishWebContent();
 }
 
 void openMainWeb() {
-    if (mainWeb.opening() || mainWebFailed || page == 0) return;
+    if (mainWeb.opening() || mainWebFailed) return;
     mainWeb.open(main, directory + L"\\webview2-profile",
        [this](std::wstring_view message) {
            if (message == L"ready") queueWebRefresh();
@@ -165,7 +327,7 @@ void openMainWeb() {
 }
 
 bool enterWebContent(const MSG& message) {
-    if (!mainWeb.ready() || page == 0 || message.message != WM_KEYDOWN || message.wParam != VK_TAB ||
+    if (pagePresentation || !mainWeb.ready() || page == 0 || message.message != WM_KEYDOWN || message.wParam != VK_TAB ||
         GetKeyState(VK_CONTROL) < 0 || GetKeyState(VK_MENU) < 0) return false;
     const HWND focus = GetFocus();
     if (GetKeyState(VK_SHIFT) < 0)
@@ -176,6 +338,7 @@ bool enterWebContent(const MSG& message) {
 }
 
 void focusFromWeb(bool reverse) {
+    if (pagePresentation) return;
     HWND target = reverse && page == 2 && settingsSection != SECTION_COUNT - 1
         ? (IsWindowVisible(sectionPicker) ? sectionPicker : sectionNav[SECTION_COUNT-2]) :
         reverse ? nav.back() : page == 1 ? find(HISTORY_TOGGLE) : nav[0];
@@ -185,7 +348,7 @@ void focusFromWeb(bool reverse) {
 void runWebActions() {
     auto requests = std::move(mainWebRequests);
     mainWebRequests.clear();
-    if (page != 0)
+    if (!pagePresentation && page != 0)
         for (const auto& request : requests) mainWebModel.receive(request);
     publishWebSurface();
 }

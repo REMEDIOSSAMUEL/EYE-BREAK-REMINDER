@@ -1,6 +1,10 @@
 # Changelog
 
-## 2.0.4 — Navigation Responsiveness (in development)
+## 2.0.5 — Sidebar Rendering Fix (in development)
+
+- Present each main sidebar destination as a complete page with its heading, controls, and selection.
+
+## 2.0.4 — Navigation Responsiveness (released)
 
 - Prepare the selected WebView2 page before revealing it from Overview. Skip duplicate layout when switching between Settings and About.
 

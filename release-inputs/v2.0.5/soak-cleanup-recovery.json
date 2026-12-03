@@ -1,0 +1,11 @@
+{
+  "frozen_commit": "eecee62f170c9f2a3da3e6126e6bf4083be2f6e3",
+  "frozen_run_id": "47079624989",
+  "frozen_build_artifact_id": "15705855997",
+  "original_soak_job_id": "144160312707",
+  "original_soak_artifact_id": "15714912631",
+  "executable_sha256": "72ef5036557dfdea1552d1449f7f6f591466d29f897cb496d5e9d0a2d9c739d2",
+  "summary_sha256": "c5728fc75946dd5dbb40d8c6cca2a87759b70bf78a42fcb995ae7ccdaa3392f5",
+  "metrics_sha256": "5449c0ebca64dd3c605124674e4ab4885983cbe85b3b525ce613a4a31626e285",
+  "cycle_results_sha256": "6c1b10fc3388a2b70b7900b32c1019dad8671d8260ac3a3fa61e053e4b3c3dae"
+}

@@ -20,15 +20,17 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update trans
 $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelete')
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
+$v205InstalledPreserve = $ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed'
+if ($v205InstalledPreserve) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
 $successorTag = "v$ExpectedSuccessorVersion"
-$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4')
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4')
+$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
@@ -77,6 +79,14 @@ if ($signedUpdate) {
     if ($ExpectedBaselineVersion -cne '2.0.3' -or
         ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
       throw 'The v2.0.4 successor requires the exact published v2.0.3 predecessor.'
+    }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if ($ExpectedSuccessorVersion -ceq '2.0.5') {
+    $publishedBaselineHash = '8C796807A528038403B83ADB80398CF9B4C40C47CC0F0DBBC709C43E698A8F70'
+    if ($ExpectedBaselineVersion -cne '2.0.4' -or
+        ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
+      throw 'The v2.0.5 successor requires the exact published v2.0.4 predecessor.'
     }
     $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
   }
@@ -176,7 +186,7 @@ function Record([string]$Name,[string]$Status,$Details=$null) { $entry=[pscustom
 function Assert([bool]$Ok,[string]$Name,$Details=$null) { if(-not $Ok){Record $Name 'FAIL' $Details;throw "Production updater acceptance failed: $Name ($Details)"};$script:assertions++;Record $Name 'PASS' $Details }
 function Read-SettingsMap([string]$Path) { $map=@{};foreach($line in Get-Content -LiteralPath $Path){$separator=$line.IndexOf('=');if($separator-gt0){$map[$line.Substring(0,$separator)]=$line.Substring($separator+1)}};return $map }
 function Get-UiaNames($Root) { $names=[Collections.Generic.List[string]]::new();try{if($Root.Current.Name){$names.Add($Root.Current.Name)}}catch{};try{$all=$Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition);foreach($item in $all){try{if($item.Current.Name){$names.Add($item.Current.Name)}}catch{}}}catch{};return $names.ToArray() }
-function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120) {
+function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120,[string[]]$RequiredText=@()) {
   # The main application window can expose the requested text through its
   # accessible descendants (for example, an About-page status label). Update
   # workflow checks must bind to the native modal's own top-level caption so
@@ -186,22 +196,54 @@ function Find-Dialog([string]$Marker,[int]$ProcessId=0,[int]$TimeoutSeconds=120)
   $watch=[Diagnostics.Stopwatch]::StartNew()
   while($watch.Elapsed.TotalSeconds-lt$TimeoutSeconds){
     $handles=if($ProcessId){[EBR_PROD_UI]::Windows($ProcessId)}else{[EBR_PROD_UI]::WindowsAll()}
-    foreach($hwnd in $handles){try{$title=[EBR_PROD_UI]::Title($hwnd);if($expectedWindowTitle-and$title-cne$expectedWindowTitle){continue};$root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd);$names=@(Get-UiaNames $root);if((($names -join "`n")+"`n"+$title).Contains($Marker)){Record 'Matched native updater UI window' 'INFO' ([pscustomobject]@{Marker=$Marker;WindowTitle=$title;RootName=$root.Current.Name;ProcessId=$ProcessId;WindowHandle=$hwnd.ToInt64();Names=$names});return [pscustomobject]@{Handle=$hwnd;Root=$root;Names=$names;WindowTitle=$title}}}catch{}}
+    foreach ($hwnd in $handles) {
+      try {
+        $title = [EBR_PROD_UI]::Title($hwnd)
+        if ($expectedWindowTitle -and $title -cne $expectedWindowTitle) { continue }
+        $root = [System.Windows.Automation.AutomationElement]::FromHandle($hwnd)
+        $names = @(Get-UiaNames $root)
+        $text = ($names -join "`n") + "`n" + $title
+        if (-not $text.Contains($Marker) -or @($RequiredText | Where-Object { -not $text.Contains($_) }).Count) { continue }
+        Record 'Matched native updater UI window' 'INFO' ([pscustomobject]@{
+          Marker=$Marker; WindowTitle=$title; RootName=$root.Current.Name; ProcessId=$ProcessId
+          WindowHandle=$hwnd.ToInt64(); Names=$names
+        })
+        return [pscustomobject]@{Handle=$hwnd;Root=$root;Names=$names;WindowTitle=$title}
+      } catch {}
+    }
     Start-Sleep -Milliseconds 100
   }
   $snapshot=@()
   $diagnosticHandles=if($ProcessId){[EBR_PROD_UI]::Windows($ProcessId)}else{[EBR_PROD_UI]::WindowsAll()}
   foreach($hwnd in $diagnosticHandles){try{$title=[EBR_PROD_UI]::Title($hwnd);$root=[System.Windows.Automation.AutomationElement]::FromHandle($hwnd);$items=$root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition);$controls=@($items|ForEach-Object{try{[pscustomobject]@{Type=$_.Current.ControlType.ProgrammaticName;Name=$_.Current.Name;Offscreen=$_.Current.IsOffscreen;Enabled=$_.Current.IsEnabled;NativeHandle=$_.Current.NativeWindowHandle}}catch{}});$snapshot+=,[pscustomobject]@{WindowTitle=$title;RootName=$root.Current.Name;Controls=$controls}}catch{}}
-  throw "Timed out waiting for actual application UI text '$Marker'. Visible UIA snapshot: $(ConvertTo-Json $snapshot -Depth 8 -Compress)"
+  $expectedText = (@($Marker) + $RequiredText) -join ', '
+  throw "Timed out waiting for actual application UI text '$expectedText'. Visible UIA snapshot: $(ConvertTo-Json $snapshot -Depth 8 -Compress)"
 }
-function Find-Button($Dialog,[string]$Name,[switch]$Visible) {
-  $items=$Dialog.Root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
-  foreach($item in $items){try{if((!$Visible -or !$item.Current.IsOffscreen)-and$item.Current.Name-ceq$Name-and($item.Current.ControlType-eq[System.Windows.Automation.ControlType]::Button-or$item.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton)){return $item}}catch{}}
+function Find-Button($Dialog,[string]$Name,[switch]$Visible,[int]$WaitSeconds=0) {
+  $watch = [Diagnostics.Stopwatch]::StartNew()
+  do {
+    $root = $Dialog.Root
+    if ($WaitSeconds) {
+      $root = [System.Windows.Automation.AutomationElement]::FromHandle($Dialog.Handle)
+    }
+    $items = $root.FindAll([System.Windows.Automation.TreeScope]::Descendants,[System.Windows.Automation.Condition]::TrueCondition)
+    foreach ($item in $items) {
+      try {
+        $control = $item.Current
+        if ((!$Visible -or !$control.IsOffscreen) -and (!$WaitSeconds -or $control.IsEnabled) -and
+            $control.Name -ceq $Name -and $control.ControlType -in @(
+              [System.Windows.Automation.ControlType]::Button,[System.Windows.Automation.ControlType]::RadioButton
+            )) { return $item }
+      } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    }
+    if ($watch.Elapsed.TotalSeconds -ge $WaitSeconds) { break }
+    Start-Sleep -Milliseconds 100
+  } while ($true)
   $observed=@($items|ForEach-Object{try{"$($_.Current.ControlType.ProgrammaticName):$($_.Current.Name)"}catch{}}|Where-Object{$_}) -join ' | '
   throw "The production update UI did not expose the '$Name' button or tab. Observed controls: $observed"
 }
-function Invoke-Button($Dialog,[string]$Name,[switch]$Visible) {
-  $button=Find-Button $Dialog $Name -Visible:$Visible;$pattern=$null
+function Invoke-Button($Dialog,[string]$Name,[switch]$Visible,[int]$WaitSeconds=0) {
+  $button=Find-Button $Dialog $Name -Visible:$Visible -WaitSeconds $WaitSeconds;$pattern=$null
   if($button.Current.ControlType-eq[System.Windows.Automation.ControlType]::RadioButton){
     if(-not$button.TryGetCurrentPattern([System.Windows.Automation.SelectionItemPattern]::Pattern,[ref]$pattern)){throw "The production update tab '$Name' has no accessible SelectionItem action."}
     $pattern.Select();return
@@ -469,7 +511,11 @@ try {
       Invoke-Button $confirmation 'Confirm Clean Install'
     }
     Save-Screenshot (Find-Dialog 'Downloading Eye Break Reminder' $appProcess.Id 30) 'signed-update-progress.png'
-    $ready = Find-Dialog 'Ready to install.' $appProcess.Id 45
+    $requiredReadyText = @()
+    if ($v205InstalledPreserve) {
+      $requiredReadyText = @('(100%)','SHA-256 digest matches GitHub','Install Update')
+    }
+    $ready = Find-Dialog 'Ready to install.' $appProcess.Id 45 -RequiredText $requiredReadyText
     $readyText = $ready.Names -join ' | '
     Assert ($readyText.Contains('(100%)') -and $readyText.Contains('SHA-256 digest matches GitHub')) 'Download reached 100% and the UI confirmed SHA-256 verification' $readyText
     Save-Screenshot $ready 'signed-update-ready.png'
@@ -482,7 +528,11 @@ try {
       $seedLost = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAtHandoff[$_] })
       Assert ($seedLost.Count -eq 0) 'All nondefault preferences, including the new keys, are present before Clean Install' $seedLost
     }
-    Invoke-Button $ready 'Install Update'
+    if ($v205InstalledPreserve) {
+      Invoke-Button $ready 'Install Update' -Visible -WaitSeconds 10
+    } else {
+      Invoke-Button $ready 'Install Update'
+    }
     $success = Find-Dialog 'Update complete.' 0 150
     Save-Screenshot $success 'signed-update-complete.png'
     Invoke-Button $success 'Close'
@@ -538,7 +588,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
@@ -998,7 +1048,12 @@ finally {
       Record 'Remove disposable startup registration' 'PASS' 'Only the exact runner-owned Eye Break Reminder command was removed; an already-removed value is accepted.'
     }catch{Record 'Remove disposable startup registration' 'FAIL' $_.Exception.Message}
   }
-  if(Test-Path -LiteralPath $dataDir){
+  if ($v205InstalledPreserve -and (Test-Path -LiteralPath $dataDir)) {
+    try {
+      $attempts = Remove-SoakProfile $dataDir
+      Record 'Remove disposable Eye Break Reminder profile fixture' 'PASS' @{Path=$dataDir; Attempts=$attempts}
+    } catch { Record 'Remove disposable Eye Break Reminder profile fixture' 'FAIL' $_.Exception.Message }
+  } elseif(Test-Path -LiteralPath $dataDir){
     try{$resolved=[IO.Path]::GetFullPath($dataDir);if($resolved-ine$expectedDataDir){throw 'Refusing to remove an unexpected user-data path.'};if((Get-Item -LiteralPath $resolved).Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'Refusing to remove a reparse-point user-data path.'};Remove-Item -LiteralPath $resolved -Recurse -Force;Record 'Remove disposable Eye Break Reminder profile fixture' 'PASS' $resolved}catch{Record 'Remove disposable Eye Break Reminder profile fixture' 'FAIL' $_.Exception.Message}
   }
   try{$resolvedTestRoot=[IO.Path]::GetFullPath($testRoot);if($resolvedTestRoot-ine$testRoot-or-not$resolvedTestRoot.StartsWith($runnerPrefix,[StringComparison]::OrdinalIgnoreCase)){throw 'Refusing to remove files outside the isolated production-update runner folder.'};if(Test-Path -LiteralPath $resolvedTestRoot){if((Get-Item -LiteralPath $resolvedTestRoot).Attributes-band[IO.FileAttributes]::ReparsePoint){throw 'Refusing to remove a reparse-point test folder.'};Remove-Item -LiteralPath $resolvedTestRoot -Recurse -Force};if(Test-Path -LiteralPath $resolvedTestRoot){throw 'Disposable TLS keys and transaction files remain in RUNNER_TEMP.'};Record 'Remove disposable TLS private keys and test folder' 'PASS' $resolvedTestRoot}catch{Record 'Remove disposable TLS private keys and test folder' 'FAIL' $_.Exception.Message}
