@@ -279,14 +279,23 @@ function Wait-SelectedUpdateOption($Dialog,[string]$Name) {
   } while ($watch.Elapsed.TotalSeconds -lt 5)
   return $false
 }
-function Find-CheckboxToggle($Dialog,[string]$Name) {
+function Find-CheckboxToggle($Dialog,[string]$Name,[int]$WaitSeconds=0) {
   $nameCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::NameProperty,$Name)
   $typeCondition = [System.Windows.Automation.PropertyCondition]::new([System.Windows.Automation.AutomationElement]::ControlTypeProperty,[System.Windows.Automation.ControlType]::CheckBox)
   $condition = [System.Windows.Automation.AndCondition]::new([System.Windows.Automation.Condition[]]@($nameCondition,$typeCondition))
-  $element = $Dialog.Root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
-  $toggle = $null
-  if (-not $element -or -not $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)) { throw "The application did not expose the '$Name' checkbox and its accessible toggle action." }
-  return $toggle
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  do {
+    try {
+      $root=if($WaitSeconds){[System.Windows.Automation.AutomationElement]::FromHandle($Dialog.Handle)}else{$Dialog.Root}
+      $element=$root.FindFirst([System.Windows.Automation.TreeScope]::Descendants,$condition)
+      $toggle=$null
+      if($element -and (!$WaitSeconds -or ($element.Current.IsEnabled -and !$element.Current.IsOffscreen)) -and
+         $element.TryGetCurrentPattern([System.Windows.Automation.TogglePattern]::Pattern,[ref]$toggle)){return $toggle}
+    } catch [System.Windows.Automation.ElementNotAvailableException] {}
+    if($watch.Elapsed.TotalSeconds -ge $WaitSeconds){break}
+    Start-Sleep -Milliseconds 100
+  } while($true)
+  throw "The application did not expose the '$Name' checkbox and its accessible toggle action."
 }
 function Wait-SavedSetting([string]$Path,[string]$Key,[string]$Value) {
   $watch = [Diagnostics.Stopwatch]::StartNew()
@@ -506,18 +515,21 @@ try {
       Assert (Wait-SelectedUpdateOption $choice $cleanName) 'The user selected Clean Install'
     }
     Save-Screenshot $choice 'signed-update-offer.png'
-    Invoke-Button $choice 'Download & Install'
+    if($ExpectedSuccessorVersion -ceq '2.0.6'){Invoke-Button $choice 'Download & Install' -Visible -WaitSeconds 10}
+    else{Invoke-Button $choice 'Download & Install'}
     if ($signedClean) {
       $confirmation = Find-Dialog 'Clean Installation' $appProcess.Id 15
       Assert (($confirmation.Names -join ' ').Contains('history and statistics will be preserved')) 'Clean Install confirmation explains default history retention'
-      $historyToggle = Find-CheckboxToggle $confirmation 'Also delete existing history and statistics'
+      $checkboxWait=if($ExpectedSuccessorVersion -ceq '2.0.6'){10}else{0}
+      $historyToggle = Find-CheckboxToggle $confirmation 'Also delete existing history and statistics' -WaitSeconds $checkboxWait
       Assert ($historyToggle.Current.ToggleState -eq $toggleOff) 'History deletion is initially unchecked'
       if ($signedDelete) {
         $historyToggle.Toggle()
         Assert ($historyToggle.Current.ToggleState -eq [System.Windows.Automation.ToggleState]::On) 'The user explicitly selected history deletion'
       }
       Save-Screenshot $confirmation 'signed-clean-install-confirmation.png'
-      Invoke-Button $confirmation 'Confirm Clean Install'
+      if($ExpectedSuccessorVersion -ceq '2.0.6'){Invoke-Button $confirmation 'Confirm Clean Install' -Visible -WaitSeconds 10}
+      else{Invoke-Button $confirmation 'Confirm Clean Install'}
     }
     Save-Screenshot (Find-Dialog 'Downloading Eye Break Reminder' $appProcess.Id 30) 'signed-update-progress.png'
     $requiredReadyText = @()
