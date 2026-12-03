@@ -1,0 +1,76 @@
+name: Verify v2.0.5 soak cleanup recovery
+on:
+  push:
+    branches: [fix/v2.0.5-sidebar-rendering]
+    paths:
+      - '.github/workflows/windows-v2.0.5-soak-cleanup-recovery.yml'
+      - 'release-inputs/v2.0.5/soak-cleanup-recovery.json'
+      - 'tests/windows_soak_cleanup_recovery.ps1'
+      - 'tests/windows_soak_profile_cleanup.ps1'
+permissions:
+  actions: read
+  contents: read
+jobs:
+  verify-soak-cleanup:
+    runs-on: windows-2025
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Read and verify original artifact identities
+        id: original
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $p = Get-Content release-inputs/v2.0.5/soak-cleanup-recovery.json -Raw | ConvertFrom-Json
+          $base = "repos/$env:GITHUB_REPOSITORY/actions"
+          $run = gh api "$base/runs/$($p.frozen_run_id)" | ConvertFrom-Json
+          if ($LASTEXITCODE -or $run.head_sha -cne $p.frozen_commit -or $run.head_branch -cne $env:GITHUB_REF_NAME -or
+              $run.path -cne '.github/workflows/windows-v2.0.5-production-candidate.yml' -or
+              $run.status -cne 'completed' -or $run.conclusion -cne 'failure') { throw 'Wrong original run.' }
+          $jobs = gh api "$base/runs/$($p.frozen_run_id)/attempts/$($run.run_attempt)/jobs?per_page=100" | ConvertFrom-Json
+          $failed = @($jobs.jobs | Where-Object conclusion -cne 'success')
+          if ($LASTEXITCODE -or $jobs.total_count -ne 6 -or $failed.Count -ne 1 -or
+              [string]$failed[0].id -cne $p.original_soak_job_id -or $failed[0].conclusion -cne 'failure' -or
+              $failed[0].name -cne 'Verify frozen executable (established-resource-soak)') { throw 'Wrong original failed job.' }
+          $artifactNames = @{
+            $p.frozen_build_artifact_id = "eye-break-reminder-v2.0.5-candidate-$($p.frozen_run_id)"
+            $p.original_soak_artifact_id = "eye-break-reminder-v2.0.5-candidate-established-resource-soak-$($p.frozen_run_id)"
+          }
+          foreach ($id in $artifactNames.Keys) {
+            $a = gh api "$base/artifacts/$id" | ConvertFrom-Json
+            if ($LASTEXITCODE -or $a.expired -or $a.name -cne $artifactNames[$id] -or
+                [string]$a.workflow_run.id -cne $p.frozen_run_id -or $a.workflow_run.head_sha -cne $p.frozen_commit) { throw 'Wrong original artifact.' }
+          }
+          "run=$($p.frozen_run_id)" >> $env:GITHUB_OUTPUT
+          "candidate=$($p.frozen_build_artifact_id)" >> $env:GITHUB_OUTPUT
+          "soak=$($p.original_soak_artifact_id)" >> $env:GITHUB_OUTPUT
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.original.outputs.candidate }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.original.outputs.run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: frozen
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ steps.original.outputs.soak }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.original.outputs.run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: original-soak
+      - name: Validate full original telemetry and verify cleanup on the frozen executable
+        shell: pwsh
+        run: ./tests/windows_soak_cleanup_recovery.ps1 -Executable frozen/release/EyeBreakReminder.exe -OriginalEvidence original-soak -EvidenceDirectory cleanup-recovery
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: eye-break-reminder-v2.0.5-soak-cleanup-recovery
+          path: cleanup-recovery/
+          if-no-files-found: warn
+          retention-days: 90

@@ -7,6 +7,7 @@ param(
 )
 $ErrorActionPreference='Stop'
 . (Join-Path $PSScriptRoot 'windows_resource_telemetry.ps1')
+. (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1')
 [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
@@ -287,7 +288,7 @@ try{
 finally{
 $script:processStopped=$true
  if($script:process){try{$script:process.Refresh();if(-not $script:process.HasExited){$script:process.Kill();if(-not $script:process.WaitForExit(10000)){throw 'Owned application did not stop.'}}}catch{$script:processStopped=$false;Add-Event 'Owned process cleanup' 'FAIL' $_.Exception.Message}}
- if($script:ownedData -and $script:processStopped){try{$expected=[IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath([Environment+SpecialFolder]::LocalApplicationData)) 'EyeBreakReminder'));if($expected-ine$script:dataPath){throw 'Cleanup path changed.'};$item=Get-Item -LiteralPath $expected -Force;if(($item.Attributes-band[IO.FileAttributes]::ReparsePoint)-ne 0){throw 'Refusing cleanup of a redirected path.'};Remove-Item -LiteralPath $expected -Recurse -Force;Add-Event 'Isolated app data cleanup' 'PASS'}catch{Add-Event 'Isolated app data cleanup' 'FAIL' $_.Exception.Message}}
+ if($script:ownedData -and $script:processStopped){try{$attempts=Remove-SoakProfile $script:dataPath;Add-Event 'Isolated app data cleanup' 'PASS' @{Attempts=$attempts}}catch{Add-Event 'Isolated app data cleanup' 'FAIL' $_.Exception.Message}}
  elseif($script:ownedData){Add-Event 'Isolated app data preserved because process termination was not confirmed' 'FAIL' $script:dataPath}
  if($script:cycleRecords.Count){$script:cycleRecords|Export-Csv -LiteralPath (Join-Path $EvidenceDirectory 'cycle-results.csv') -NoTypeInformation -Encoding utf8}
  if($script:metrics.Count){
