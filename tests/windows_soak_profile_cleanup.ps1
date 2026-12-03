@@ -5,6 +5,17 @@ function Remove-SoakProfile([string]$Path) {
     }
     $expected = [IO.Path]::GetFullPath((Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) 'EyeBreakReminder'))
     if ([IO.Path]::GetFullPath($Path) -ine $expected) { throw 'Unexpected soak cleanup path.' }
+    $profile = Join-Path $expected 'webview2-profile'
+    $deadline = [DateTime]::UtcNow.AddSeconds(15)
+    do {
+        $webviews = @(Get-CimInstance Win32_Process -Filter "Name = 'msedgewebview2.exe'" -ErrorAction Stop)
+        $owned = @($webviews | Where-Object {
+            $_.CommandLine -and $_.CommandLine.IndexOf($profile,[StringComparison]::OrdinalIgnoreCase) -ge 0
+        })
+        if ($owned.Count -eq 0) { break }
+        if ([DateTime]::UtcNow -ge $deadline) { throw 'The disposable WebView2 profile is still in use after the app exited.' }
+        Start-Sleep -Milliseconds 200
+    } while ($true)
     for ($attempt = 1; $attempt -le 4; ++$attempt) {
         if (-not (Test-Path -LiteralPath $expected -ErrorAction Stop)) { return $attempt }
         $item = Get-Item -LiteralPath $expected -Force -ErrorAction Stop
