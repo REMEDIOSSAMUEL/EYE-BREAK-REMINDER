@@ -114,6 +114,13 @@ def make_handler(
         def log_message(self, _format, *_args):
             return
 
+        def do_HEAD(self):
+            host = self.headers.get("Host", "").lower().removesuffix(":443")
+            self.send_response(204 if self.path == "/__ebr_fixture_health" and host in {"api.github.com", "github.com"} else 404)
+            self.send_header("Content-Length", "0")
+            self.send_header("Connection", "close")
+            self.end_headers()
+
         def do_GET(self):
             host = self.headers.get("Host", "").lower()
             if host.endswith(":443"):
