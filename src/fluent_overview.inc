@@ -56,6 +56,25 @@ geometry::Column pageColumn(int width) const {
 }
 int pageContentTop() const {return px(26)+px(39*textScale);}
 
+static LRESULT CALLBACK overviewCardHeadingProc(HWND window,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR){
+ if(message==WM_PAINT){
+  PAINTSTRUCT paint{};
+  const HDC target=BeginPaint(window,&paint);
+  if(target){
+   RECT bounds{};
+   GetClientRect(window,&bounds);
+   HDC buffer{};
+   const HPAINTBUFFER frame=BeginBufferedPaint(target,&bounds,BPBF_COMPATIBLEBITMAP,nullptr,&buffer);
+   DefSubclassProc(window,WM_PRINTCLIENT,reinterpret_cast<WPARAM>(frame?buffer:target),PRF_CLIENT);
+   if(frame)EndBufferedPaint(frame,TRUE);
+  }
+  EndPaint(window,&paint);
+  return 0;
+ }
+ if(message==WM_NCDESTROY)RemoveWindowSubclass(window,overviewCardHeadingProc,id);
+ return DefSubclassProc(window,message,w,l);
+}
+
 void createOverview() {
  for(const auto& label:std::array<std::pair<int,const wchar_t*>,7>{
   {{OVERVIEW_TITLE,L"Overview"},{OVERVIEW_TODAY,L"Today"},
@@ -63,6 +82,8 @@ void createOverview() {
    {OVERVIEW_REMINDERS,L"Intelligent reminders"},{OVERVIEW_REMINDER_STATUS,L""}}})
   control(L"STATIC",label.second,SS_LEFT|SS_NOPREFIX|
    (label.first==OVERVIEW_REMINDER_STATUS?SS_OWNERDRAW:0),label.first,0);
+ for(const int id:{OVERVIEW_TODAY,OVERVIEW_REMINDERS})
+  SetWindowSubclass(find(id),overviewCardHeadingProc,1,0);
  control(L"BUTTON",L"View history",BS_PUSHBUTTON,OVERVIEW_HISTORY,0);
  control(L"BUTTON",L"Open settings",BS_PUSHBUTTON,OVERVIEW_SETTINGS,0);
  overviewBar=CreateWindowExW(0,L"SCROLLBAR",nullptr,WS_CHILD|SBS_VERT,0,0,1,1,main,nullptr,instance,nullptr);
@@ -97,10 +118,17 @@ void refreshOverviewReminders(const Snapshot& snapshot) {
   InvalidateRect(label,nullptr,FALSE);
  }
 }
- void paintOverviewReminderStatus(const DRAWITEMSTRUCT& draw){
+ void paintOverviewReminderStatus(const DRAWITEMSTRUCT& item){
+  auto draw=item;
+  HDC buffer{};
+  const HPAINTBUFFER paint=BeginBufferedPaint(item.hDC,&item.rcItem,BPBF_COMPATIBLEBITMAP,nullptr,&buffer);
+  if(paint)draw.hDC=buffer;
   const auto value=windowText(draw.hwndItem);
   const int saved=SaveDC(draw.hDC);
-  if(!saved)return;
+  if(!saved){
+   if(paint)EndBufferedPaint(paint,FALSE);
+   return;
+  }
   FillRect(draw.hDC,&draw.rcItem,formCardBrush);
   SetBkMode(draw.hDC,TRANSPARENT);
   const HFONT font=reinterpret_cast<HFONT>(SendMessageW(draw.hwndItem,WM_GETFONT,0,0));
@@ -182,6 +210,7 @@ void refreshOverviewReminders(const Snapshot& snapshot) {
    ++row;if(end==std::wstring::npos)break;start=end+1;
   }
   RestoreDC(draw.hDC,saved);
+  if(paint)EndBufferedPaint(paint,TRUE);
  }
 COLORREF statusInk() const {
  if(colors.contrast)return colors.foreground;
@@ -246,8 +275,12 @@ static LRESULT CALLBACK timerLabelProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,
    RECT bounds{};
    GetClientRect(hwnd,&bounds);
    if(GetDlgCtrlID(hwnd)==TIMER_STATE){
-    FillRect(dc,&bounds,owner.formCardBrush);
-    owner.paintTimerStatus(hwnd,dc,bounds);
+    HDC buffer{};
+    const HPAINTBUFFER status=BeginBufferedPaint(dc,&bounds,BPBF_COMPATIBLEBITMAP,nullptr,&buffer);
+    const HDC target=status?buffer:dc;
+    FillRect(target,&bounds,owner.formCardBrush);
+    owner.paintTimerStatus(hwnd,target,bounds);
+    if(status)EndBufferedPaint(status,TRUE);
    }else{
     const auto value=windowText(hwnd);
     const auto font=reinterpret_cast<HFONT>(SendMessageW(hwnd,WM_GETFONT,0,0));

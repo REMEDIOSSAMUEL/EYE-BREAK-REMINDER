@@ -5,7 +5,11 @@ on:
     branches:
       - feature/v2.0.3-4k-60fps-performance
       - feature/v2.0.4-navigation-responsiveness
+      - fix/v2.0.5-sidebar-rendering
     paths-ignore:
+      - .github/workflows/windows-v2.0.5-production-candidate.yml
+      - .github/workflows/windows-v2.0.5-finalize-production-candidate.yml
+      - 'release-inputs/v2.0.5/**'
       - .github/workflows/windows-v2.0.3-production-candidate.yml
       - .github/workflows/windows-v2.0.3-finalize-production-candidate.yml
       - 'release-inputs/v2.0.4/**'

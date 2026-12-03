@@ -189,15 +189,6 @@ public:
             state.visibilityKnown = true;
         }
     }
-    void stage() {
-        if (!ready()) return;
-        RECT client{};
-        GetClientRect(state_->parent, &client);
-        RECT bounds = state_->appliedBounds;
-        if (!state_->boundsKnown) bounds = client;
-        OffsetRect(&bounds, client.right - bounds.left, 0);
-        show(bounds, true);
-    }
     bool focus(bool backwards) {
         return ready() && SUCCEEDED(state_->controller->MoveFocus(backwards ?
             COREWEBVIEW2_MOVE_FOCUS_REASON_PREVIOUS : COREWEBVIEW2_MOVE_FOCUS_REASON_NEXT));
@@ -207,6 +198,20 @@ public:
     }
     void publish(const std::wstring& model) {
         if (ready()) state_->view->PostWebMessageAsJson(model.c_str());
+    }
+    bool afterPreview(std::function<void()> rendered) {
+        if (!ready()) return false;
+        ComPtr<IStream> image;
+        image.Attach(SHCreateMemStream(nullptr, 0));
+        if (!image) return false;
+        const std::weak_ptr<State> weak = state_;
+        const auto complete = Callback<ICoreWebView2CapturePreviewCompletedHandler>(
+            [image, weak, rendered = std::move(rendered)](HRESULT status) -> HRESULT {
+                if (SUCCEEDED(status) && !weak.expired()) rendered();
+                return S_OK;
+            });
+        return SUCCEEDED(state_->view->CapturePreview(COREWEBVIEW2_CAPTURE_PREVIEW_IMAGE_FORMAT_JPEG,
+                                                      image.Get(), complete.Get()));
     }
 #ifdef EYEBREAK_LOCAL_RENDER_BUILD
 #ifdef EYEBREAK_DISPLAY_BATCH
