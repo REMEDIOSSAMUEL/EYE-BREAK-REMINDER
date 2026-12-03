@@ -68,3 +68,102 @@ jobs:
           path: ${{ runner.temp }}/ebr-v207/collected
           if-no-files-found: error
           retention-days: 14
+
+
+  installed-preserve:
+    if: "contains(github.event.head_commit.message, 'Verify signed v2.0.7')"
+    runs-on: windows-2025
+    timeout-minutes: 22
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check the pinned build artifact
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          $ErrorActionPreference='Stop'
+          $a=gh api "repos/$env:GITHUB_REPOSITORY/actions/artifacts/15774367667" | ConvertFrom-Json
+          if($LASTEXITCODE -or $a.digest -cne 'sha256:eab49d950ca7e0925af073cba8d3cf74d525a914a4a51611ec2d2b3fcb334c17' -or
+              $a.expired -or $a.workflow_run.id -ne 47207235907 -or $a.workflow_run.head_sha -cne '0d0acf47e410ceffa201396ae870ffec855e04d0'){
+            throw 'Wrong hosted build artifact.'
+          }
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: 15774367667
+          repository: ${{ github.repository }}
+          run-id: 47207235907
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: hosted-build
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make
+            mingw-w64-x86_64-gcc
+            mingw-w64-x86_64-python
+            mingw-w64-x86_64-openssl
+      - name: Assemble the seven files and verify with the embedded key and Windows CNG
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          release=build/v207-release
+          evidence=build/v2.0.7-updater-evidence
+          mkdir -p "$release" "$evidence"
+          for file in EyeBreakReminder.exe EyeBreakReminder-Setup-x64.exe EyeBreakReminder-Portable-x64.zip EyeBreakReminder-Source.zip EyeBreakReminder-SHA256.txt; do
+            cp "hosted-build/candidate/$file" "$release/$file"
+          done
+          manifest=EyeBreakReminder-UpdateManifest.json
+          signature=EyeBreakReminder-UpdateManifest.sig
+          python scripts/finalize_candidate.py --assemble --release-dir "$release" \
+            --manifest ".github/v207-verification/$manifest" --signature ".github/v207-verification/$signature" \
+            --report "$evidence/signed-seven-files.json"
+          make build/updater-windows-tests.exe
+          ./build/updater-windows-tests.exe --verify-production-manifest "$release/$manifest" "$release/$signature" v2.0.7 2.0.6 \
+            | tee "$evidence/production-cng.log"
+          printf 'MSYS2_ROOT=%s\n' "$(cygpath -aw /)" >> "$GITHUB_ENV"
+          printf '%s\n' "$(cygpath -aw /mingw64/bin)" >> "$GITHUB_PATH"
+      - name: Run the focused Installed Preserve transaction from published v2.0.6
+        shell: pwsh
+        run: |
+          $ErrorActionPreference='Stop'
+          $base='https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.6'
+          $previous=New-Item -ItemType Directory -Path (Join-Path $env:RUNNER_TEMP 'public-v2.0.6')
+          $app=Join-Path $previous.FullName 'EyeBreakReminder.exe'
+          $setup=Join-Path $previous.FullName 'EyeBreakReminder-Setup-x64.exe'
+          $query="run=$env:GITHUB_RUN_ID-$env:GITHUB_RUN_ATTEMPT"
+          Invoke-WebRequest "$base/EyeBreakReminder.exe?$query" -OutFile $app
+          Invoke-WebRequest "$base/EyeBreakReminder-Setup-x64.exe?$query" -OutFile $setup
+          $appHash='04979c4e18759a1088f8d9976ab6bb0656b1b6795a2a77ccc4494a8530fbc470'
+          if((Get-FileHash -LiteralPath $app).Hash -ine $appHash -or (Get-FileHash -LiteralPath $setup).Hash -ine
+              'c7fa2fadfb43ab9376229655b7f4e3cc6a13b894d0d930b28f36a46cf2b335e2'){
+            throw 'Published v2.0.6 asset identity mismatch.'
+          }
+          $release=Join-Path $PWD 'build/v207-release'
+          $evidence=Join-Path $PWD 'build/v2.0.7-updater-evidence'
+          & ./.github/v207-verification/Prepare-InstalledPreserve.ps1 -Checkout $PWD.Path
+          $parameters=@{
+            Scenario='SignedPreserve'
+            PackageKind='installed'
+            ExpectedBaselineVersion='2.0.6'
+            ExpectedSuccessorVersion='2.0.7'
+            ExpectedBaselineExecutableSHA256=$appHash
+            CandidateInstaller=$setup
+            CandidateExecutable=$app
+            ControlledInstaller=(Join-Path $release 'EyeBreakReminder-Setup-x64.exe')
+            ControlledExecutable=(Join-Path $release 'EyeBreakReminder.exe')
+            ProductionManifest=(Join-Path $release 'EyeBreakReminder-UpdateManifest.json')
+            ProductionSignature=(Join-Path $release 'EyeBreakReminder-UpdateManifest.sig')
+            EvidenceDirectory=$evidence
+          }
+          & ./tests/windows_production_update_acceptance.ps1 @parameters
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: ebr-v207-installed-preserve-evidence
+          path: build/v2.0.7-updater-evidence
+          if-no-files-found: warn
+          retention-days: 90
