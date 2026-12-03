@@ -56,7 +56,36 @@ jobs:
             "M`t.github/workflows/windows-v2.0.5-finalize-production-candidate.yml",
             "M`ttests/windows_production_update_acceptance.ps1"
           )
-          if (-not (Compare-Object $metadataPaths $paths -CaseSensitive)) {
+          $recoveryRun = [string]$pointer.cleanup_recovery_run_id
+          $recoveryCommit = [string]$pointer.cleanup_recovery_commit
+          $recover = ($recoveryRun -ne '' -or $recoveryCommit -ne '')
+          if ($recover) {
+            $recoveryPaths = $metadataPaths + @(
+              "M`t.github/workflows/windows-v2.0.5-finalize-production-candidate.yml",
+              "A`t.github/workflows/windows-v2.0.5-soak-cleanup-recovery.yml",
+              "A`trelease-inputs/v2.0.5/soak-cleanup-recovery.json",
+              "M`ttests/windows_break_user_resource_soak.ps1",
+              "A`ttests/windows_soak_cleanup_recovery.ps1",
+              "A`ttests/windows_soak_profile_cleanup.ps1",
+              "A`ttests/verify_v205_soak_cleanup_proof.ps1"
+            )
+            if (Compare-Object $recoveryPaths $paths -CaseSensitive) { throw 'Unexpected change after the production freeze.' }
+            . ./tests/verify_v205_soak_cleanup_proof.ps1
+            $identity = Get-Content release-inputs/v2.0.5/soak-cleanup-recovery.json -Raw | ConvertFrom-Json
+            if ($identity.frozen_commit -cne $source -or $identity.frozen_run_id -cne $run -or
+                $identity.frozen_build_artifact_id -cne $id) { throw 'Wrong freeze for cleanup recovery.' }
+            $recoveryArtifact = Get-VerifiedSoakCleanupRun $identity $env:GITHUB_REPOSITORY $env:GITHUB_REF_NAME $recoveryRun $recoveryCommit
+            git merge-base --is-ancestor $recoveryCommit $env:GITHUB_SHA
+            if ($LASTEXITCODE) { throw 'The tested recovery source is not an ancestor of finalization.' }
+            $testedPaths = @('.github/workflows/windows-v2.0.5-soak-cleanup-recovery.yml',
+              'release-inputs/v2.0.5/soak-cleanup-recovery.json','tests/windows_break_user_resource_soak.ps1',
+              'tests/windows_soak_cleanup_recovery.ps1','tests/windows_soak_profile_cleanup.ps1')
+            git diff --exit-code $recoveryCommit $env:GITHUB_SHA -- @testedPaths
+            if ($LASTEXITCODE) { throw 'Tested recovery inputs changed after verification.' }
+            "recovery_run=$recoveryRun" >> $env:GITHUB_OUTPUT
+            "recovery_artifact=$recoveryArtifact" >> $env:GITHUB_OUTPUT
+          }
+          if ($recover -or -not (Compare-Object $metadataPaths $paths -CaseSensitive)) {
             $routes += @(
               @{kind='installed'; scenario='SignedClean'; evidence='installed-clean'},
               @{kind='installed'; scenario='SignedCleanDelete'; evidence='installed-clean-delete'}
@@ -65,8 +94,9 @@ jobs:
             throw 'Only signed metadata and the two Preserve retest harness files may differ from the freeze.'
           }
           $base = "repos/$env:GITHUB_REPOSITORY"
+          $expectedConclusion = if ($recover) { 'failure' } else { 'success' }
           $build = gh api "$base/actions/runs/$run" | ConvertFrom-Json
-          if ($LASTEXITCODE -or $build.status -cne 'completed' -or $build.conclusion -cne 'success' -or $build.head_sha -cne $source -or
+          if ($LASTEXITCODE -or $build.status -cne 'completed' -or $build.conclusion -cne $expectedConclusion -or $build.head_sha -cne $source -or
               $build.head_branch -cne $env:GITHUB_REF_NAME -or $build.path -cne '.github/workflows/windows-v2.0.5-production-candidate.yml') {
             throw 'Wrong or unsuccessful candidate build run.'
           }
@@ -79,9 +109,16 @@ jobs:
             'Verify frozen executable (forced-colors)',
             'Verify frozen executable (established-resource-soak)'
           )
-          if ($LASTEXITCODE -or $jobs.total_count -ne $required.Count -or
+          if ($LASTEXITCODE) { throw 'Unable to obtain the frozen job identities.' }
+          $badJobs = @($jobs.jobs | Where-Object {
+            $expected = 'success'
+            if ($recover -and $_.name -ceq 'Verify frozen executable (established-resource-soak)' -and
+                [string]$_.id -ceq $identity.original_soak_job_id) { $expected = 'failure' }
+            $_.status -cne 'completed' -or $_.conclusion -cne $expected
+          })
+          if ($jobs.total_count -ne $required.Count -or
               (Compare-Object $required $jobs.jobs.name -CaseSensitive) -or
-              @($jobs.jobs | Where-Object { $_.status -cne 'completed' -or $_.conclusion -cne 'success' }).Count) {
+              $badJobs.Count) {
             throw 'At least one required frozen candidate gate is missing or unsuccessful.'
           }
           $artifact = gh api "$base/actions/artifacts/$id" | ConvertFrom-Json
@@ -109,6 +146,15 @@ jobs:
           github-token: ${{ github.token }}
           merge-multiple: true
           path: resource-soak
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        if: ${{ steps.candidate.outputs.recovery_run != '' }}
+        with:
+          artifact-ids: ${{ steps.candidate.outputs.recovery_artifact }}
+          repository: ${{ github.repository }}
+          run-id: ${{ steps.candidate.outputs.recovery_run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
+          path: cleanup-recovery
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
         with:
           msystem: MINGW64
@@ -120,6 +166,7 @@ jobs:
         shell: pwsh
         env:
           SOURCE: ${{ steps.candidate.outputs.source }}
+          RECOVERY_RUN: ${{ steps.candidate.outputs.recovery_run }}
           RUN_ID: ${{ steps.candidate.outputs.run }}
         run: |
           $ErrorActionPreference = 'Stop'
@@ -135,7 +182,12 @@ jobs:
           }
           $summary = Get-Content resource-soak/soak-summary.json -Raw | ConvertFrom-Json
           $sha = (Get-FileHash unsigned/release/EyeBreakReminder.exe).Hash.ToLowerInvariant()
-          if ($summary.Version -cne '2.0.5' -or $summary.SHA256 -cne $sha -or
+          if ($env:RECOVERY_RUN) {
+            . ./tests/verify_v205_soak_cleanup_proof.ps1
+            $identity = Get-Content release-inputs/v2.0.5/soak-cleanup-recovery.json -Raw | ConvertFrom-Json
+            Assert-SoakCleanupEvidence $identity resource-soak cleanup-recovery/soak-cleanup-recovery.json $sha
+            Copy-Item cleanup-recovery/soak-cleanup-recovery.json unsigned/candidate-evidence/soak-cleanup-recovery.json
+          } elseif ($summary.Version -cne '2.0.5' -or $summary.SHA256 -cne $sha -or
               $summary.ExpectedBehavior -cne 'NoGrowth' -or $summary.RequestedCycles -ne 110 -or
               $summary.CompletedCycles -ne 110 -or $summary.Fail -ne 0 -or $summary.DiagnosticTelemetryComplete -ne $true) {
             throw 'Resource soak evidence does not certify the exact frozen candidate.'
