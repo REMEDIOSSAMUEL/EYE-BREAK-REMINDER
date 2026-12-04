@@ -48,7 +48,9 @@ if (-not $manifestText.Contains('version="1.4.1.0"')) { throw 'The controlled su
 
 $installerPath = Join-Path $fixtureRoot 'installer\setup.nsi'
 $installerText = [IO.File]::ReadAllText($installerPath).Replace($sourceVersion, '1.4.1')
-if (-not $installerText.Contains('VIProductVersion "1.4.1.0"')) { throw 'The controlled successor installer version was not rewritten.' }
+$setupVersionDefineCount = [regex]::Matches($installerText, '(?m)^\s*!define\s+EB_SETUP_VERSION\s+"1\.4\.1\.0"\s*$').Count
+$installerProductVersionDefineCount = [regex]::Matches($installerText, '(?m)^\s*!define\s+EB_PRODUCT_VERSION\s+"1\.4\.1"\s*$').Count
+if ($setupVersionDefineCount -ne 2 -or $installerProductVersionDefineCount -ne 2) { throw "The controlled successor installer version macros were not fully rewritten (setup=$setupVersionDefineCount, product=$installerProductVersionDefineCount)." }
 [IO.File]::WriteAllText($installerPath, $installerText, [Text.UTF8Encoding]::new($false))
 
 $msysRoot = $env:MSYS2_ROOT
