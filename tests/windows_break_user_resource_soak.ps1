@@ -180,12 +180,21 @@ function Simulate-TaskbarCreated([int]$Cycle){
  Check $true 'Application tray icon survives app-scoped TaskbarCreated recreation simulation' ([pscustomobject]@{Cycle=$Cycle;Simulation='Removed only the isolated HWND/uID icon, sent registered TaskbarCreated, verified NIM_ADD through a second delete, then re-added it';ExplorerTerminated=$false;ApplicationRunning=(-not$script:process.HasExited);TrayAppearance=$script:trayAppearance})
 }
 function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
- if(-not(TimerPageActive)){throw "Cycle $Cycle hidden-tray measurement requires the Timer page to be selected; state=$(ConvertTo-Json (TimerPageState) -Compress), status=$(Status)."}
+ $pageState=TimerPageState
+ if(-not(TimerPageActive)){throw "Cycle $Cycle hidden-tray measurement requires the Timer page to be selected; state=$(ConvertTo-Json $pageState -Compress), status=$(Status)."}
+ Check $true "Cycle $Cycle hidden countdown probe starts on the selected Timer page with no presentation cover" $pageState
  $reset=[EBR_SOAK_NATIVE]::ChildById($script:main,21)
  if(-not[EBR_SOAK_NATIVE]::Click($reset)){throw "Cycle $Cycle could not reset the synthetic work interval before hidden-tray measurement."}
  if(-not(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-ge55 -and (CountdownSeconds)-le60} 5 'hidden-tray-work-interval-reset' $Cycle)){throw "Cycle $Cycle did not start a fresh running work interval before hidden-tray measurement; status=$(Status), countdown=$(CountdownText)."}
  $resetStart=CountdownSeconds
- if(-not(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 8 'hidden-tray-work-countdown-decreasing' $Cycle)){throw "Cycle $Cycle work countdown did not decrease before the hidden-tray measurement; status=$(Status), countdown=$(CountdownText)."}
+ $decreased=Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 8 'hidden-tray-work-countdown-decreasing' $Cycle
+ if(-not$decreased){
+  $beforeDiagnostic=CountdownSeconds;$posted=[EBR_SOAK_NATIVE]::PostMessageW($script:main,0x0113,[IntPtr]1,[IntPtr]::Zero)
+  $forcedRefresh=$posted-and(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 3 'diagnostic-render-timer-message' $Cycle)
+  $diagnostic=[pscustomobject]@{TimerPageState=TimerPageState;CountdownAtReset=$resetStart;CountdownBeforeDiagnostic=$beforeDiagnostic;StatusBeforeDiagnostic=(Status);RenderTimerMessagePosted=$posted;CountdownAfterDiagnostic=CountdownSeconds;StatusAfterDiagnostic=(Status);CountdownChangedAfterDiagnostic=$forcedRefresh;DiagnosticOnly=$true}
+  Add-Event "Cycle $Cycle natural countdown did not change; one diagnostic WM_TIMER was posted" 'INFO' $diagnostic
+  throw "Cycle $Cycle work countdown did not decrease before the hidden-tray measurement; status=$(Status), countdown=$(CountdownText), diagnostic=$(ConvertTo-Json $diagnostic -Compress)."
+ }
  $before=CountdownSeconds
  if($before-le($Seconds+5)){throw "Cycle $Cycle needs more than $($Seconds+5) work seconds to avoid crossing the break during its hidden-tray measurement; got $before."}
  if(-not [EBR_SOAK_NATIVE]::PostMessageW($script:main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Closing to the tray could not be requested.'}
