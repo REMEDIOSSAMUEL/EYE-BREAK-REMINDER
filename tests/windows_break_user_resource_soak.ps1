@@ -139,7 +139,18 @@ function Set-TrayAppearance([int]$Appearance,[int]$Cycle){
  if(-not $TrayAppearanceCoverage){throw 'Tray appearance switching was requested outside the tray feature soak.'}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,12))){throw "Cycle $Cycle Settings navigation failed before tray appearance change."}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,134))){throw "Cycle $Cycle Appearance section failed before tray appearance change."}
- if(-not $script:traySettingsScreenshotCaptured){Start-Sleep -Seconds 1;$script:traySettingsScreenshotCaptured=[bool](Capture $script:main 'tray-appearance-settings.png');if(-not $script:traySettingsScreenshotCaptured){throw 'The focused Settings appearance screenshot could not be captured.'}}
+ if(-not $script:traySettingsScreenshotCaptured){
+  [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,9)
+  [void][EBR_SOAK_NATIVE]::SetForegroundWindow($script:main)
+  $foregroundConfirmed=Wait-Until {[EBR_SOAK_NATIVE]::GetForegroundWindow()-eq$script:main} 5 'tray-settings-foreground' $Cycle
+  $foreground=[EBR_SOAK_NATIVE]::GetForegroundWindow()
+  $foregroundClass=[EBR_SOAK_NATIVE]::ClassName($foreground)
+  Check $foregroundConfirmed "Cycle $Cycle main window became foreground before tray settings capture" ([pscustomobject]@{MainHandle=('0x{0:X}'-f$script:main.ToInt64());ForegroundHandle=('0x{0:X}'-f$foreground.ToInt64());ForegroundClass=$foregroundClass})
+  if(-not $foregroundConfirmed){throw "Cycle $Cycle main window did not become foreground before tray settings capture (foreground class '$foregroundClass')."}
+  Start-Sleep -Seconds 1
+  $script:traySettingsScreenshotCaptured=[bool](Capture $script:main 'tray-appearance-settings.png')
+  if(-not $script:traySettingsScreenshotCaptured){throw "Cycle $Cycle focused Settings appearance screenshot could not be captured (foreground class '$([EBR_SOAK_NATIVE]::ClassName([EBR_SOAK_NATIVE]::GetForegroundWindow()))')."}
+ }
  $combo=[EBR_SOAK_NATIVE]::ChildById($script:main,143);if($combo-eq[IntPtr]::Zero-or[EBR_SOAK_NATIVE]::ClassName($combo)-ne'ComboBox'){throw 'System tray appearance selector was not found.'}
  [void][EBR_SOAK_NATIVE]::SendMessageW($combo,0x014E,[IntPtr]$Appearance,[IntPtr]::Zero)
  $selected=[EBR_SOAK_NATIVE]::SendMessageW($combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero);if($selected.ToInt32()-ne$Appearance){throw "Tray appearance $Appearance could not be selected."}
