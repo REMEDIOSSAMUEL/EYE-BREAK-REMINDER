@@ -41,6 +41,8 @@ $null = New-Item -ItemType Directory -Path $profile
 Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 $desktop = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $ffmpeg = Get-Command ffmpeg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 Add-Type @"
@@ -151,6 +153,27 @@ function Control([int]$Id, [IntPtr]$Root=$script:main) {
     }
   }
   throw "Visible control $Id missing."
+}
+
+function Find-AccessibleCombo([IntPtr]$Root,[string]$Name) {
+  $window = [System.Windows.Automation.AutomationElement]::FromHandle($Root)
+  $condition = [System.Windows.Automation.PropertyCondition]::new(
+    [System.Windows.Automation.AutomationElement]::NameProperty,$Name)
+  $matches = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
+  foreach ($element in $matches) {
+    if ($element.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox) { return $element }
+  }
+  throw "UI Automation did not expose the '$Name' combo box."
+}
+
+function Get-AccessibleComboSelection($Element) {
+  $selection = $null
+  if (-not $Element.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern,[ref]$selection)) {
+    throw "The accessible combo '$($Element.Current.Name)' has no selection pattern."
+  }
+  $selected = $selection.GetCurrentSelection()
+  if ($selected.Count -ne 1) { throw "The accessible combo '$($Element.Current.Name)' has no single selected option." }
+  return [string]$selected[0].Current.Name
 }
 
 function Click([int]$Id,[IntPtr]$Root=$script:main) {
@@ -556,20 +579,31 @@ try {
       Click $id
       Capture "$mode-settings-$id"
       if ($id -eq 134) {
-        $appearance = Control 143
-        if ([EbrReminderFixture]::Class($appearance) -cne 'ComboBox') { throw 'System tray appearance is not a selectable combo box.' }
-        $selected = [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
-        if ($selected -ne 0) { throw "Missing tray appearance setting did not select Original by default; got $selected." }
-        if (-not [EbrReminderFixture]::Focus($appearance)) { throw 'System tray appearance did not receive keyboard focus.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if (-not $appearance.Current.IsKeyboardFocusable) { throw 'System tray appearance is not keyboard focusable.' }
+        $selected = Get-AccessibleComboSelection $appearance
+        if ($selected -cne 'Original icon (Default)') { throw "Missing tray appearance setting did not select Original by default; got '$selected'." }
+        $appearance.SetFocus()
+        Wait-For { (Find-AccessibleCombo $main 'System tray appearance').Current.HasKeyboardFocus } 'system tray appearance keyboard focus'
         [EbrReminderFixture]::PressKey(0x28)
-        Wait-For { [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 1 } 'Down selects Numerical countdown'
+        Wait-For { 'trayAppearance=1' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Down selects Numerical countdown'
         if ('trayAppearance=1' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Numerical countdown was not saved.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if ((Get-AccessibleComboSelection $appearance) -cne 'Numerical countdown') { throw 'Keyboard selection did not expose Numerical countdown to assistive technology.' }
+        $appearance.SetFocus()
+        Wait-For { (Find-AccessibleCombo $main 'System tray appearance').Current.HasKeyboardFocus } 'system tray appearance keyboard focus'
         [EbrReminderFixture]::PressKey(0x28)
-        Wait-For { [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 2 } 'Down selects Circular progress indicator'
+        Wait-For { 'trayAppearance=2' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Down selects Circular progress indicator'
         if ('trayAppearance=2' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Circular progress indicator was not saved.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if ((Get-AccessibleComboSelection $appearance) -cne 'Circular progress indicator') { throw 'Keyboard selection did not expose Circular progress indicator to assistive technology.' }
+        $appearance.SetFocus()
+        Wait-For { (Find-AccessibleCombo $main 'System tray appearance').Current.HasKeyboardFocus } 'system tray appearance keyboard focus'
         [EbrReminderFixture]::PressKey(0x24)
-        Wait-For { [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 0 } 'Home restores Original icon'
+        Wait-For { 'trayAppearance=0' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Home restores Original icon'
         if ('trayAppearance=0' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard restoration of Original icon was not saved.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if ((Get-AccessibleComboSelection $appearance) -cne 'Original icon (Default)') { throw 'Keyboard restoration did not expose Original icon to assistive technology.' }
         Capture "$mode-settings-tray-appearance-keyboard"
       }
       if (-not ($PublishedBaseline -or $PublishedV200) -and $id -eq 130) {
