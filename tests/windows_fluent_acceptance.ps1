@@ -631,6 +631,10 @@ function Test-OverviewBreakpoint([int]$theme) {
     $focus = [EbrReminderFixture]::Focused($script:main)
     $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
     Record-OverviewFocus "Tab $($tab+1)"
+    if (-not [EbrReminderFixture]::IsWindowVisible($settingsAction) -or
+        [EbrReminderFixture]::Send((Control 10),0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1) {
+      throw "Tab changed the active Overview page at control $([EbrReminderFixture]::GetDlgCtrlID($focus))."
+    }
     $focusKey = [string]$focus.ToInt64()
     if ($seenFocus.ContainsKey($focusKey)) { break }
     $seenFocus[$focusKey] = $true
@@ -647,7 +651,27 @@ function Test-OverviewBreakpoint([int]$theme) {
   if (($statusBounds.Right - $statusBounds.Left) -lt $minimumReadableWidth) {
     throw 'Overview reminder rows are too narrow to show the labels and badges at 150 percent text scaling.'
   }
+  if ($focusPath.IndexOf(52) -lt 0) { throw 'View history must precede Open settings in the Overview Tab order.' }
+  $accessibleAction = [Windows.Automation.AutomationElement]::FromHandle($settingsAction)
+  if ($accessibleAction.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+      -not $accessibleAction.Current.HasKeyboardFocus -or $accessibleAction.Current.IsOffscreen) {
+    throw 'Open settings did not expose visible accessible button focus.'
+  }
   Capture 'overview-reminders-text-scale-150-breakpoint'
+  [EbrReminderFixture]::PressShiftTab()
+  Wait-For { [EbrReminderFixture]::Focused($script:main) -eq (Control 52) } 'Shift+Tab returns from Open settings to View history'
+  Record-OverviewFocus 'Shift+Tab'
+  [EbrReminderFixture]::PressKey(0x09)
+  Wait-For { [EbrReminderFixture]::Focused($script:main) -eq $settingsAction } 'Tab returns from View history to Open settings'
+  [EbrReminderFixture]::PressKey(0x0D)
+  Wait-For {
+    $reminders = @([EbrReminderFixture]::Children($script:main) | Where-Object {
+      [EbrReminderFixture]::GetDlgCtrlID($_) -eq 105 -and [EbrReminderFixture]::IsWindowVisible($_)
+    })
+    $reminders.Count -eq 1 -and [EbrReminderFixture]::Focused($script:main) -eq (Control 12)
+  } 'Enter opens Reminder settings and focuses its sidebar destination'
+  Record-OverviewFocus 'Enter on Open settings'
+  Capture 'overview-reminders-keyboard-activation'
   Stop-App
 }
 

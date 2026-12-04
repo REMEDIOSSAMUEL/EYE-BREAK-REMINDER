@@ -8,61 +8,43 @@ permissions:
 jobs:
   focus:
     runs-on: windows-2025
-    timeout-minutes: 8
+    timeout-minutes: 12
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+      - name: Set up upstream NSIS x86 installer builder
+        uses: nsis-dev/setup-nsis@99783963764acafc24a5e3335ddfce26d03c20a2 # v1
         with:
-          artifact-ids: '15861779825'
-          repository: ${{ github.repository }}
-          run-id: '47380387407'
-          github-token: ${{ github.token }}
-          merge-multiple: true
-          path: frozen
-      - name: Reproduce the original focus traversal on the signed candidate
+          version: '3.11'
+      - name: Build and verify the WebView2 package
         shell: pwsh
         run: |
-          $exe = 'frozen/release/EyeBreakReminder.exe'
-          if ((Get-FileHash -LiteralPath $exe).Hash -ine 'c8fa3c4cacfbf0aceb17bfff074baba7d49dd916402a038dfe929fc56fb2e374') {
-            throw 'Unexpected signed candidate bytes.'
-          }
-          ./tests/windows_fluent_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/overview-focus" -OverviewFocusProbe
+          $version = '1.0.4370.26'
+          $sha256 = '1C0DACAC84B70109B3FD42F90C53A0BA942ABC3A87590D7A4E0CCD86E4A06CF4'
+          $package = Join-Path $env:RUNNER_TEMP 'microsoft.web.webview2.zip'
+          $sdk = Join-Path $env:RUNNER_TEMP 'ebr-webview2-sdk'
+          Invoke-WebRequest "https://api.nuget.org/v3-flatcontainer/microsoft.web.webview2/$version/microsoft.web.webview2.$version.nupkg" -OutFile $package -MaximumRetryCount 2
+          if ((Get-FileHash -LiteralPath $package).Hash -cne $sha256) { throw 'Unexpected WebView2 SDK digest.' }
+          Expand-Archive -LiteralPath $package -DestinationPath $sdk
+          $env:EBR_WEBVIEW2_SDK_NATIVE = Join-Path $sdk 'build/native'
+          $env:EBR_WEBVIEW2_MAKENSIS = Join-Path $env:NSISDIR 'makensis.exe'
+          $env:EBR_WEBVIEW2_OUTPUT = Join-Path $PWD 'release'
+          & ./scripts/build-webview2.cmd package
+          if ($LASTEXITCODE) { throw "WebView2 build failed ($LASTEXITCODE)." }
+          python ./scripts/package.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+          if ($LASTEXITCODE) { throw "Windows packaging failed ($LASTEXITCODE)." }
+          python ./scripts/verify.py --webview2 --release-dir $env:EBR_WEBVIEW2_OUTPUT
+          if ($LASTEXITCODE) { throw "Windows package verification failed ($LASTEXITCODE)." }
+
+      - name: Verify Overview navigation on the corrected development executable
+        shell: pwsh
+        run: |
+          ./tests/windows_fluent_acceptance.ps1 -ExecutablePath release/EyeBreakReminder.exe -EvidenceDirectory "$env:RUNNER_TEMP/overview-focus" -OverviewFocusProbe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: always()
         with:
-          name: frozen-overview-focus
+          name: corrected-overview-focus
           path: '${{ runner.temp }}/overview-focus'
-          if-no-files-found: error
-  display:
-    runs-on: windows-2025
-    timeout-minutes: 5
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - name: Read current and available display modes
-        shell: pwsh
-        run: |
-          $dir = Join-Path $env:RUNNER_TEMP 'display-capability'
-          ./tests/windows_display_change_acceptance.ps1 -ExecutablePath unused -ExpectedSha256 ('0' * 64) -EvidenceDirectory $dir -ValidateOnly
-          $paths = foreach ($screen in [Windows.Forms.Screen]::AllScreens) {
-            $current = [EBR_DISPLAY_NATIVE]::NewMode()
-            if (-not [EBR_DISPLAY_NATIVE]::EnumDisplaySettingsW($screen.DeviceName,-1,[ref]$current)) {
-              throw "Unable to read display mode for $($screen.DeviceName)"
-            }
-            $modes = for($i=0; $i -lt 256; $i++) {
-              $mode = [EBR_DISPLAY_NATIVE]::NewMode()
-              if (-not [EBR_DISPLAY_NATIVE]::EnumDisplaySettingsW($screen.DeviceName,$i,[ref]$mode)) { break }
-              "$($mode.dmPelsWidth)x$($mode.dmPelsHeight)"
-            }
-            [ordered]@{Device=$screen.DeviceName; VirtualCurrentMode="$($current.dmPelsWidth)x$($current.dmPelsHeight)"; DriverModes=@($modes | Sort-Object -Unique)}
-          }
-          [ordered]@{Environment=$env:RUNNER_ENVIRONMENT; OS=[Environment]::OSVersion.VersionString; Displays=@($paths); SettingsChanged=$false} |
-            ConvertTo-Json -Depth 5 | Set-Content (Join-Path $dir 'display-capability.json')
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        with:
-          name: hosted-display-capability
-          path: '${{ runner.temp }}/display-capability/display-capability.json'
           if-no-files-found: error

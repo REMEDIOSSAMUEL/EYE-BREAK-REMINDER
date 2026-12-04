@@ -1586,13 +1586,27 @@ public:
   SendMessageW(picker,CB_SETCURSEL,selectedDisplay,0);
   if(IsWindowVisible(picker))sizeSettingsCombo(picker);
  }
+ HWND sidebarReceivingFocus{};
+ static LRESULT CALLBACK sidebarFocusProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR owner){
+  auto& a=*reinterpret_cast<Application*>(owner);
+  if(message==WM_SETFOCUS){
+   // The native radio button emits BN_CLICKED synchronously when it receives focus.
+   // Only a separate activation should navigate; preserve the radio's focus and accessibility state.
+   const HWND previous=std::exchange(a.sidebarReceivingFocus,hwnd);
+   const LRESULT result=DefSubclassProc(hwnd,message,w,l);
+   a.sidebarReceivingFocus=previous;
+   return result;
+  }
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,sidebarFocusProc,id);
+  return DefSubclassProc(hwnd,message,w,l);
+ }
  void createControls(){
   dpi=GetDpiForWindow(main);createFonts();
   static constexpr const wchar_t* navNames[]={L"&Overview",L"&History and insights",L"&Settings",L"&About"};
   static constexpr const wchar_t* toolNames[]={L"Overview",L"History and insights",L"Settings",L"About"};
   navTooltip=CreateWindowExW(WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
     CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,main,nullptr,instance,nullptr);
-  for(int i=0;i<int(nav.size());++i){nav[i]=CreateWindowExW(0,L"BUTTON",navNames[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_RADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
+  for(int i=0;i<int(nav.size());++i){nav[i]=CreateWindowExW(0,L"BUTTON",navNames[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_RADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);if(!SetWindowSubclass(nav[i],sidebarFocusProc,2,reinterpret_cast<DWORD_PTR>(this)))throw std::runtime_error("Could not configure sidebar keyboard focus");SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
   if(navTooltip)for(int i=0;i<int(nav.size());++i){
    TOOLINFOW tool{};
    tool.cbSize=sizeof(tool);tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tool.hwnd=main;
@@ -2889,7 +2903,9 @@ public:
    case WM_TIMECHANGE:_tzset();a.timeChanged();return 0;
    case WM_DISPLAYCHANGE:a.refreshDisplays();return 0;
    case WM_VSCROLL:if(l&&reinterpret_cast<HWND>(l)==a.overviewBar){a.scrollOverview(LOWORD(w));return 0;}break;
-   case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
+   case WM_COMMAND:
+    if(HIWORD(w)==BN_CLICKED&&a.sidebarReceivingFocus&&reinterpret_cast<HWND>(l)==a.sidebarReceivingFocus)return 0;
+    a.command(LOWORD(w),HIWORD(w));return 0;
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();
 #ifdef EYEBREAK_WEBVIEW2
     else if(w==WEB_PREPARE_TIMER&&a.pagePresentation)a.failMainWeb();
