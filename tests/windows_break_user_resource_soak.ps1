@@ -85,9 +85,9 @@ function TimerPageState(){
  $timerNav=[EBR_SOAK_NATIVE]::ChildById($script:main,10);$settingsNav=[EBR_SOAK_NATIVE]::ChildById($script:main,12);$reset=[EBR_SOAK_NATIVE]::ChildById($script:main,21);$countdown=[EBR_SOAK_NATIVE]::ChildById($script:main,40)
  $timerSelected=$timerNav-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::SendMessageW($timerNav,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()-eq1
  $settingsSelected=$settingsNav-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::SendMessageW($settingsNav,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()-eq1
- return [pscustomobject]@{TimerSelected=$timerSelected;SettingsSelected=$settingsSelected;ResetVisible=$reset-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($reset);CountdownVisible=$countdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($countdown);PagePresentationCover=[EBR_SOAK_NATIVE]::HasPagePresentationCover($script:main);Countdown=CountdownText}
+ return [pscustomobject]@{MainVisible=[EBR_SOAK_NATIVE]::IsWindowVisible($script:main);MainIconic=[EBR_SOAK_NATIVE]::IsIconic($script:main);TimerSelected=$timerSelected;SettingsSelected=$settingsSelected;ResetVisible=$reset-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($reset);CountdownVisible=$countdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($countdown);PagePresentationCover=[EBR_SOAK_NATIVE]::HasPagePresentationCover($script:main);Countdown=CountdownText}
 }
-function TimerPageActive(){ $s=TimerPageState;return ($s.TimerSelected-and-not$s.SettingsSelected-and$s.ResetVisible-and$s.CountdownVisible-and-not$s.PagePresentationCover) }
+function TimerPageActive(){ $s=TimerPageState;return ($s.MainVisible-and-not$s.MainIconic-and$s.TimerSelected-and-not$s.SettingsSelected-and$s.ResetVisible-and$s.CountdownVisible-and-not$s.PagePresentationCover) }
 function BreakWindow(){[EBR_SOAK_NATIVE]::FindWindow($script:process.Id,'EyeBreakReminder.Break')}
 function Sample([int]$Cycle,[string]$Stage){
  $script:process.Refresh();if($script:process.HasExited){throw 'Application exited during soak.'}

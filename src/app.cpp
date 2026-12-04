@@ -2548,7 +2548,9 @@ public:
    next=next>0?std::min(next,nextScheduleCheck):nextScheduleCheck;
   }else nextScheduleCheck=0;
   if(!away&&!updateExitPending&&nextEnvironmentPoll>0)next=next>0?std::min(next,nextEnvironmentPoll):nextEnvironmentPoll;
-  if(!away&&settings.trayAppearance!=0&&s.counting()&&renderTimerInterval==0){const double trayRefresh=now+1.0;next=next>0?std::min(next,trayRefresh):trayRefresh;}
+  // Alternative appearances reuse the existing engine worker for a once-per-second native refresh.
+  // This keeps the tray and Timer page current even if a WM_TIMER render tick is delayed or lost.
+  if(!away&&settings.trayAppearance!=0&&s.counting()){const double trayRefresh=now+1.0;next=next>0?std::min(next,trayRefresh):trayRefresh;}
   EnterCriticalSection(&deadlineLock);deadline=next;LeaveCriticalSection(&deadlineLock);SetEvent(dueEvent);
  }
   static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0,clockScale=1.0;
@@ -2895,7 +2897,7 @@ public:
     return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
     case DEFERRED_UPDATE:a.dispatchDeferredAutomaticUpdate();return 0;
-    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();a.updateTray();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
+    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();if(a.settings.trayAppearance!=0)a.refreshTimerDisplay(false);else a.updateTray();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
    case WM_APP+3:a.error(L"Eye Break Reminder couldn't load some saved data. Defaults or a fresh timer have been restored.");return 0;
    case WM_APP+4:a.hideMain();return 0;
    case HISTORY_SAVE_FAILED:if(!a.quitting)a.error(L"History couldn’t be saved. Check available disk space and permissions.");return 0;
