@@ -1,0 +1,38 @@
+name: Verify remaining v2.1.0 frozen lifecycle checks
+on:
+  push:
+    branches: [verification/v2.1.0-frozen-lifecycle]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  lifecycle:
+    runs-on: windows-2025
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: '15849097489'
+          repository: ${{ github.repository }}
+          run-id: '47349784245'
+          github-token: ${{ github.token }}
+          path: frozen
+      - name: Verify frozen bytes and exercise TaskbarCreated and active break restart
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $exe = 'frozen/release/EyeBreakReminder.exe'
+          if ((Get-FileHash -LiteralPath $exe).Hash.ToLowerInvariant() -cne 'c8fa3c4cacfbf0aceb17bfff074baba7d49dd916402a038dfe929fc56fb2e374') {
+            throw 'Wrong frozen executable.'
+          }
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory lifecycle-evidence -ExpectedProductVersion '2.1.0' -TrayLifecycleProbe
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always()
+        with:
+          name: v2.1.0-frozen-lifecycle-evidence
+          path: lifecycle-evidence/
+          if-no-files-found: error
+          retention-days: 90
