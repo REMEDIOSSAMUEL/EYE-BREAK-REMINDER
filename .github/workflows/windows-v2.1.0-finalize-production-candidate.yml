@@ -22,6 +22,7 @@ jobs:
       signed: ${{ steps.candidate.outputs.signed }}
       routes: ${{ steps.candidate.outputs.routes }}
       candidate_run: ${{ steps.candidate.outputs.run }}
+      candidate_artifact: ${{ steps.candidate.outputs.artifact }}
       renderer_artifact: ${{ steps.candidate.outputs.renderer_artifact }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -280,10 +281,8 @@ jobs:
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         if: steps.candidate.outputs.signed == 'true'
         with:
-          name: EyeBreakReminder-v2.1.0-production-candidate
-          path: |
-            unsigned/release/
-            unsigned/candidate-evidence/
+          name: v2.1.0-signed-candidate-verification-evidence
+          path: unsigned/candidate-evidence/
           if-no-files-found: error
           retention-days: 90
 
@@ -302,7 +301,15 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
-          name: EyeBreakReminder-v2.1.0-production-candidate
+          name: v2.1.0-signed-candidate-verification-evidence
+          path: assembly-evidence
+      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
+        with:
+          artifact-ids: ${{ needs.finalize.outputs.candidate_artifact }}
+          repository: ${{ github.repository }}
+          run-id: ${{ needs.finalize.outputs.candidate_run }}
+          github-token: ${{ github.token }}
+          merge-multiple: true
           path: signed-candidate
       - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c
         with:
@@ -318,14 +325,18 @@ jobs:
         run: |
           set -euo pipefail
           python scripts/update_signing.py verify-embedded --manifest release-inputs/v2.0.7/EyeBreakReminder-UpdateManifest.json --signature release-inputs/v2.0.7/EyeBreakReminder-UpdateManifest.sig
+          python scripts/finalize_candidate.py --assemble --release-dir signed-candidate/release \
+            --manifest release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.json \
+            --signature release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.sig \
+            --report build/v2.1.0-updater-evidence/route-assembly.json
           python scripts/finalize_candidate.py --verify-existing --release-dir signed-candidate/release \
             --report build/v2.1.0-updater-evidence/independent-verification.json
           python - <<'PY'
           import json
           from pathlib import Path
-          assembled = Path('signed-candidate/candidate-evidence/assembled.json').read_bytes()
+          assembled = Path('assembly-evidence/assembled.json').read_bytes()
           verified = Path('build/v2.1.0-updater-evidence/independent-verification.json').read_bytes()
-          if assembled != verified:
+          if assembled != verified or Path('build/v2.1.0-updater-evidence/route-assembly.json').read_bytes() != verified:
               raise SystemExit('Independent seven-file identity report differs from the assembly report.')
           if json.loads(verified)['production_key_id'] != 'p256-0aff97759ea95258':
               raise SystemExit('Production key identity mismatch.')
