@@ -157,7 +157,7 @@ jobs:
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
-      - name: Probe tray appearance switching after minimize and restore
+      - name: Probe tray appearance switching and hidden countdown
         if: matrix.scope == 'established-soak' && github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown'
         shell: pwsh
         run: |
