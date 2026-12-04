@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$EvidenceDirectory,
   [switch]$PublishedBaseline,
   [switch]$PublishedV200,
-  [switch]$PublishedV201
+  [switch]$PublishedV201,
+  [switch]$OverviewFocusProbe
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -589,11 +590,91 @@ function Stop-App {
   $script:app = $null
 }
 
+function Record-OverviewFocus([string]$Step) {
+  if (-not $OverviewFocusProbe) { return }
+  $focus = [EbrReminderFixture]::Focused($script:main)
+  $nav = foreach ($id in 10..13) {
+    $button = Control $id
+    if ([EbrReminderFixture]::Send($button,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -eq 1) { $id }
+  }
+  $bounds = [EbrReminderFixture+Rect]::new()
+  [void][EbrReminderFixture]::GetWindowRect($script:main,[ref]$bounds)
+  [ordered]@{
+    Step=$Step; Utc=[DateTime]::UtcNow.ToString('o'); FocusId=[EbrReminderFixture]::GetDlgCtrlID($focus)
+    FocusText=[EbrReminderFixture]::Text($focus); SelectedSidebar=@($nav)
+    OverviewActionVisible=(@([EbrReminderFixture]::Children($script:main) | Where-Object {
+      [EbrReminderFixture]::GetDlgCtrlID($_) -eq 53 -and [EbrReminderFixture]::IsWindowVisible($_)
+    }).Count -eq 1)
+    ForegroundIsMain=([EbrReminderFixture]::GetForegroundWindow() -eq $script:main)
+    WindowDpi=[EbrReminderFixture]::GetDpiForWindow($script:main)
+    WindowWidth=$bounds.Right-$bounds.Left; WindowHeight=$bounds.Bottom-$bounds.Top
+  } | ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $evidence 'focus-trace.jsonl')
+}
+function Test-OverviewBreakpoint([int]$theme) {
+  Open-App $theme 'text-scale-150-breakpoint' 790 700
+  $statusControl = Control 51
+  Record-OverviewFocus 'launch'
+  $settingsAction = Control 53
+  [void][EbrReminderFixture]::Activate($script:main)
+  Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'foreground Overview at the layout breakpoint'
+  if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview at the layout breakpoint.' }
+  $focusPath = [Collections.Generic.List[int]]::new()
+  $seenFocus = @{}
+  $focus = [EbrReminderFixture]::Focused($script:main)
+  $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
+  $seenFocus[[string]$focus.ToInt64()] = $true
+  Record-OverviewFocus 'initial-focus'
+  for ($tab=0; $tab -lt 64 -and $focus -ne $settingsAction; $tab++) {
+    $prior = $focus
+    [EbrReminderFixture]::PressKey(0x09)
+    Wait-For { [EbrReminderFixture]::Focused($script:main) -ne $prior } 'Tab advances through the Overview controls'
+    $focus = [EbrReminderFixture]::Focused($script:main)
+    $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
+    Record-OverviewFocus "Tab $($tab+1)"
+    $focusKey = [string]$focus.ToInt64()
+    if ($seenFocus.ContainsKey($focusKey)) { break }
+    $seenFocus[$focusKey] = $true
+  }
+  if ($focus -ne $settingsAction) { throw ("Tab did not reach the Overview reminder settings action. Focus path: {0}" -f ($focusPath -join ' -> ')) }
+  $statusBounds = [EbrReminderFixture+Rect]::new()
+  $windowBounds = [EbrReminderFixture+Rect]::new()
+  Wait-For {
+    [EbrReminderFixture]::GetWindowRect($statusControl,[ref]$statusBounds) -and
+      [EbrReminderFixture]::GetWindowRect($script:main,[ref]$windowBounds) -and
+      $statusBounds.Top -ge $windowBounds.Top -and $statusBounds.Bottom -le $windowBounds.Bottom
+  } 'Overview reminder rows scroll fully into view near the 150 percent layout breakpoint'
+  $minimumReadableWidth = [Math]::Ceiling(215 * [EbrReminderFixture]::GetDpiForWindow($script:main) / 96.0)
+  if (($statusBounds.Right - $statusBounds.Left) -lt $minimumReadableWidth) {
+    throw 'Overview reminder rows are too narrow to show the labels and badges at 150 percent text scaling.'
+  }
+  Capture 'overview-reminders-text-scale-150-breakpoint'
+  Stop-App
+}
+
 $originalAnimation = 0
 $animationKnown = [EbrMotion]::ReadPreference(0x1042,0,[ref]$originalAnimation,0)
 try {
   if ($animationKnown -and -not [EbrMotion]::SetClientAnimation($true)) {
     Write-Warning 'The disposable desktop rejected enabling client-area animation.'
+  }
+  if ($OverviewFocusProbe) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
+    $previous = $key.GetValue('TextScaleFactor')
+    $kind = if ($null -ne $previous) { $key.GetValueKind('TextScaleFactor') }
+    try {
+      $key.SetValue('TextScaleFactor',150,[Microsoft.Win32.RegistryValueKind]::DWord)
+      Test-OverviewBreakpoint 2
+    } catch {
+      if ($script:main -ne [IntPtr]::Zero -and [EbrReminderFixture]::IsWindowVisible($script:main)) {
+        Capture 'overview-breakpoint-failure'
+      }
+      throw
+    } finally {
+      if ($null -eq $previous) { $key.DeleteValue('TextScaleFactor',$false) }
+      else { $key.SetValue('TextScaleFactor',$previous,$kind) }
+      $key.Dispose()
+    }
+    return
   }
   $stamp = [DateTimeOffset]::Now.ToUnixTimeSeconds()
   [IO.File]::WriteAllLines((Join-Path $profile 'history.dat'),@("$stamp 1 20","$stamp 1 20","$stamp 0 5"))
@@ -762,41 +843,7 @@ try {
           Stop-App
         }
         if ($scale -eq 150) {
-          Open-App $theme 'text-scale-150-breakpoint' 790 700
-          $statusControl = Control 51
-          $settingsAction = Control 53
-          [void][EbrReminderFixture]::Activate($script:main)
-          Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'foreground Overview at the layout breakpoint'
-          if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview at the layout breakpoint.' }
-          $focusPath = [Collections.Generic.List[int]]::new()
-          $seenFocus = @{}
-          $focus = [EbrReminderFixture]::Focused($script:main)
-          $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
-          $seenFocus[[string]$focus.ToInt64()] = $true
-          for ($tab=0; $tab -lt 64 -and $focus -ne $settingsAction; $tab++) {
-            $prior = $focus
-            [EbrReminderFixture]::PressKey(0x09)
-            Wait-For { [EbrReminderFixture]::Focused($script:main) -ne $prior } 'Tab advances through the Overview controls'
-            $focus = [EbrReminderFixture]::Focused($script:main)
-            $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
-            $focusKey = [string]$focus.ToInt64()
-            if ($seenFocus.ContainsKey($focusKey)) { break }
-            $seenFocus[$focusKey] = $true
-          }
-          if ($focus -ne $settingsAction) { throw ("Tab did not reach the Overview reminder settings action. Focus path: {0}" -f ($focusPath -join ' -> ')) }
-          $statusBounds = [EbrReminderFixture+Rect]::new()
-          $windowBounds = [EbrReminderFixture+Rect]::new()
-          Wait-For {
-            [EbrReminderFixture]::GetWindowRect($statusControl,[ref]$statusBounds) -and
-              [EbrReminderFixture]::GetWindowRect($script:main,[ref]$windowBounds) -and
-              $statusBounds.Top -ge $windowBounds.Top -and $statusBounds.Bottom -le $windowBounds.Bottom
-          } 'Overview reminder rows scroll fully into view near the 150 percent layout breakpoint'
-          $minimumReadableWidth = [Math]::Ceiling(215 * [EbrReminderFixture]::GetDpiForWindow($script:main) / 96.0)
-          if (($statusBounds.Right - $statusBounds.Left) -lt $minimumReadableWidth) {
-            throw 'Overview reminder rows are too narrow to show the labels and badges at 150 percent text scaling.'
-          }
-          Capture 'overview-reminders-text-scale-150-breakpoint'
-          Stop-App
+          Test-OverviewBreakpoint $theme
         }
       }
     } finally {
