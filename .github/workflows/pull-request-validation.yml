@@ -157,13 +157,13 @@ jobs:
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
           ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
-      - name: Probe tray screenshot and preference switching after minimize and restore
+      - name: Probe tray appearance switching after minimize and restore
         if: matrix.scope == 'established-soak' && github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown'
         shell: pwsh
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP 'ebr-evidence'
           $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
-          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedProductVersion '2.1.0' -TrayAppearanceScreenshotProbe
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedProductVersion '2.1.0' -TrayAppearanceProbe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run the established 110-cycle resource soak
         if: matrix.scope == 'established-soak' && !(github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')

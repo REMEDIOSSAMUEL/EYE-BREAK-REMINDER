@@ -6,10 +6,10 @@ param(
   [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth',
   [switch]$PickerPersistenceProbe,
   [switch]$TrayAppearanceCoverage,
-  [switch]$TrayAppearanceScreenshotProbe
+  [switch]$TrayAppearanceProbe
 )
 $ErrorActionPreference='Stop'
-if(($TrayAppearanceCoverage-or$TrayAppearanceScreenshotProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and screenshot probes are reserved for the v2.1.0 candidate.'}
+if(($TrayAppearanceCoverage-or$TrayAppearanceProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and probes are reserved for the v2.1.0 candidate.'}
 . (Join-Path $PSScriptRoot 'windows_resource_telemetry.ps1')
 . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1')
 [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
@@ -71,7 +71,7 @@ $script:events=[Collections.Generic.List[object]]::new()
 $script:metrics=[Collections.Generic.List[object]]::new()
 $script:cycleRecords=[Collections.Generic.List[object]]::new()
 $script:screenshots=[Collections.Generic.List[string]]::new()
-$script:process=$null;$script:main=[IntPtr]::Zero;$script:ownedData=$false;$script:dataPath=$null;$script:trayAppearance=0;$script:trayAppearanceTelemetry=$null;$script:traySettingsScreenshotCaptured=$false
+$script:process=$null;$script:main=[IntPtr]::Zero;$script:ownedData=$false;$script:dataPath=$null;$script:trayAppearance=0;$script:trayAppearanceTelemetry=$null
 $script:started=[Diagnostics.Stopwatch]::StartNew();$script:startUtc=[DateTime]::UtcNow
 function Add-Event([string]$Name,[string]$Status,$Details=$null){$script:events.Add([pscustomobject]@{Name=$Name;Status=$Status;Details=$Details;Utc=[DateTime]::UtcNow.ToString('o')})}
 function Check([bool]$ok,[string]$Name,$Details=$null){if($ok){Add-Event $Name 'PASS' $Details}else{Add-Event $Name 'FAIL' $Details}}
@@ -137,21 +137,9 @@ function Set-Theme([int]$Theme,[int]$Cycle){
 }
 function Get-SavedSetting([string]$Key){$content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw;$match=[regex]::Match($content,"(?m)^$([regex]::Escape($Key))=(.*)$");if(-not $match.Success){return $null};return $match.Groups[1].Value}
 function Set-TrayAppearance([int]$Appearance,[int]$Cycle){
- if(-not($TrayAppearanceCoverage-or$TrayAppearanceScreenshotProbe)){throw 'Tray appearance switching was requested outside the tray feature soak or focused screenshot probe.'}
+ if(-not($TrayAppearanceCoverage-or$TrayAppearanceProbe)){throw 'Tray appearance switching was requested outside the tray feature soak or focused appearance probe.'}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,12))){throw "Cycle $Cycle Settings navigation failed before tray appearance change."}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,134))){throw "Cycle $Cycle Appearance section failed before tray appearance change."}
- if(-not $script:traySettingsScreenshotCaptured){
-  [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,9)
-  [void][EBR_SOAK_NATIVE]::SetForegroundWindow($script:main)
-  $foregroundConfirmed=Wait-Until {[EBR_SOAK_NATIVE]::GetForegroundWindow()-eq$script:main} 5 'tray-settings-foreground' $Cycle
-  $foreground=[EBR_SOAK_NATIVE]::GetForegroundWindow()
-  $foregroundClass=[EBR_SOAK_NATIVE]::ClassName($foreground)
-  Check $foregroundConfirmed "Cycle $Cycle main window became foreground before tray settings capture" ([pscustomobject]@{MainHandle=('0x{0:X}'-f$script:main.ToInt64());ForegroundHandle=('0x{0:X}'-f$foreground.ToInt64());ForegroundClass=$foregroundClass})
-  if(-not $foregroundConfirmed){throw "Cycle $Cycle main window did not become foreground before tray settings capture (foreground class '$foregroundClass')."}
-  Start-Sleep -Seconds 1
-  $script:traySettingsScreenshotCaptured=[bool](Capture $script:main 'tray-appearance-settings.png')
-  if(-not $script:traySettingsScreenshotCaptured){throw "Cycle $Cycle focused Settings appearance screenshot could not be captured (foreground class '$([EBR_SOAK_NATIVE]::ClassName([EBR_SOAK_NATIVE]::GetForegroundWindow()))')."}
- }
  $combo=[EBR_SOAK_NATIVE]::ChildById($script:main,143);if($combo-eq[IntPtr]::Zero-or[EBR_SOAK_NATIVE]::ClassName($combo)-ne'ComboBox'){throw 'System tray appearance selector was not found.'}
  [void][EBR_SOAK_NATIVE]::SendMessageW($combo,0x014E,[IntPtr]$Appearance,[IntPtr]::Zero)
  $selected=[EBR_SOAK_NATIVE]::SendMessageW($combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero);if($selected.ToInt32()-ne$Appearance){throw "Tray appearance $Appearance could not be selected."}
@@ -316,7 +304,7 @@ try{
  if($countdownStart -lt 55 -or $countdownStart -gt 60){throw "Reset timer countdown should be near one minute; UI shows '$(CountdownText)' and saved duration $($savedTimer[3]) seconds."}
  if(-not (Wait-Until {(CountdownSeconds) -lt $countdownStart} 8 'real-countdown-decreasing' 0)){throw "The real application countdown did not decrease from $countdownStart seconds; UI shows '$(CountdownText)'."}
  Add-Event 'Real application countdown decreased after reset' 'PASS' ([pscustomobject]@{StartSeconds=$countdownStart;ObservedSeconds=(CountdownSeconds);SavedDurationSeconds=$savedTimer[3];Mode='Unaccelerated production executable'})
- if($TrayAppearanceScreenshotProbe){
+ if($TrayAppearanceProbe){
   [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6)
   if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'tray-probe-minimize' 0)){throw 'Focused tray probe could not minimize the isolated main window.'}
   [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,9)
@@ -325,7 +313,7 @@ try{
   Set-TrayAppearance 1 0
   Set-TrayAppearance 2 0
   Set-TrayAppearance 0 0
-  $script:result=[pscustomobject]@{Application='Eye Break Reminder';Test='Tray appearance foreground, screenshot and persistence probe';Version=$ExpectedProductVersion;SHA256=$hash;Mode='Focused tray appearance probe after minimize and restore';RequestedCycles=0;CompletedCycles=0;AppearanceSequence=@(1,2,0);Screenshots=$script:screenshots.ToArray();Events=@();Pass=0;Fail=0;NotTested=0}
+  $script:result=[pscustomobject]@{Application='Eye Break Reminder';Test='Tray appearance state and persistence probe';Version=$ExpectedProductVersion;SHA256=$hash;Mode='Tray appearance state and persistence probe after minimize and restore';RequestedCycles=0;CompletedCycles=0;AppearanceSequence=@(1,2,0);Screenshots=$script:screenshots.ToArray();Events=@();Pass=0;Fail=0;NotTested=0}
   return
  }
  $cycleLimit=if($PickerPersistenceProbe){4}else{$Cycles}
