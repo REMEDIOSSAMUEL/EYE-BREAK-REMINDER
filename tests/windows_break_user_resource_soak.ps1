@@ -188,16 +188,19 @@ function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
  if(-not[EBR_SOAK_NATIVE]::Click($reset)){throw "Cycle $Cycle could not reset the synthetic work interval before hidden-tray measurement."}
  if(-not(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-ge55 -and (CountdownSeconds)-le60} 5 'hidden-tray-work-interval-reset' $Cycle)){throw "Cycle $Cycle did not start a fresh running work interval before hidden-tray measurement; status=$(Status), countdown=$(CountdownText)."}
  $resetStart=CountdownSeconds
- # Keep the strict eight-second limit and avoid synchronizing with the 250 or 1000 ms WM_TIMER cadence.
- $decreased=Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 8 'hidden-tray-work-countdown-decreasing' $Cycle 1100
+ # Leave the app message loop idle, then observe before the unchanged eight-second deadline.
+ $refreshWatch=[Diagnostics.Stopwatch]::StartNew()
+ Start-Sleep -Milliseconds 7900
+ $refreshStatus=Status;$refreshCountdown=CountdownSeconds;$refreshElapsedMs=$refreshWatch.ElapsedMilliseconds
+ $decreased=($refreshElapsedMs -lt 8000 -and $refreshStatus -match '^Running' -and $refreshCountdown -ge0 -and $refreshCountdown -lt $resetStart)
  if(-not$decreased){
   $beforeDiagnostic=CountdownSeconds;$posted=[EBR_SOAK_NATIVE]::PostMessageW($script:main,0x0113,[IntPtr]1,[IntPtr]::Zero)
   $forcedRefresh=$posted-and(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 3 'diagnostic-render-timer-message' $Cycle)
-  $diagnostic=[pscustomobject]@{TimerPageState=TimerPageState;CountdownAtReset=$resetStart;CountdownBeforeDiagnostic=$beforeDiagnostic;StatusBeforeDiagnostic=(Status);RenderTimerMessagePosted=$posted;CountdownAfterDiagnostic=CountdownSeconds;StatusAfterDiagnostic=(Status);CountdownChangedAfterDiagnostic=$forcedRefresh;DiagnosticOnly=$true}
+  $diagnostic=[pscustomobject]@{TimerPageState=TimerPageState;CountdownAtReset=$resetStart;NaturalRefreshElapsedMilliseconds=$refreshElapsedMs;CountdownAtNaturalRefreshObservation=$refreshCountdown;StatusAtNaturalRefreshObservation=$refreshStatus;CountdownBeforeDiagnostic=$beforeDiagnostic;StatusBeforeDiagnostic=(Status);RenderTimerMessagePosted=$posted;CountdownAfterDiagnostic=CountdownSeconds;StatusAfterDiagnostic=(Status);CountdownChangedAfterDiagnostic=$forcedRefresh;DiagnosticOnly=$true}
   Add-Event "Cycle $Cycle natural countdown did not change; one diagnostic WM_TIMER was posted" 'INFO' $diagnostic
   throw "Cycle $Cycle work countdown did not decrease before the hidden-tray measurement; status=$(Status), countdown=$(CountdownText), diagnostic=$(ConvertTo-Json $diagnostic -Compress)."
  }
- $before=CountdownSeconds
+ $before=$refreshCountdown
  if($before-le($Seconds+5)){throw "Cycle $Cycle needs more than $($Seconds+5) work seconds to avoid crossing the break during its hidden-tray measurement; got $before."}
  if(-not [EBR_SOAK_NATIVE]::PostMessageW($script:main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Closing to the tray could not be requested.'}
  if(-not (Wait-Until {-not [EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'main-window-hidden-to-tray' $Cycle)){throw 'The main window did not hide to the notification area.'}
@@ -209,8 +212,8 @@ function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
  $visible=Wait-Until {[EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'main-window-restored-from-tray' $Cycle
  $refreshed=$visible-and(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-ge0 -and (CountdownSeconds)-lt$before} 5 'main-window-countdown-refreshed-after-tray-restore' $Cycle)
  $after=CountdownSeconds;$afterStatus=Status
- Check ($sampleCount-ge4-and$visible-and$refreshed-and$after-ge0-and$after-lt$before-and($afterStatus-match'^Running')) 'Hidden tray countdown kept advancing during a real-duration work-state observation' ([pscustomobject]@{TrayAppearance=$script:trayAppearance;Seconds=$watch.Elapsed.TotalSeconds;CountdownBefore=$before;CountdownAfter=$after;StatusAfter=$afterStatus;RefreshedAfterRestore=$refreshed;CpuPercentOfOneCore=$cpuPercent;Samples=$sampleCount})
- return [pscustomobject]@{TrayAppearance=$script:trayAppearance;DurationSeconds=[math]::Round($watch.Elapsed.TotalSeconds,2);CpuPercentOfOneCore=$cpuPercent;Samples=$sampleCount;CountdownBefore=$before;CountdownAfter=$after;StatusAfter=$afterStatus;RefreshedAfterRestore=$refreshed}
+ Check ($sampleCount-ge4-and$visible-and$refreshed-and$after-ge0-and$after-lt$before-and($afterStatus-match'^Running')) 'Hidden tray countdown kept advancing during a real-duration work-state observation' ([pscustomobject]@{TrayAppearance=$script:trayAppearance;Seconds=$watch.Elapsed.TotalSeconds;CountdownBefore=$before;CountdownRefreshElapsedMilliseconds=$refreshElapsedMs;CountdownAfter=$after;StatusAfter=$afterStatus;RefreshedAfterRestore=$refreshed;CpuPercentOfOneCore=$cpuPercent;Samples=$sampleCount})
+ return [pscustomobject]@{TrayAppearance=$script:trayAppearance;DurationSeconds=[math]::Round($watch.Elapsed.TotalSeconds,2);CpuPercentOfOneCore=$cpuPercent;Samples=$sampleCount;CountdownBefore=$before;CountdownRefreshSeconds=[math]::Round($refreshElapsedMs/1000,3);CountdownAfter=$after;StatusAfter=$afterStatus;RefreshedAfterRestore=$refreshed}
 }
 function Read-AccentPreference([string]$ColorKey,[string]$CustomKey){
  $content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw
