@@ -156,14 +156,38 @@ function Control([int]$Id, [IntPtr]$Root=$script:main) {
 }
 
 function Find-AccessibleCombo([IntPtr]$Root,[string]$Name) {
-  $window = [System.Windows.Automation.AutomationElement]::FromHandle($Root)
-  $condition = [System.Windows.Automation.PropertyCondition]::new(
-    [System.Windows.Automation.AutomationElement]::NameProperty,$Name)
-  $matches = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,$condition)
-  foreach ($element in $matches) {
-    if ($element.Current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox) { return $element }
+  $roots = [Collections.Generic.List[object]]::new()
+  $roots.Add([pscustomobject]@{Handle=$Root;Label='main'})
+  $settingsPane = [EbrReminderFixture]::Children($Root) | Where-Object {
+    [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Settings'
+  } | Select-Object -First 1
+  if ($settingsPane) { $roots.Add([pscustomobject]@{Handle=[IntPtr]$settingsPane;Label='settings-pane'}) }
+  foreach ($child in [EbrReminderFixture]::Children($Root)) {
+    $class = [EbrReminderFixture]::Class($child)
+    if ($class -match '^(Chrome_WidgetWin|Chrome_RenderWidgetHost|WebView2)') {
+      $roots.Add([pscustomobject]@{Handle=[IntPtr]$child;Label=$class})
+    }
   }
-  throw "UI Automation did not expose the '$Name' combo box."
+  $diagnostics = [Collections.Generic.List[string]]::new()
+  foreach ($candidateRoot in $roots) {
+    try {
+      $window = [System.Windows.Automation.AutomationElement]::FromHandle($candidateRoot.Handle)
+      $elements = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+      foreach ($element in $elements) {
+        try { $current = $element.Current } catch { continue }
+        $type = $current.ControlType.ProgrammaticName
+        $candidateName = [string]$current.Name
+        if ($type -match 'ComboBox|List' -or $candidateName -match 'tray|appearance|original|numerical|circular' -or $current.AutomationId -ceq 'field-143') {
+          $diagnostics.Add("$($candidateRoot.Label): type=$type name='$candidateName' id='$($current.AutomationId)' focusable=$($current.IsKeyboardFocusable)")
+        }
+        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox -and
+            $candidateName.IndexOf($Name,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $element }
+      }
+    } catch { $diagnostics.Add("$($candidateRoot.Label): $($_.Exception.Message)") }
+  }
+  $details = if ($diagnostics.Count) { $diagnostics -join ' | ' } else { 'No named or combo/list controls were returned.' }
+  throw "UI Automation did not expose the '$Name' combo box. Scanned $($roots.Count) roots. $details"
 }
 
 function Get-AccessibleComboSelection($Element) {
