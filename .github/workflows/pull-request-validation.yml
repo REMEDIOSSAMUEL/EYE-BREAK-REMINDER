@@ -149,11 +149,14 @@ jobs:
         shell: pwsh
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
-          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
       - name: Verify hidden CPU and post-exit WebView2 processes
         if: matrix.scope == 'process-tree'
         shell: pwsh
-        run: ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
       - name: Run the established 110-cycle resource soak
         if: matrix.scope == 'established-soak' && !(github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
         shell: pwsh

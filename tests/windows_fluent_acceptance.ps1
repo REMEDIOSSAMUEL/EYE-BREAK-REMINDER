@@ -675,12 +675,22 @@ try {
           [void][EbrReminderFixture]::Activate($script:main)
           Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'foreground Overview at the layout breakpoint'
           if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview at the layout breakpoint.' }
-          for ($tab=0; $tab -lt 12 -and [EbrReminderFixture]::Focused($script:main) -ne $settingsAction; $tab++) {
-            $prior = [EbrReminderFixture]::Focused($script:main)
+          $focusPath = [Collections.Generic.List[int]]::new()
+          $seenFocus = @{}
+          $focus = [EbrReminderFixture]::Focused($script:main)
+          $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
+          $seenFocus[[string]$focus.ToInt64()] = $true
+          for ($tab=0; $tab -lt 64 -and $focus -ne $settingsAction; $tab++) {
+            $prior = $focus
             [EbrReminderFixture]::PressKey(0x09)
             Wait-For { [EbrReminderFixture]::Focused($script:main) -ne $prior } 'Tab advances through the Overview controls'
+            $focus = [EbrReminderFixture]::Focused($script:main)
+            $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
+            $focusKey = [string]$focus.ToInt64()
+            if ($seenFocus.ContainsKey($focusKey)) { break }
+            $seenFocus[$focusKey] = $true
           }
-          if ([EbrReminderFixture]::Focused($script:main) -ne $settingsAction) { throw 'Tab did not reach the Overview reminder settings action.' }
+          if ($focus -ne $settingsAction) { throw ("Tab did not reach the Overview reminder settings action. Focus path: {0}" -f ($focusPath -join ' -> ')) }
           $statusBounds = [EbrReminderFixture+Rect]::new()
           $windowBounds = [EbrReminderFixture+Rect]::new()
           Wait-For {

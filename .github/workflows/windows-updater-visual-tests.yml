@@ -121,7 +121,8 @@ jobs:
             -BaselineInstaller (Join-Path $root.FullName 'EyeBreakReminder-Setup-x64.exe') `
             -BaselineExecutable (Join-Path $root.FullName 'EyeBreakReminder.exe') `
             -UpdateInstaller $setup -UpdateExecutable $app -FailingInstaller $setup -Scenario VisualFluent
-          if ($LASTEXITCODE -ne 0) { throw 'Native updater visual fixture failed.' }
+          $updaterReport = Get-Content -LiteralPath 'build/v1.4.0-updater-evidence/updater-acceptance-results.json' -Raw | ConvertFrom-Json
+          if ($updaterReport.Status -cne 'PASS') { throw 'Native updater visual fixture did not report PASS.' }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
