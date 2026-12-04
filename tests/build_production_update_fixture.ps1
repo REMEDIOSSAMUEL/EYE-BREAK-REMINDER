@@ -36,7 +36,10 @@ $sourceVersion = (Get-Content -LiteralPath (Join-Path $sourceRoot 'VERSION') -Ra
 if ($sourceVersion -cnotmatch '^\d+\.\d+\.\d+$') { throw 'The checkout VERSION is not a three-part release version.' }
 $sourceResourceVersion = $sourceVersion.Replace('.', ',') + ',0'
 $resourceText = [IO.File]::ReadAllText($resourcePath).Replace($sourceResourceVersion, '1,4,1,0').Replace($sourceVersion, '1.4.1')
-if (-not $resourceText.Contains('PRODUCTVERSION 1,4,1,0') -or -not $resourceText.Contains('"ProductVersion", "1.4.1')) { throw 'The controlled successor resource version was not fully rewritten.' }
+$numericVersionMacroCount = [regex]::Matches($resourceText, '(?m)^\s*#define\s+EB_VERSION_NUMBER\s+1,4,1,0\s*$').Count
+$fileVersionMacroCount = [regex]::Matches($resourceText, '(?m)^\s*#define\s+EB_FILE_VERSION\s+"1\.4\.1\.0\\0"\s*$').Count
+$productVersionMacroCount = [regex]::Matches($resourceText, '(?m)^\s*#define\s+EB_PRODUCT_VERSION\s+"1\.4\.1\\0"\s*$').Count
+if ($numericVersionMacroCount -ne 2 -or $fileVersionMacroCount -ne 2 -or $productVersionMacroCount -ne 2) { throw "Controlled successor resource version macros were not fully rewritten (number=$numericVersionMacroCount, file=$fileVersionMacroCount, product=$productVersionMacroCount)." }
 [IO.File]::WriteAllText($resourcePath, $resourceText, [Text.UTF8Encoding]::new($false))
 $manifestPath = Join-Path $fixtureRoot 'src\app.manifest'
 $manifestText = [IO.File]::ReadAllText($manifestPath).Replace("version=""$sourceVersion.0""", 'version="1.4.1.0"')
