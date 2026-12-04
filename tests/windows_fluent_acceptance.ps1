@@ -212,12 +212,12 @@ function Click-VisibleTrayAppearance([IntPtr]$NativeCombo) {
   $width = $rect.Right-$rect.Left; $height = $rect.Bottom-$rect.Top
   if ($width -lt 40 -or $height -lt 18) { throw "Tray appearance selector has invalid bounds ($width x $height)." }
   $x = $rect.Left + [int]($width/2); $y = $rect.Top + [int]($height/2)
-  if (-not [EbrReminderFixture]::InjectMouse($x,$y,1)) { throw 'Could not move the pointer to the visible tray appearance selector.' }
+  if (-not [EbrMotion]::InjectMouse($x,$y,1)) { throw 'Could not move the pointer to the visible tray appearance selector.' }
   Start-Sleep -Milliseconds 40
-  if (-not [EbrReminderFixture]::InjectMouse($x,$y,2)) { throw 'Could not press the visible tray appearance selector.' }
+  if (-not [EbrMotion]::InjectMouse($x,$y,2)) { throw 'Could not press the visible tray appearance selector.' }
   Start-Sleep -Milliseconds 40
-  if (-not [EbrReminderFixture]::InjectMouse($x,$y,4)) { throw 'Could not release the visible tray appearance selector.' }
-  Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'visible tray appearance selector focus'
+  if (-not [EbrMotion]::InjectMouse($x,$y,4)) { throw 'Could not release the visible tray appearance selector.' }
+  Wait-For { (Find-AccessibleCombo $script:main 'System tray appearance').Current.HasKeyboardFocus } 'visible tray appearance selector focus'
 }
 
 function Click([int]$Id,[IntPtr]$Root=$script:main) {
@@ -622,7 +622,7 @@ try {
     for ($id=130;$id -le 134;$id++) {
       Click $id
       Capture "$mode-settings-$id"
-      if ($id -eq 134) {
+      if (-not ($PublishedBaseline -or $PublishedV200 -or $PublishedV201) -and $id -eq 134) {
         $appearance = Find-AccessibleCombo $main 'System tray appearance'
         if (-not $appearance.Current.IsKeyboardFocusable) { throw 'System tray appearance is not keyboard focusable.' }
         $selected = Get-AccessibleComboSelection $appearance
