@@ -6,10 +6,11 @@ param(
   [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth',
   [switch]$PickerPersistenceProbe,
   [switch]$TrayAppearanceCoverage,
-  [switch]$TrayAppearanceProbe
+  [switch]$TrayAppearanceProbe,
+  [switch]$TrayRestoreLifecycleProbe
 )
 $ErrorActionPreference='Stop'
-if(($TrayAppearanceCoverage-or$TrayAppearanceProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and probes are reserved for the v2.1.0 candidate.'}
+if(($TrayAppearanceCoverage-or$TrayAppearanceProbe-or$TrayRestoreLifecycleProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and probes are reserved for the v2.1.0 candidate.'}
 . (Join-Path $PSScriptRoot 'windows_resource_telemetry.ps1')
 . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1')
 [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
@@ -148,7 +149,7 @@ function Set-Theme([int]$Theme,[int]$Cycle){
 }
 function Get-SavedSetting([string]$Key){$content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw;$match=[regex]::Match($content,"(?m)^$([regex]::Escape($Key))=(.*)$");if(-not $match.Success){return $null};return $match.Groups[1].Value}
 function Set-TrayAppearance([int]$Appearance,[int]$Cycle){
- if(-not($TrayAppearanceCoverage-or$TrayAppearanceProbe)){throw 'Tray appearance switching was requested outside the tray feature soak or focused appearance probe.'}
+ if(-not($TrayAppearanceCoverage-or$TrayAppearanceProbe-or$TrayRestoreLifecycleProbe)){throw 'Tray appearance switching was requested outside the tray feature soak or focused appearance probe.'}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,12))){throw "Cycle $Cycle Settings navigation failed before tray appearance change."}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,134))){throw "Cycle $Cycle Appearance section failed before tray appearance change."}
  $combo=[EBR_SOAK_NATIVE]::ChildById($script:main,143);if($combo-eq[IntPtr]::Zero-or[EBR_SOAK_NATIVE]::ClassName($combo)-ne'ComboBox'){throw 'System tray appearance selector was not found.'}
@@ -179,6 +180,21 @@ function Simulate-TaskbarCreated([int]$Cycle){
  $sent=[EBR_SOAK_NATIVE]::SendMessageTimeoutW($script:main,$message,[IntPtr]::Zero,[IntPtr]::Zero,[uint32]2,[uint32]5000,[ref]$result)
  if($sent-eq[IntPtr]::Zero){throw 'The isolated application did not restore its tray registration after the confirmation probe.'}
  Check $true 'Application tray icon survives app-scoped TaskbarCreated recreation simulation' ([pscustomobject]@{Cycle=$Cycle;Simulation='Removed only the isolated HWND/uID icon, sent registered TaskbarCreated, verified NIM_ADD through a second delete, then re-added it';ExplorerTerminated=$false;ApplicationRunning=(-not$script:process.HasExited);TrayAppearance=$script:trayAppearance})
+}
+function Restore-IsolatedTray([int]$Cycle){
+ $activate=[EBR_SOAK_NATIVE]::RegisterWindowMessageW('EyeBreakReminder.Activate.Native.1')
+ if(-not [EBR_SOAK_NATIVE]::PostMessageW($script:main,$activate,[IntPtr]::Zero,[IntPtr]::Zero)){throw "Cycle $Cycle app tray restore could not be requested."}
+ if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsWindowVisible($script:main)-and-not[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'restore-main-window' $Cycle)){throw "Cycle $Cycle main window did not restore through the app's tray activation."}
+}
+function Test-ActiveBreakRestart([int]$Cycle){
+ # Deliberately terminate only the owned test app during a break and verify its documented fresh-work restart behavior.
+ if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,22))){throw 'Active-break restart probe could not start a manual break.'}
+ $restartWindow=Wait-Break 12 $Cycle;$settingsHashBeforeRestart=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash;$oldPid=$script:process.Id;$script:process.Kill();if(-not $script:process.WaitForExit(10000)){throw 'Test application failed to exit for restart probe.'}
+ $script:process.Dispose();$script:process=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru;$script:main=[IntPtr]::Zero
+ $opened=Wait-Until {$script:main=[EBR_SOAK_NATIVE]::FindWindow($script:process.Id,'EyeBreakReminder.Native');$script:main-ne[IntPtr]::Zero} 30 'restart-main-window' $Cycle
+ $restored=$opened -and (Wait-Until {(Status)-match'Running' -and (BreakWindow)-eq[IntPtr]::Zero} 10 'restart-fresh-work' $Cycle)
+ $settingsPreserved=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash -ceq $settingsHashBeforeRestart
+ Check ($restored -and $settingsPreserved) 'Restart during an active break restores work state and preserves settings without replaying a break' ([pscustomobject]@{OldPid=$oldPid;NewPid=$script:process.Id;Status=if($script:main-ne[IntPtr]::Zero){Status}else{''};BreakWindowCount=[EBR_SOAK_NATIVE]::CountWindows($script:process.Id,'EyeBreakReminder.Break');SettingsPreserved=$settingsPreserved;SettingsSHA256=$settingsHashBeforeRestart})
 }
 function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
  $pageState=TimerPageState
@@ -337,6 +353,33 @@ try{
  if($countdownStart -lt 55 -or $countdownStart -gt 60){throw "Reset timer countdown should be near one minute; UI shows '$(CountdownText)' and saved duration $($savedTimer[3]) seconds."}
  if(-not (Wait-Until {(CountdownSeconds) -lt $countdownStart} 8 'real-countdown-decreasing' 0)){throw "The real application countdown did not decrease from $countdownStart seconds; UI shows '$(CountdownText)'."}
  Add-Event 'Real application countdown decreased after reset' 'PASS' ([pscustomobject]@{StartSeconds=$countdownStart;ObservedSeconds=(CountdownSeconds);SavedDurationSeconds=$savedTimer[3];Mode='Unaccelerated production executable'})
+ if($TrayRestoreLifecycleProbe){
+  Set-TrayAppearance 0 0
+  [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6)
+  if(-not(Wait-Until {-not [EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'minimized-to-tray' 0)){throw 'The configured minimize operation did not hide the window in the tray.'}
+  [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,9)
+  if(-not(Wait-Until {TimerPageActive} 5 'raw-restore-visible' 0)){throw 'Raw ShowWindow restore did not reveal the Timer page.'}
+  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,21))){throw 'Could not reset the timer after the raw restore.'}
+  $rawStart=CountdownSeconds
+  $watch=[Diagnostics.Stopwatch]::StartNew()
+  Start-Sleep -Milliseconds 7900
+  $rawEnd=CountdownSeconds
+  $elapsed=$watch.ElapsedMilliseconds
+  Add-Event 'Raw ShowWindow restore countdown observation (diagnostic)' 'INFO' ([pscustomobject]@{Before=$rawStart;After=$rawEnd;ElapsedMilliseconds=$elapsed;Timer=TimerPageState})
+  [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6)
+  if(-not(Wait-Until {-not [EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'minimized-before-app-restore' 0)){throw 'Could not repeat the tray minimize operation.'}
+  Restore-IsolatedTray 0
+  Check (TimerPageActive) 'App activation restores the selected Timer page from minimize-to-tray'
+  $originalHidden=Measure-HiddenTray 20 0
+  Set-TrayAppearance 1 0
+  $numericalHidden=Measure-HiddenTray 20 0
+  Set-TrayAppearance 2 0
+  $circularHidden=Measure-HiddenTray 20 0
+  Simulate-TaskbarCreated 0
+  Test-ActiveBreakRestart 0
+  $script:result=[pscustomobject]@{Version=$ExpectedProductVersion;SHA256=$hash;Mode='Focused frozen tray restore and lifecycle';RequestedCycles=0;CompletedCycles=0;TrayAppearanceTelemetry=[pscustomobject]@{OriginalHidden=$originalHidden;NumericalHidden=$numericalHidden;CircularHidden=$circularHidden};Events=@();Pass=0;Fail=0;NotTested=0}
+  return
+ }
  if($TrayAppearanceProbe){
   [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6)
   if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'tray-probe-minimize' 0)){throw 'Focused tray probe could not minimize the isolated main window.'}
@@ -377,7 +420,7 @@ try{
   $script:cycleRecords.Add($row);Check ($after.BreakWindowCount-eq 0 -and $after.TimerStatus-match'Running') "Cycle $i reminder window closed and work resumed" $row
   if($i%20-eq 0){Set-Theme (($i/20)%5) $i}
   if($i-le100){Invoke-PickerOperation $i}
-  if($i%10-eq 0){[void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6);if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'minimize-main-window' $i)){throw "Cycle $i main window did not minimize."};[void](Sample $i 'main-window-minimized');[void][EBR_SOAK_NATIVE]::ShowWindow($script:main,9);if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsWindowVisible($script:main)-and-not[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'restore-main-window' $i)){throw "Cycle $i main window did not restore."};[void](Sample $i 'main-window-restored');Check $true "Cycle $i minimize and restore preserves the main window"}
+  if($i%10-eq 0){[void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6);if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'minimize-main-window' $i)){throw "Cycle $i main window did not minimize."};[void](Sample $i 'main-window-minimized');Restore-IsolatedTray $i;[void](Sample $i 'main-window-restored');Check $true "Cycle $i minimize and restore preserves the main window"}
   if($i%25-eq 0){
    $pause=[EBR_SOAK_NATIVE]::ChildById($script:main,20)
    if(-not [EBR_SOAK_NATIVE]::Click($pause)){throw "Cycle $i Pause did not respond."}
@@ -419,14 +462,7 @@ try{
   Add-Event 'Hidden CPU activity compared across all three tray modes' 'INFO' $script:trayAppearanceTelemetry
  }
  Add-Event 'Picker and window interaction coverage' 'INFO' ([pscustomobject]@{PickerOperations=@($script:events|Where-Object{$_.Name-match'picker (OK|Cancel)'}).Count;PickerOK=@($script:events|Where-Object{$_.Name-match'picker OK'}).Count;PickerCancel=@($script:events|Where-Object{$_.Name-match'picker Cancel'}).Count;MinimizeRestoreCycles=[int][math]::Floor($Cycles/10);ReminderCycles=$script:cycleRecords.Count})
- # Deliberately terminate only the owned test app during a break and verify its documented fresh-work restart behavior.
- if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,22))){throw 'Active-break restart probe could not start a manual break.'}
- $restartWindow=Wait-Break 12 ($Cycles+1);$settingsHashBeforeRestart=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash;$oldPid=$script:process.Id;$script:process.Kill();if(-not $script:process.WaitForExit(10000)){throw 'Test application failed to exit for restart probe.'}
- $script:process.Dispose();$script:process=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru;$script:main=[IntPtr]::Zero
- $opened=Wait-Until {$script:main=[EBR_SOAK_NATIVE]::FindWindow($script:process.Id,'EyeBreakReminder.Native');$script:main-ne[IntPtr]::Zero} 30 'restart-main-window' ($Cycles+1)
- $restored=$opened -and (Wait-Until {(Status)-match'Running' -and (BreakWindow)-eq[IntPtr]::Zero} 10 'restart-fresh-work' ($Cycles+1))
- $settingsPreserved=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash -ceq $settingsHashBeforeRestart
- Check ($restored -and $settingsPreserved) 'Restart during an active break restores work state and preserves settings without replaying a break' ([pscustomobject]@{OldPid=$oldPid;NewPid=$script:process.Id;Status=if($script:main-ne[IntPtr]::Zero){Status}else{''};BreakWindowCount=[EBR_SOAK_NATIVE]::CountWindows($script:process.Id,'EyeBreakReminder.Break');SettingsPreserved=$settingsPreserved;SettingsSHA256=$settingsHashBeforeRestart})
+ Test-ActiveBreakRestart ($Cycles+1)
  $script:result=[pscustomobject]@{Application='Eye Break Reminder';Test='Comparative scheduled break-window soak';Version=$ExpectedProductVersion;SHA256=$hash;ExpectedBehavior=$ExpectedResourceBehavior;Mode=if($TrayAppearanceCoverage){'Scheduled real timer; Original/Numerical/Circular tray coverage'}else{'Scheduled real timer'};TrayAppearanceTelemetry=$script:trayAppearanceTelemetry;RequestedCycles=$Cycles;CompletedCycles=$script:cycleRecords.Count;BreakWindowsCreated=($script:cycleRecords|Measure-Object BreakWindowsOpened -Sum).Sum;DurationSeconds=[math]::Round($script:started.Elapsed.TotalSeconds,1);Environment=[pscustomobject]@{OS=(Get-CimInstance Win32_OperatingSystem).Caption;OSVersion=[Environment]::OSVersion.VersionString;OSArchitecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();ProcessArchitecture=[Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString();Interactive=[Environment]::UserInteractive;Runner=$env:RUNNER_ENVIRONMENT};IdleUserRange=$idleRange;UserObjects=$user;GdiObjects=$gdi;GdiObjectsSteadyState=$gdiSteady;GdiWarmupCycles=$gdiWarmupCycles;Handles=$handles;PrivateBytes=$private;WorkingSet=$working;ThreadCountSummary=(SummaryFromMetrics 'threads' 'ThreadCount');DiagnosticSamples=$diagnosticRows.Count;DiagnosticTelemetryComplete=($incompleteDiagnosticRows.Count-eq0);Screenshots=$script:screenshots.ToArray();MetricSamples=$script:metrics.Count;Events=$script:events.ToArray();Cycles=$script:cycleRecords.ToArray();Pass=(@($script:events|Where-Object{$_.Status -eq 'PASS'}).Count);Fail=(@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count);NotTested=(@($script:events|Where-Object{$_.Status -eq 'NOT TESTED'}).Count);CompletedUtc=[DateTime]::UtcNow.ToString('o')}
 }catch{Add-Event 'Resource soak runner' 'FAIL' $_.Exception.ToString()}
 finally{
