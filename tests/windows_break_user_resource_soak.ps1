@@ -54,6 +54,8 @@ public static class EBR_SOAK_NATIVE {
  [DllImport("user32.dll",SetLastError=true)] public static extern bool SetForegroundWindow(IntPtr hwnd);
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] public static extern bool GetWindowRect(IntPtr hwnd,out EBR_SOAK_RECT rect);
+ [DllImport("user32.dll",SetLastError=true)] private static extern bool GetClientRect(IntPtr hwnd,out EBR_SOAK_RECT rect);
+ [DllImport("user32.dll",SetLastError=true)] private static extern int GetWindowLongW(IntPtr hwnd,int index);
  [DllImport("user32.dll",SetLastError=true)] public static extern int GetGuiResources(IntPtr process,uint flags);
  [DllImport("shell32.dll",CharSet=CharSet.Unicode,EntryPoint="Shell_NotifyIconW",SetLastError=true)] public static extern bool ShellNotifyIconW(uint message,ref EBR_SOAK_NOTIFYICONDATA data);
  public static string ClassName(IntPtr hwnd){StringBuilder b=new StringBuilder(256);GetClassNameW(hwnd,b,b.Capacity);return b.ToString();}
@@ -61,6 +63,7 @@ public static class EBR_SOAK_NATIVE {
  public static IntPtr FindWindow(int pid,string cls){IntPtr found=IntPtr.Zero;EnumProc cb=delegate(IntPtr h,IntPtr ignored){uint owner;GetWindowThreadProcessId(h,out owner);if(owner==(uint)pid&&IsWindowVisible(h)&&String.Equals(ClassName(h),cls,StringComparison.Ordinal)){found=h;return false;}return true;};EnumWindows(cb,IntPtr.Zero);GC.KeepAlive(cb);return found;}
  public static int CountWindows(int pid,string cls){int n=0;EnumProc cb=delegate(IntPtr h,IntPtr ignored){uint owner;GetWindowThreadProcessId(h,out owner);if(owner==(uint)pid&&(String.IsNullOrEmpty(cls)||String.Equals(ClassName(h),cls,StringComparison.Ordinal)))n++;return true;};EnumWindows(cb,IntPtr.Zero);GC.KeepAlive(cb);return n;}
  public static IntPtr ChildById(IntPtr root,int id){IntPtr found=IntPtr.Zero;EnumProc cb=delegate(IntPtr h,IntPtr ignored){if(GetDlgCtrlID(h)==id){found=h;return false;}return true;};EnumChildWindows(root,cb,IntPtr.Zero);GC.KeepAlive(cb);return found;}
+ public static bool HasPagePresentationCover(IntPtr root){EBR_SOAK_RECT client;if(!GetClientRect(root,out client))return false;bool found=false;EnumProc cb=delegate(IntPtr h,IntPtr ignored){if(!IsWindowVisible(h)||!String.Equals(ClassName(h),"STATIC",StringComparison.Ordinal)||(GetWindowLongW(h,-20)&0x00080000)==0)return true;EBR_SOAK_RECT rect;if(GetWindowRect(h,out rect)&&(rect.Right-rect.Left>=client.Right-client.Left-2)&&(rect.Bottom-rect.Top>=client.Bottom-client.Top-2)){found=true;return false;}return true;};EnumChildWindows(root,cb,IntPtr.Zero);GC.KeepAlive(cb);return found;}
  public static int User(IntPtr p){return GetGuiResources(p,1);}
  public static int Gdi(IntPtr p){return GetGuiResources(p,0);}
  public static bool Click(IntPtr h){if(h==IntPtr.Zero)return false;IntPtr r;return SendMessageTimeoutW(h,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out r)!=IntPtr.Zero;}
@@ -82,9 +85,9 @@ function TimerPageState(){
  $timerNav=[EBR_SOAK_NATIVE]::ChildById($script:main,10);$settingsNav=[EBR_SOAK_NATIVE]::ChildById($script:main,12);$reset=[EBR_SOAK_NATIVE]::ChildById($script:main,21);$countdown=[EBR_SOAK_NATIVE]::ChildById($script:main,40)
  $timerSelected=$timerNav-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::SendMessageW($timerNav,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()-eq1
  $settingsSelected=$settingsNav-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::SendMessageW($settingsNav,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()-eq1
- return [pscustomobject]@{TimerSelected=$timerSelected;SettingsSelected=$settingsSelected;ResetVisible=$reset-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($reset);CountdownVisible=$countdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($countdown);Countdown=CountdownText}
+ return [pscustomobject]@{TimerSelected=$timerSelected;SettingsSelected=$settingsSelected;ResetVisible=$reset-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($reset);CountdownVisible=$countdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($countdown);PagePresentationCover=[EBR_SOAK_NATIVE]::HasPagePresentationCover($script:main);Countdown=CountdownText}
 }
-function TimerPageActive(){ $s=TimerPageState;return ($s.TimerSelected-and-not$s.SettingsSelected-and$s.ResetVisible-and$s.CountdownVisible) }
+function TimerPageActive(){ $s=TimerPageState;return ($s.TimerSelected-and-not$s.SettingsSelected-and$s.ResetVisible-and$s.CountdownVisible-and-not$s.PagePresentationCover) }
 function BreakWindow(){[EBR_SOAK_NATIVE]::FindWindow($script:process.Id,'EyeBreakReminder.Break')}
 function Sample([int]$Cycle,[string]$Stage){
  $script:process.Refresh();if($script:process.HasExited){throw 'Application exited during soak.'}
