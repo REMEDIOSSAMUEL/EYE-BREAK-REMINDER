@@ -148,6 +148,8 @@ function Set-TrayAppearance([int]$Appearance,[int]$Cycle){
  $script:trayAppearance=$Appearance
  Check $true "Cycle $Cycle saved tray appearance $Appearance" ([pscustomobject]@{TrayAppearance=$Appearance;SettingFileValue=$saved})
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,10))){throw 'Timer navigation did not respond after tray appearance change.'}
+ $timerReset=[EBR_SOAK_NATIVE]::ChildById($script:main,21);$timerCountdown=[EBR_SOAK_NATIVE]::ChildById($script:main,40)
+ if(-not(Wait-Until {$timerReset-ne[IntPtr]::Zero-and$timerCountdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($timerReset)-and[EBR_SOAK_NATIVE]::IsWindowVisible($timerCountdown)} 10 'tray-appearance-timer-page-ready' $Cycle)){throw "Cycle $Cycle timer-page transition did not finish after selecting the tray appearance; resetVisible=$([EBR_SOAK_NATIVE]::IsWindowVisible($timerReset)), countdownVisible=$([EBR_SOAK_NATIVE]::IsWindowVisible($timerCountdown))."}
 }
 function Simulate-TaskbarCreated([int]$Cycle){
  $data=[EBR_SOAK_NOTIFYICONDATA]::new()
