@@ -555,6 +555,23 @@ try {
     for ($id=130;$id -le 134;$id++) {
       Click $id
       Capture "$mode-settings-$id"
+      if ($id -eq 134) {
+        $appearance = Control 143
+        if ([EbrReminderFixture]::Class($appearance) -cne 'ComboBox') { throw 'System tray appearance is not a selectable combo box.' }
+        $selected = [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+        if ($selected -ne 0) { throw "Missing tray appearance setting did not select Original by default; got $selected." }
+        if (-not [EbrReminderFixture]::Focus($appearance)) { throw 'System tray appearance did not receive keyboard focus.' }
+        [EbrReminderFixture]::PressKey(0x28)
+        Wait-For { [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 1 } 'Down selects Numerical countdown'
+        if ('trayAppearance=1' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Numerical countdown was not saved.' }
+        [EbrReminderFixture]::PressKey(0x28)
+        Wait-For { [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 2 } 'Down selects Circular progress indicator'
+        if ('trayAppearance=2' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Circular progress indicator was not saved.' }
+        [EbrReminderFixture]::PressKey(0x24)
+        Wait-For { [EbrReminderFixture]::Send($appearance,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32() -eq 0 } 'Home restores Original icon'
+        if ('trayAppearance=0' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard restoration of Original icon was not saved.' }
+        Capture "$mode-settings-tray-appearance-keyboard"
+      }
       if (-not ($PublishedBaseline -or $PublishedV200) -and $id -eq 130) {
         $interval = Control 100
         if (-not [EbrReminderFixture]::Focus($interval)) { throw 'Interval input did not receive keyboard focus.' }
