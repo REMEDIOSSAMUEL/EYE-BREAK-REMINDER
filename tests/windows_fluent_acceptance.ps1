@@ -665,10 +665,16 @@ function Test-OverviewBreakpoint([int]$theme) {
   Wait-For { [EbrReminderFixture]::Focused($script:main) -eq $settingsAction } 'Tab returns from View history to Open settings'
   [EbrReminderFixture]::PressKey(0x0D)
   Wait-For {
+    $destination = Control 12
     $reminders = @([EbrReminderFixture]::Children($script:main) | Where-Object {
-      [EbrReminderFixture]::GetDlgCtrlID($_) -eq 105 -and [EbrReminderFixture]::IsWindowVisible($_)
+      [EbrReminderFixture]::GetDlgCtrlID($_) -eq 133
     })
-    $reminders.Count -eq 1 -and [EbrReminderFixture]::Focused($script:main) -eq (Control 12)
+    # The native section state is synchronized independently of whether WebView2 paints its fields.
+    $reminders.Count -eq 1 -and
+      [EbrReminderFixture]::Send($reminders[0],0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -eq 1 -and
+      [EbrReminderFixture]::Send($destination,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -eq 1 -and
+      -not [EbrReminderFixture]::IsWindowVisible($settingsAction) -and
+      [EbrReminderFixture]::Focused($script:main) -eq $destination
   } 'Enter opens Reminder settings and focuses its sidebar destination'
   Record-OverviewFocus 'Enter on Open settings'
   Capture 'overview-reminders-keyboard-activation'
