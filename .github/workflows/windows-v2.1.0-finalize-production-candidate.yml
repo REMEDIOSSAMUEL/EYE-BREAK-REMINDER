@@ -1,13 +1,7 @@
-name: Finalize signed v2.1.0 production candidate
-
+name: Verify the signed v2.1.0 replacement on disposable Windows
 on:
   push:
-    branches: [release/v2.1.0-candidate]
-    paths:
-      - '.github/workflows/windows-v2.1.0-finalize-production-candidate.yml'
-      - 'release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.json'
-      - 'release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.sig'
-      - 'release-inputs/v2.1.0/candidate-provenance.json'
+    branches: [verification/v2.1.0-signed-upgrades]
 
 permissions:
   actions: read
@@ -15,11 +9,10 @@ permissions:
 
 jobs:
   finalize:
-    if: github.event.created == false
+    if: github.ref == 'refs/heads/verification/v2.1.0-signed-upgrades'
     runs-on: windows-2025
     timeout-minutes: 20
     outputs:
-      signed: ${{ steps.candidate.outputs.signed }}
       routes: ${{ steps.candidate.outputs.routes }}
       candidate_run: ${{ steps.candidate.outputs.run }}
       candidate_artifact: ${{ steps.candidate.outputs.artifact }}
@@ -45,19 +38,19 @@ jobs:
           $paths = @(git diff --name-status --no-renames $source $env:GITHUB_SHA)
           if ($LASTEXITCODE) { throw 'Unable to examine changes since the production freeze.' }
           $allowed = @("M$([char]9).github/workflows/windows-v2.1.0-finalize-production-candidate.yml", "M$([char]9)tests/windows_production_update_acceptance.ps1")
-          $signed = Test-Path -LiteralPath release-inputs/v2.1.0/candidate-provenance.json
-          if ($signed) {
-            $pointer = Get-Content release-inputs/v2.1.0/candidate-provenance.json -Raw | ConvertFrom-Json
-            if ($pointer.candidate_source_commit -cne $source -or [string]$pointer.candidate_run_id -cne $run -or
-                [string]$pointer.candidate_artifact_id -cne $id -or $pointer.candidate_artifact_digest -cne $digest) {
-              throw 'The signed candidate pointer does not select the verified freeze.'
-            }
-            foreach ($name in 'EyeBreakReminder-UpdateManifest.json','EyeBreakReminder-UpdateManifest.sig','candidate-provenance.json') {
-              $allowed += "A$([char]9)release-inputs/v2.1.0/$name"
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or
+              $env:GITHUB_REPOSITORY -cne 'REMEDIOSSAMUEL/EYE-BREAK-REMINDER') { throw 'Unexpected hosted verification environment.' }
+          $publicInputs = @{
+            'EyeBreakReminder-UpdateManifest.json' = 'c4ebe94e74bb949ca7360d73fc66c54b825bd39b11848c7837db4bc6abb9a44d'
+            'EyeBreakReminder-UpdateManifest.sig' = 'e3735448cc1f0beb23e30e49aef58451b44ce37cfe4a00a9c74b34cf17529cf0'
+          }
+          foreach ($name in $publicInputs.Keys) {
+            $allowed += "A$([char]9)release-inputs/v2.1.0/$name"
+            if ((Get-FileHash -LiteralPath "release-inputs/v2.1.0/$name").Hash.ToLowerInvariant() -cne $publicInputs[$name]) {
+              throw "Wrong approved signed test input: $name"
             }
           }
           if (Compare-Object $allowed $paths -CaseSensitive) { throw 'Unexpected changes relative to the frozen candidate.' }
-          "signed=$($signed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $routes = @(
             @{kind='installed'; scenario='SignedPreserve'; evidence='installed'},
             @{kind='portable'; scenario='SignedPreserve'; evidence='portable'},
@@ -137,7 +130,9 @@ jobs:
           run-id: ${{ steps.candidate.outputs.run }}
           github-token: ${{ github.token }}
           merge-multiple: true
-          path: unsigned/candidate-evidence/tray-renderer
+          path: |
+            unsigned/candidate-evidence/*.json
+            unsigned/candidate-evidence/tray-renderer/*.pngtray-renderer
       - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
         with:
           artifact-ids: '15884213946'
@@ -262,15 +257,7 @@ jobs:
             [ordered]@{Name=$name; ProductVersion=$v.ProductVersion; FileVersion=$v.FileVersion; Authenticode=(Get-AuthenticodeSignature -LiteralPath $path).Status.ToString()}
           }
           $windowsMetadata | ConvertTo-Json | Set-Content unsigned/candidate-evidence/windows-metadata.json
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: steps.candidate.outputs.signed == 'false'
-        with:
-          name: v2.1.0-frozen-unsigned-preflight
-          path: unsigned/candidate-evidence/
-          if-no-files-found: error
-          retention-days: 90
       - name: Assemble the seven exact files with embedded-key verification
-        if: steps.candidate.outputs.signed == 'true'
         shell: msys2 {0}
         run: |
           set -euo pipefail
@@ -279,16 +266,16 @@ jobs:
             --signature release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.sig \
             --report unsigned/candidate-evidence/assembled.json
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: steps.candidate.outputs.signed == 'true'
         with:
           name: v2.1.0-signed-candidate-verification-evidence
-          path: unsigned/candidate-evidence/
+          path: |
+            unsigned/candidate-evidence/*.json
+            unsigned/candidate-evidence/tray-renderer/*.png
           if-no-files-found: error
           retention-days: 90
 
   verify-and-update:
     needs: finalize
-    if: needs.finalize.outputs.signed == 'true'
     strategy:
       fail-fast: false
       matrix:
@@ -361,6 +348,9 @@ jobs:
           UPDATE_SCENARIO: ${{ matrix.scenario }}
         run: |
           $ErrorActionPreference = 'Stop'
+          if ($env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or $env:RUNNER_OS -cne 'Windows' -or -not [Environment]::UserInteractive) {
+            throw 'Signed upgrade requires an interactive disposable GitHub-hosted Windows runner.'
+          }
           $base = 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.0.7'
           $baselineManifest = Get-Content release-inputs/v2.0.7/EyeBreakReminder-UpdateManifest.json -Raw | ConvertFrom-Json
           if ($baselineManifest.version -cne '2.0.7' -or $baselineManifest.key_id -cne 'p256-0aff97759ea95258' -or
@@ -400,6 +390,11 @@ jobs:
         if: always()
         with:
           name: EyeBreakReminder-v2.1.0-evidence-${{ matrix.evidence }}
-          path: build/v2.1.0-updater-evidence/
+          path: |
+            build/v2.1.0-updater-evidence/*.json
+            build/v2.1.0-updater-evidence/*.jsonl
+            build/v2.1.0-updater-evidence/*.log
+            build/v2.1.0-updater-evidence/*.png
+            build/v2.1.0-updater-evidence/*.txt
           if-no-files-found: error
           retention-days: 90
