@@ -1,42 +1,17 @@
-name: Diagnose frozen Overview focus and hosted display capability
+name: Read alternate hosted Windows display capabilities
 on:
   push:
-    branches: [verification/v2.1.0-overview-dpi]
+    branches: [verification/v2.1.0-display-alternatives]
 permissions:
   actions: read
   contents: read
 jobs:
-  focus:
-    runs-on: windows-2025
-    timeout-minutes: 8
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/download-artifact@d3f86a106a0bac45b974a628896c90dbdf5c8093
-        with:
-          artifact-ids: '15861779825'
-          repository: ${{ github.repository }}
-          run-id: '47380387407'
-          github-token: ${{ github.token }}
-          merge-multiple: true
-          path: frozen
-      - name: Reproduce the original focus traversal on the signed candidate
-        shell: pwsh
-        run: |
-          $exe = 'frozen/release/EyeBreakReminder.exe'
-          if ((Get-FileHash -LiteralPath $exe).Hash -ine 'c8fa3c4cacfbf0aceb17bfff074baba7d49dd916402a038dfe929fc56fb2e374') {
-            throw 'Unexpected signed candidate bytes.'
-          }
-          ./tests/windows_fluent_acceptance.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/overview-focus" -OverviewFocusProbe
-      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
-        if: always()
-        with:
-          name: frozen-overview-focus
-          path: '${{ runner.temp }}/overview-focus'
-          if-no-files-found: error
   display:
-    runs-on: windows-2025
+    strategy:
+      fail-fast: false
+      matrix:
+        image: [windows-2022, windows-11-arm]
+    runs-on: ${{ matrix.image }}
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -63,6 +38,6 @@ jobs:
             ConvertTo-Json -Depth 5 | Set-Content (Join-Path $dir 'display-capability.json')
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
         with:
-          name: hosted-display-capability
+          name: hosted-display-capability-${{ matrix.image }}
           path: '${{ runner.temp }}/display-capability/display-capability.json'
           if-no-files-found: error
