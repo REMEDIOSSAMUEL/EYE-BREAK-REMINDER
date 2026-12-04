@@ -4,6 +4,7 @@ on:
   push:
     branches: [release/v2.1.0-candidate]
     paths:
+      - 'tests/windows_production_update_acceptance.ps1'
       - '.github/workflows/windows-v2.1.0-finalize-production-candidate.yml'
       - 'release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.json'
       - 'release-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.sig'
@@ -55,15 +56,28 @@ jobs:
               $allowed += "A$([char]9)release-inputs/v2.1.0/$name"
             }
           }
+          if ($signed) {
+            $priorSigned = 'b77d8afe335992287b3a3a27c4c549395bd82747'
+            git diff --exit-code $priorSigned $env:GITHUB_SHA -- release-inputs/v2.1.0
+            if ($LASTEXITCODE) { throw 'Preserve retest must use the exact signed metadata from the first run.' }
+            $allowed += "M$([char]9)tests/windows_production_update_acceptance.ps1"
+          }
           if (Compare-Object $allowed $paths -CaseSensitive) { throw 'Unexpected changes relative to the frozen candidate.' }
           "signed=$($signed.ToString().ToLowerInvariant())" >> $env:GITHUB_OUTPUT
           $routes = @(
             @{kind='installed'; scenario='SignedPreserve'; evidence='installed'},
-            @{kind='portable'; scenario='SignedPreserve'; evidence='portable'},
-            @{kind='installed'; scenario='SignedClean'; evidence='installed-clean'},
-            @{kind='installed'; scenario='SignedCleanDelete'; evidence='installed-clean-delete'}
+            @{kind='portable'; scenario='SignedPreserve'; evidence='portable'}
           )
           $base = "repos/$env:GITHUB_REPOSITORY"
+          if ($signed) {
+            $prior = gh api "$base/actions/runs/47380387407/jobs?per_page=100" | ConvertFrom-Json
+            $cleanJobs = @($prior.jobs | Where-Object id -In 145207699068,145207699157)
+            if ($LASTEXITCODE -or $cleanJobs.Count -ne 2 -or
+                @($cleanJobs | Where-Object conclusion -CNE success).Count -or
+                @($cleanJobs | Where-Object head_sha -CNE $priorSigned).Count) {
+              throw 'Both signed Clean routes must already have passed on these exact files.'
+            }
+          }
           $build = gh api "$base/actions/runs/$run" | ConvertFrom-Json
           if ($LASTEXITCODE -or $build.status -cne 'completed' -or $build.conclusion -cne 'failure' -or $build.head_sha -cne $source -or
               $build.head_branch -cne 'release/v2.1.0-candidate' -or $build.path -cne '.github/workflows/windows-v2.1.0-production-candidate.yml') {

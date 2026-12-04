@@ -683,7 +683,8 @@ try {
       $changed = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAfter[$_] })
       Assert ($changed.Count -eq 0) 'Preserve Settings kept every seeded setting value' $changed
       if ($ExpectedSuccessorVersion -ceq '2.1.0') {
-        Assert ($settingsAfter['trayAppearance'] -ceq '0') 'Upgrade from v2.0.7 defaults the new tray preference to the original icon'
+        $storedAppearance = $settingsAfter['trayAppearance']
+        Assert (-not $settingsAfter.ContainsKey('trayAppearance') -or $storedAppearance -ceq '0') 'Preserve keeps the new tray preference absent or saved as Original through relaunch' $storedAppearance
       }
     }
     if ($signedDelete) {
@@ -840,6 +841,8 @@ try {
     if ($ExpectedSuccessorVersion -ceq '2.1.0') {
       Assert (-not $settingsBefore.ContainsKey('trayAppearance')) 'The published v2.0.7 settings fixture has no v2.1.0 appearance value to migrate'
       Stop-ProductionApplication
+      $savedDefault = (Read-SettingsMap $settingsPath)['trayAppearance']
+      Assert ($savedDefault -ceq '0') 'Normal shutdown saved the untouched Original icon default' $savedDefault
       $script:appProcess = Start-Process -FilePath $installedExe -PassThru
       $initialPage = Open-TrayAppearancePage
       $initialSelection = [EBR_PROD_UI]::SendMessageW($initialPage.Combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
