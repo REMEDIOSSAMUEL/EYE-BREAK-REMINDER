@@ -110,7 +110,7 @@ inline bool parseClock(const std::string&text,bool end,int&minutes){
 inline constexpr std::array<int,6> idleThresholdChoices{1,2,3,5,10,15};
 inline constexpr int defaultIdleThresholdMinutes=2;
 struct Settings {
-    int workMinutes=20, breakSeconds=20, sound=0, volume=55, mode=0, monitor=0, theme=2;
+    int workMinutes=20, breakSeconds=20, sound=0, volume=55, mode=0, monitor=0, theme=2, trayAppearance=0;
     bool alarm=true, repeat=false, notifications=true, snooze=true, autoStart=true;
     bool startup=false, tray=true, restore=true, pauseLocked=true, history=true, trayExplained=false, breakModeColors=true;
     bool autoCheckUpdates=false, autoDownloadUpdates=false;
@@ -132,7 +132,7 @@ struct Settings {
     void validate() {
         workMinutes=std::clamp(workMinutes,1,180); breakSeconds=std::clamp(breakSeconds,5,300);
         sound=std::clamp(sound,0,4); volume=std::clamp(volume,0,100); mode=std::clamp(mode,0,2);
-        monitor=std::clamp(monitor,0,2); theme=std::clamp(theme,0,4);
+        monitor=std::clamp(monitor,0,2); theme=std::clamp(theme,0,4); trayAppearance=std::clamp(trayAppearance,0,2);
         if(std::find(idleThresholdChoices.begin(),idleThresholdChoices.end(),idleThresholdMinutes)==idleThresholdChoices.end())
             idleThresholdMinutes=defaultIdleThresholdMinutes;
         workAccentColor&=0x00ffffffu; breakAccentColor&=0x00ffffffu;
@@ -340,7 +340,7 @@ inline bool decodePeriod(int value,Period&out){
 inline std::string encodeSettings(const Settings&s) {
     std::ostringstream o;
 #define EYE_WRITE(field) o<<#field<<'='<<s.field<<'\n'
-    EYE_WRITE(workMinutes);EYE_WRITE(breakSeconds);EYE_WRITE(sound);EYE_WRITE(volume);EYE_WRITE(mode);EYE_WRITE(monitor);EYE_WRITE(theme);EYE_WRITE(breakModeColors);
+    EYE_WRITE(workMinutes);EYE_WRITE(breakSeconds);EYE_WRITE(sound);EYE_WRITE(volume);EYE_WRITE(mode);EYE_WRITE(monitor);EYE_WRITE(theme);EYE_WRITE(trayAppearance);EYE_WRITE(breakModeColors);
     EYE_WRITE(customWorkAccent);EYE_WRITE(customBreakAccent);EYE_WRITE(workAccentColor);EYE_WRITE(breakAccentColor);
     for(std::size_t i=0;i<s.pickerCustomColors.size();++i)o<<"pickerCustomColor"<<i<<'='<<(s.pickerCustomColors[i]&0x00ffffffu)<<'\n';
     EYE_WRITE(alarm);EYE_WRITE(repeat);EYE_WRITE(notifications);EYE_WRITE(snooze);EYE_WRITE(autoStart);EYE_WRITE(startup);EYE_WRITE(tray);
@@ -381,6 +381,10 @@ inline bool decodeSettings(const std::string& text, Settings& out) {
         if(pickerIndex>=0){int n=0;bool valid=false;try{std::size_t used=0;n=std::stoi(value,&used);valid=used==value.size();}catch(...){}if(valid&&n>=0&&n<=0x00ffffff)s.pickerCustomColors[pickerIndex]=theme::Color(n);else s.pickerCustomColors[pickerIndex]=Settings{}.pickerCustomColors[pickerIndex];continue;}
         if(key=="updateLastCheck"){
             try{std::size_t used=0;long long stamp=std::stoll(value,&used);if(used!=value.size()||stamp<0||stamp>4102444800ll)return false;s.updateLastCheck=stamp;}catch(...){return false;}continue;
+        }
+        if(key=="trayAppearance"){
+            int appearance=0;bool valid=false;try{std::size_t used=0;appearance=std::stoi(value,&used);valid=used==value.size()&&appearance>=0&&appearance<=2;}catch(...){}
+            s.trayAppearance=valid?appearance:0;continue;
         }
         if(key=="autoCheckUpdates"||key=="autoDownloadUpdates"){
             int flag=0;try{std::size_t used=0;flag=std::stoi(value,&used);if(used!=value.size()||(flag!=0&&flag!=1))return false;}catch(...){return false;}

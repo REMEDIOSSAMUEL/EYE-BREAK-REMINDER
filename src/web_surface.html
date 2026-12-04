@@ -2,7 +2,7 @@
 <html lang="en">
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'nonce-embedded'; style-src 'nonce-embedded'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src data:; script-src 'nonce-embedded'; style-src 'nonce-embedded'; object-src 'none'; base-uri 'none'; form-action 'none'; frame-src 'none'">
 <title>Eye Break Reminder</title>
 <style nonce="embedded">
 :root { color-scheme:light; --bg:#f2f3f5; --card:#fcfcfd; --ink:#181b20; --line:#cdd1d8; --secondary:#3a4352; --accent:#1d49d8; --active:#e8edfc; }
@@ -16,6 +16,8 @@ h2 { margin:2px 0 8px; font-size:1.28em; font-weight:650; }
 p { margin:5px 0; overflow-wrap:anywhere; }
 .hint { color:var(--secondary); }
 .row { display:flex; flex-wrap:wrap; align-items:center; gap:6px; margin:5px 0; }
+.tray-preview-item { display:inline-flex; align-items:center; gap:5px; min-height:36px; padding:2px 6px; border:1px solid var(--line); border-radius:8px; background:var(--card); }
+.tray-preview-item img { width:32px; height:32px; object-fit:contain; }
 .row.indent { padding-inline-start:22px; }
 label.check { width:100%; display:flex; align-items:center; justify-content:space-between; gap:8px; min-height:32px; }
 input, select, button { font:inherit; color:inherit; }
@@ -173,6 +175,11 @@ bridge.addEventListener('message', ({data}) => {
         } else if (item.type === 'inline') {
             if (!row || !item.same) { row = node('div','','row'); section.append(row); }
             row.append(node('span',item.text));
+        } else if (item.type === 'iconPreview') {
+            if (!row || !item.same) { row = node('div','','row'); section.append(row); }
+            const preview = node('span','','tray-preview-item');
+            const image = node('img'); image.src = item.src; image.alt = item.label + ' preview';
+            preview.append(image,node('span',item.label)); row.append(preview);
         } else if (item.type === 'chart') {
             section.append(chart(item.items)); row = null;
         } else if (item.type === 'grid') {

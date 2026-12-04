@@ -16,9 +16,37 @@ changes = []
 for name in ["src/app.manifest", "src/resources.rc", "installer/setup.nsi", "README.md"]:
     path = root / name
     original = path.read_bytes().decode("utf-8")
-    if old not in original:
-        raise SystemExit(f"Expected version {old} missing from {name}; reconcile metadata first")
-    if name == "README.md":
+    if name == "src/app.manifest":
+        updated, count = re.subn(
+            r'(?<=<assemblyIdentity name="EyeBreakReminder" version=")[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+',
+            new + ".0",
+            original,
+            count=1,
+        )
+        if count != 1:
+            raise SystemExit("Expected the application manifest identity version exactly once")
+    elif name == "src/resources.rc":
+        updated = original
+        patterns = [
+            (r'(?m)^(#define EB_VERSION_NUMBER )\d+,\d+,\d+,\d+$', r'\g<1>' + new.replace(".", ",") + ",0", 2),
+            (r'(?m)^(#define EB_FILE_VERSION ")[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+(\\0")$', r'\g<1>' + new + r'.0\g<2>', 2),
+            (r'(?m)^(#define EB_PRODUCT_VERSION ")[0-9]+\.[0-9]+\.[0-9]+(\\0")$', r'\g<1>' + new + r'\g<2>', 2),
+        ]
+        for pattern, replacement, expected in patterns:
+            updated, count = re.subn(pattern, replacement, updated)
+            if count != expected:
+                raise SystemExit(f"Expected {expected} version declarations in {name}; found {count}")
+    elif name == "installer/setup.nsi":
+        updated = original
+        for define, components, replacement in (
+            ("EB_SETUP_VERSION", 4, new + ".0"),
+            ("EB_PRODUCT_VERSION", 3, new),
+        ):
+            pattern = rf'(?m)^([ \t]*!define {define} ")[0-9]+(?:\.[0-9]+){{{components-1}}}("[ \t]*)$'
+            updated, count = re.subn(pattern, rf"\g<1>{replacement}\g<2>", updated)
+            if count != 2:
+                raise SystemExit(f"Expected both conditional {define} declarations in {name}; found {count}")
+    elif name == "README.md":
         updated, count = re.subn(
             rf"(?m)^(# Eye Break Reminder ){re.escape(old)}( — Windows 11 x64)(\r?)$",
             rf"\g<1>{new}\g<2>\g<3>",

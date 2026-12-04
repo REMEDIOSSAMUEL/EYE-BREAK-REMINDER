@@ -218,6 +218,20 @@ int publishWebContent(int target, int section, bool prepare) {
         std::wstring label;
         for (const auto& c : controls) {
             if (c.page != 2 || c.section != section) continue;
+            if (c.id == TRAY_PREVIEW) {
+                ensureTrayPreviewIcons();
+                if (trayPreviewOriginalData.empty()) trayPreviewOriginalData = tray::pngDataUri(originalTrayIcon());
+                if (trayPreviewNumberData.empty()) trayPreviewNumberData = tray::pngDataUri(trayPreviewNumber);
+                if (trayPreviewRingData.empty()) trayPreviewRingData = tray::pngDataUri(trayPreviewRing);
+                if (trayPreviewOriginalData.empty() || trayPreviewNumberData.empty() || trayPreviewRingData.empty()) {
+                    doc.text(L"Tray icon previews are temporarily unavailable.", L"hint");
+                } else {
+                    doc.iconPreview(trayPreviewOriginalData, L"Original icon", false);
+                    doc.iconPreview(trayPreviewNumberData, L"Numerical countdown", true);
+                    doc.iconPreview(trayPreviewRingData, L"Circular progress indicator", true);
+                }
+                continue;
+            }
             if (c.id == ABOUT_ICON || c.kind == Kind::Value) continue;
             const auto text = windowText(c.handle);
             if (c.kind == Kind::Heading || c.kind == Kind::Caption) label = text;
@@ -234,7 +248,7 @@ int publishWebContent(int target, int section, bool prepare) {
             editable = c.id != STARTUP && c.id != TRAY && c.id != UPDATE_CHECK &&
                        c.id != UPDATE_AUTO_CHECK && c.id != UPDATE_AUTO_DOWNLOAD;
 #endif
-            std::wstring accessibleLabel = label;
+            std::wstring accessibleLabel = c.id == TRAY_APPEARANCE ? L"System tray appearance" : label;
             if (c.id >= PERIOD_BASE && c.id < PERIOD_END && (c.id - PERIOD_BASE) % 10 < 9) {
                 const int index = c.id - PERIOD_BASE, day = index / 10, part = index % 10;
                 accessibleLabel = std::wstring(DAY_NAMES[day]) + L", period " +

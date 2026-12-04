@@ -2,11 +2,13 @@ param(
   [Parameter(Mandatory=$true)][string]$ExecutablePath,
   [string]$EvidenceDirectory='build/hotfix-user-object-evidence/soak',
   [ValidateRange(10,200)][int]$Cycles=120,
-  [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')][string]$ExpectedProductVersion='1.2.1',
+  [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')][string]$ExpectedProductVersion='1.2.1',
   [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth',
-  [switch]$PickerPersistenceProbe
+  [switch]$PickerPersistenceProbe,
+  [switch]$TrayAppearanceCoverage
 )
 $ErrorActionPreference='Stop'
+if($TrayAppearanceCoverage-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage is reserved for the v2.1.0 candidate.'}
 . (Join-Path $PSScriptRoot 'windows_resource_telemetry.ps1')
 . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1')
 [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
@@ -18,6 +20,16 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 public struct EBR_SOAK_RECT { public int Left,Top,Right,Bottom; }
+[System.Runtime.InteropServices.StructLayout(System.Runtime.InteropServices.LayoutKind.Sequential,CharSet=System.Runtime.InteropServices.CharSet.Unicode)]
+public struct EBR_SOAK_NOTIFYICONDATA {
+ public uint cbSize; public IntPtr hWnd; public uint uID; public uint uFlags; public uint uCallbackMessage; public IntPtr hIcon;
+ [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=128)] public string szTip;
+ public uint dwState; public uint dwStateMask;
+ [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=256)] public string szInfo;
+ public uint uTimeoutOrVersion;
+ [System.Runtime.InteropServices.MarshalAs(System.Runtime.InteropServices.UnmanagedType.ByValTStr,SizeConst=64)] public string szInfoTitle;
+ public uint dwInfoFlags; public Guid guidItem; public IntPtr hBalloonIcon;
+}
 public static class EBR_SOAK_NATIVE {
  public delegate bool EnumProc(IntPtr hwnd,IntPtr data);
  [DllImport("user32.dll")] private static extern bool EnumWindows(EnumProc callback,IntPtr data);
@@ -30,6 +42,7 @@ public static class EBR_SOAK_NATIVE {
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr GetParent(IntPtr hwnd);
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageW(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
  [DllImport("user32.dll",SetLastError=true)] public static extern bool PostMessageW(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp);
+ [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string name);
  [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] public static extern bool SetWindowTextW(IntPtr hwnd,string text);
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr SendMessageTimeoutW(IntPtr hwnd,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
  [DllImport("user32.dll",SetLastError=true)] public static extern bool IsWindow(IntPtr hwnd);
@@ -41,6 +54,7 @@ public static class EBR_SOAK_NATIVE {
  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr GetForegroundWindow();
  [DllImport("user32.dll",SetLastError=true)] public static extern bool GetWindowRect(IntPtr hwnd,out EBR_SOAK_RECT rect);
  [DllImport("user32.dll",SetLastError=true)] public static extern int GetGuiResources(IntPtr process,uint flags);
+ [DllImport("shell32.dll",CharSet=CharSet.Unicode,EntryPoint="Shell_NotifyIconW",SetLastError=true)] public static extern bool ShellNotifyIconW(uint message,ref EBR_SOAK_NOTIFYICONDATA data);
  public static string ClassName(IntPtr hwnd){StringBuilder b=new StringBuilder(256);GetClassNameW(hwnd,b,b.Capacity);return b.ToString();}
  public static string Text(IntPtr hwnd){StringBuilder b=new StringBuilder(512);GetWindowTextW(hwnd,b,b.Capacity);return b.ToString();}
  public static IntPtr FindWindow(int pid,string cls){IntPtr found=IntPtr.Zero;EnumProc cb=delegate(IntPtr h,IntPtr ignored){uint owner;GetWindowThreadProcessId(h,out owner);if(owner==(uint)pid&&IsWindowVisible(h)&&String.Equals(ClassName(h),cls,StringComparison.Ordinal)){found=h;return false;}return true;};EnumWindows(cb,IntPtr.Zero);GC.KeepAlive(cb);return found;}
@@ -56,7 +70,7 @@ $script:events=[Collections.Generic.List[object]]::new()
 $script:metrics=[Collections.Generic.List[object]]::new()
 $script:cycleRecords=[Collections.Generic.List[object]]::new()
 $script:screenshots=[Collections.Generic.List[string]]::new()
-$script:process=$null;$script:main=[IntPtr]::Zero;$script:ownedData=$false;$script:dataPath=$null
+$script:process=$null;$script:main=[IntPtr]::Zero;$script:ownedData=$false;$script:dataPath=$null;$script:trayAppearance=0;$script:trayAppearanceTelemetry=$null;$script:traySettingsScreenshotCaptured=$false
 $script:started=[Diagnostics.Stopwatch]::StartNew();$script:startUtc=[DateTime]::UtcNow
 function Add-Event([string]$Name,[string]$Status,$Details=$null){$script:events.Add([pscustomobject]@{Name=$Name;Status=$Status;Details=$Details;Utc=[DateTime]::UtcNow.ToString('o')})}
 function Check([bool]$ok,[string]$Name,$Details=$null){if($ok){Add-Event $Name 'PASS' $Details}else{Add-Event $Name 'FAIL' $Details}}
@@ -82,7 +96,7 @@ function Sample([int]$Cycle,[string]$Stage){
   ThreadCount=$proc.Threads.Count;DiagnosticSample=$diagnosticSample;ChildProcessCount=if($diagnosticSample){$childProcesses.Count}else{$null};ChildProcessNames=if($diagnosticSample){(@($childProcesses|ForEach-Object{$_.Name})-join ';')}else{$null};TcpConnectionCount=$tcpConnectionCount;UpdateStagingFileCount=$updateStagingFileCount
   WorkingSetBytes=$proc.WorkingSet64;PrivateBytes=$proc.PrivateMemorySize64;CpuTotalMilliseconds=$proc.TotalProcessorTime.TotalMilliseconds
   TopLevelWindows=[EBR_SOAK_NATIVE]::CountWindows($proc.Id,$null);BreakWindowCount=[EBR_SOAK_NATIVE]::CountWindows($proc.Id,'EyeBreakReminder.Break')
-  TimerStatus=(Status);TimerCountdown=(CountdownText);NotificationSetting='disabled in isolated soak fixture'
+  TimerStatus=(Status);TimerCountdown=(CountdownText);TrayAppearance=$script:trayAppearance;NotificationSetting='disabled in isolated soak fixture'
  }
  $script:metrics.Add($row);return $row
 }
@@ -108,7 +122,7 @@ function Capture([IntPtr]$Window,[string]$Name){
  $r=New-Object EBR_SOAK_RECT;if(-not [EBR_SOAK_NATIVE]::GetWindowRect($Window,[ref]$r)){return}
  $w=$r.Right-$r.Left;$h=$r.Bottom-$r.Top;if($w -lt 100 -or $h -lt 100){return}
  $bmp=[Drawing.Bitmap]::new($w,$h);$g=[Drawing.Graphics]::FromImage($bmp)
- try{$g.CopyFromScreen($r.Left,$r.Top,0,0,$bmp.Size);$file=Join-Path $EvidenceDirectory $Name;$bmp.Save($file,[Drawing.Imaging.ImageFormat]::Png);$script:screenshots.Add($file)}finally{$g.Dispose();$bmp.Dispose()}
+ try{$g.CopyFromScreen($r.Left,$r.Top,0,0,$bmp.Size);$file=Join-Path $EvidenceDirectory $Name;$bmp.Save($file,[Drawing.Imaging.ImageFormat]::Png);$script:screenshots.Add($file);return $true}finally{$g.Dispose();$bmp.Dispose()}
 }
 function Set-Theme([int]$Theme,[int]$Cycle){
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,12))){throw 'Settings navigation did not respond.'}
@@ -121,6 +135,53 @@ function Set-Theme([int]$Theme,[int]$Cycle){
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,10))){throw 'Timer navigation did not respond after theme change.'}
 }
 function Get-SavedSetting([string]$Key){$content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw;$match=[regex]::Match($content,"(?m)^$([regex]::Escape($Key))=(.*)$");if(-not $match.Success){return $null};return $match.Groups[1].Value}
+function Set-TrayAppearance([int]$Appearance,[int]$Cycle){
+ if(-not $TrayAppearanceCoverage){throw 'Tray appearance switching was requested outside the tray feature soak.'}
+ if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,12))){throw "Cycle $Cycle Settings navigation failed before tray appearance change."}
+ if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,134))){throw "Cycle $Cycle Appearance section failed before tray appearance change."}
+ if(-not $script:traySettingsScreenshotCaptured){Start-Sleep -Seconds 1;$script:traySettingsScreenshotCaptured=[bool](Capture $script:main 'tray-appearance-settings.png');if(-not $script:traySettingsScreenshotCaptured){throw 'The focused Settings appearance screenshot could not be captured.'}}
+ $combo=[EBR_SOAK_NATIVE]::ChildById($script:main,143);if($combo-eq[IntPtr]::Zero-or[EBR_SOAK_NATIVE]::ClassName($combo)-ne'ComboBox'){throw 'System tray appearance selector was not found.'}
+ [void][EBR_SOAK_NATIVE]::SendMessageW($combo,0x014E,[IntPtr]$Appearance,[IntPtr]::Zero)
+ $selected=[EBR_SOAK_NATIVE]::SendMessageW($combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero);if($selected.ToInt32()-ne$Appearance){throw "Tray appearance $Appearance could not be selected."}
+ [void][EBR_SOAK_NATIVE]::SendMessageW([EBR_SOAK_NATIVE]::GetParent($combo),0x0111,[IntPtr]((1-shl 16)-bor 143),$combo)
+ $saved=Get-SavedSetting 'trayAppearance';if($saved-cne[string]$Appearance){throw "Tray appearance $Appearance was not immediately persisted (saved '$saved')."}
+ $script:trayAppearance=$Appearance
+ Check $true "Cycle $Cycle saved tray appearance $Appearance" ([pscustomobject]@{TrayAppearance=$Appearance;SettingFileValue=$saved})
+ if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,10))){throw 'Timer navigation did not respond after tray appearance change.'}
+}
+function Simulate-TaskbarCreated([int]$Cycle){
+ $data=[EBR_SOAK_NOTIFYICONDATA]::new()
+ $data.cbSize=[uint32][Runtime.InteropServices.Marshal]::SizeOf([type][EBR_SOAK_NOTIFYICONDATA])
+ $data.hWnd=$script:main;$data.uID=1;$data.szTip='';$data.szInfo='';$data.szInfoTitle=''
+ $deleted=[EBR_SOAK_NATIVE]::ShellNotifyIconW(2,[ref]$data)
+ if(-not $deleted){throw "Cycle $Cycle could not remove only the isolated app tray icon before recreation simulation."}
+ $message=[EBR_SOAK_NATIVE]::RegisterWindowMessageW('TaskbarCreated')
+ if($message-lt0xC000){throw 'TaskbarCreated did not resolve to a registered Windows message.'}
+ $result=[IntPtr]::Zero
+ $sent=[EBR_SOAK_NATIVE]::SendMessageTimeoutW($script:main,$message,[IntPtr]::Zero,[IntPtr]::Zero,[uint32]2,[uint32]5000,[ref]$result)
+ if($sent-eq[IntPtr]::Zero){throw 'The isolated application did not process the TaskbarCreated recreation message.'}
+ Start-Sleep -Milliseconds 150
+ $readded=[EBR_SOAK_NATIVE]::ShellNotifyIconW(2,[ref]$data)
+ if(-not $readded){throw 'The app-scoped TaskbarCreated message did not restore the app tray registration.'}
+ $result=[IntPtr]::Zero
+ $sent=[EBR_SOAK_NATIVE]::SendMessageTimeoutW($script:main,$message,[IntPtr]::Zero,[IntPtr]::Zero,[uint32]2,[uint32]5000,[ref]$result)
+ if($sent-eq[IntPtr]::Zero){throw 'The isolated application did not restore its tray registration after the confirmation probe.'}
+ Check $true 'Application tray icon survives app-scoped TaskbarCreated recreation simulation' ([pscustomobject]@{Cycle=$Cycle;Simulation='Removed only the isolated HWND/uID icon, sent registered TaskbarCreated, verified NIM_ADD through a second delete, then re-added it';ExplorerTerminated=$false;ApplicationRunning=(-not$script:process.HasExited);TrayAppearance=$script:trayAppearance})
+}
+function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
+ $before=CountdownSeconds
+ if(-not [EBR_SOAK_NATIVE]::PostMessageW($script:main,0x0010,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'Closing to the tray could not be requested.'}
+ if(-not (Wait-Until {-not [EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'main-window-hidden-to-tray' $Cycle)){throw 'The main window did not hide to the notification area.'}
+ $cpuBefore=$script:process.TotalProcessorTime.TotalMilliseconds;$watch=[Diagnostics.Stopwatch]::StartNew();$sampleCount=0
+ while($watch.Elapsed.TotalSeconds-lt$Seconds){$wait=[math]::Min(5,$Seconds-$watch.Elapsed.TotalSeconds);Start-Sleep -Milliseconds ([int]($wait*1000));[void](Sample $Cycle ("hidden-tray-mode-{0}"-f$script:trayAppearance));$sampleCount++}
+ $script:process.Refresh();$cpuAfter=$script:process.TotalProcessorTime.TotalMilliseconds;$cpuPercent=[math]::Round(100*($cpuAfter-$cpuBefore)/(1000*[math]::Max(.001,$watch.Elapsed.TotalSeconds)),3)
+ $activate=[EBR_SOAK_NATIVE]::RegisterWindowMessageW('EyeBreakReminder.Activate.Native.1')
+ if(-not [EBR_SOAK_NATIVE]::PostMessageW($script:main,$activate,[IntPtr]::Zero,[IntPtr]::Zero)){throw 'The isolated test app could not restore from its tray-hidden state.'}
+ if(-not (Wait-Until {[EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'main-window-restored-from-tray' $Cycle)){throw 'The main window did not restore from the notification area.'}
+ $after=CountdownSeconds
+ Check ($sampleCount-ge4-and$after-ge0-and($before-lt0-or$after-lt$before)) 'Hidden tray countdown kept advancing during a real-duration observation' ([pscustomobject]@{TrayAppearance=$script:trayAppearance;Seconds=$watch.Elapsed.TotalSeconds;CountdownBefore=$before;CountdownAfter=$after;CpuPercentOfOneCore=$cpuPercent;Samples=$sampleCount})
+ return [pscustomobject]@{TrayAppearance=$script:trayAppearance;DurationSeconds=[math]::Round($watch.Elapsed.TotalSeconds,2);CpuPercentOfOneCore=$cpuPercent;Samples=$sampleCount;CountdownBefore=$before;CountdownAfter=$after}
+}
 function Read-AccentPreference([string]$ColorKey,[string]$CustomKey){
  $content=Get-Content -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Raw
  [pscustomobject]@{
@@ -223,7 +284,7 @@ try{
  if(Test-Path -LiteralPath $script:dataPath){throw "Refusing to overwrite existing test profile data: $script:dataPath"}
  if([EBR_SOAK_NATIVE]::FindWindowW('EyeBreakReminder.Native',$null)-ne[IntPtr]::Zero){throw 'Refusing to run alongside an existing application.'}
  [void][IO.Directory]::CreateDirectory($script:dataPath);$script:ownedData=$true
- $settings=@('workMinutes=1','breakSeconds=30','theme=2','breakModeColors=1','alarm=0','notifications=0','repeat=0','snooze=1','autoStart=1','startup=0','tray=0','restore=1','history=1','trayExplained=1')-join"`n"
+ $settings=@('workMinutes=1','breakSeconds=30','theme=2','breakModeColors=1','alarm=0','notifications=0','repeat=0','snooze=1','autoStart=1','startup=0','tray=1','restore=1','history=1','trayExplained=1','trayAppearance=0')-join"`n"
  if($settings.Contains("`r")){throw 'Test settings fixture must use LF-only newlines because the production settings reader parses raw bytes.'}
  [IO.File]::WriteAllText((Join-Path $script:dataPath 'settings.ini'),$settings,[Text.UTF8Encoding]::new($false))
  $script:process=Start-Process -FilePath $exe -WorkingDirectory (Split-Path -Parent $exe) -PassThru
@@ -233,8 +294,9 @@ try{
  $warm=@($script:metrics|Where-Object{$_.Stage -eq 'idle-baseline'}|ForEach-Object{[double]$_.UserObjects});$idleRange=[double](($warm|Measure-Object -Maximum).Maximum)-[double](($warm|Measure-Object -Minimum).Minimum)
  Add-Event 'Idle resource baseline captured' 'INFO' ([pscustomobject]@{Samples=$warm.Count;UserMinimum=($warm|Measure-Object -Minimum).Minimum;UserMaximum=($warm|Measure-Object -Maximum).Maximum;UserRange=$idleRange})
  $workControl=[EBR_SOAK_NATIVE]::ChildById($script:main,100);$breakControl=[EBR_SOAK_NATIVE]::ChildById($script:main,101);$workSetting=[EBR_SOAK_NATIVE]::Text($workControl).Trim();$breakSetting=[EBR_SOAK_NATIVE]::Text($breakControl).Trim()
- Check ($workSetting -eq '1' -and $breakSetting -eq '30') 'Isolated UI loaded the requested one-minute work and 30-second break settings' ([pscustomobject]@{WorkMinutes=$workSetting;BreakSeconds=$breakSetting;SettingsSHA256=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash})
- if($workSetting -ne '1' -or $breakSetting -ne '30'){throw "Test profile settings were not loaded through the application UI; work=$workSetting break=$breakSetting."}
+ $traySetting=if($ExpectedProductVersion-eq'2.1.0'){Get-SavedSetting 'trayAppearance'}else{$null};$trayDefaultValid=$ExpectedProductVersion-ne'2.1.0'-or$traySetting-eq'0'
+ Check ($workSetting -eq '1' -and $breakSetting -eq '30' -and $trayDefaultValid) 'Isolated UI loaded the one-minute work interval, 30-second break and applicable tray default' ([pscustomobject]@{WorkMinutes=$workSetting;BreakSeconds=$breakSetting;ExpectedProductVersion=$ExpectedProductVersion;TrayAppearance=$traySetting;SettingsSHA256=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash})
+ if($workSetting -ne '1' -or $breakSetting -ne '30' -or -not$trayDefaultValid){throw "Test profile settings were not loaded through the application UI; work=$workSetting break=$breakSetting tray=$traySetting."}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,21))){throw 'Timer reset button did not respond before the scheduled soak.'}
  $timerFile=Join-Path $script:dataPath 'timer.dat';$savedTimer=(Get-Content -LiteralPath $timerFile -Raw).Trim()-split'\s+'
  if($savedTimer.Count-ne 6 -or [math]::Abs([double]::Parse($savedTimer[3],[System.Globalization.CultureInfo]::InvariantCulture)-60.0)-gt 0.01){throw "Reset did not persist a 60-second work interval to timer.dat: $($savedTimer -join ' ')."}
@@ -244,12 +306,13 @@ try{
  Add-Event 'Real application countdown decreased after reset' 'PASS' ([pscustomobject]@{StartSeconds=$countdownStart;ObservedSeconds=(CountdownSeconds);SavedDurationSeconds=$savedTimer[3];Mode='Unaccelerated production executable'})
  $cycleLimit=if($PickerPersistenceProbe){4}else{$Cycles}
  for($i=1;$i-le$cycleLimit;$i++){
+  if($TrayAppearanceCoverage){$appearance=if($i-le10){0}elseif($i-le55){1}elseif($i-le100){2}elseif($i%2-eq1){1}else{2};if($appearance-ne$script:trayAppearance){Set-TrayAppearance $appearance $i}}
   $before=Sample $i 'before-break-window'
   $window=Wait-Break 105 $i
   $opened=[EBR_SOAK_NATIVE]::CountWindows($script:process.Id,'EyeBreakReminder.Break')
   if($opened-ne 1){throw "Cycle $i expected one break window; got $opened."}
   $open=Sample $i 'break-window-open'
-  if($i-eq 1 -or $i-eq [math]::Ceiling($Cycles/2) -or $i-eq $Cycles){Capture $window ("break-window-cycle-{0:D4}.png"-f$i)}
+  if($i-eq 1 -or $i-eq [math]::Ceiling($Cycles/2) -or $i-eq $Cycles){[void](Capture $window ("break-window-cycle-{0:D4}.png"-f$i))}
   if($i%30-eq 0){
    $window=Snooze-Window $window $i
    $window=Snooze-Window $window $i
@@ -260,7 +323,7 @@ try{
    Act-On-Break $window $action $i;$windowCount=1
   }
   Start-Sleep -Milliseconds 300;$after=Sample $i 'after-break-closed'
-  $row=[pscustomobject]@{Cycle=$i;Action=$action;BreakWindowsOpened=$windowCount;UserBefore=$before.UserObjects;UserDuring=$open.UserObjects;UserAfter=$after.UserObjects;GdiBefore=$before.GdiObjects;GdiDuring=$open.GdiObjects;GdiAfter=$after.GdiObjects;HandlesBefore=$before.HandleCount;HandlesAfter=$after.HandleCount;PrivateBytesAfter=$after.PrivateBytes;WorkingSetAfter=$after.WorkingSetBytes;CpuMsAfter=$after.CpuTotalMilliseconds;WindowsAfter=$after.TopLevelWindows;BreakWindowsAfter=$after.BreakWindowCount;StatusAfter=$after.TimerStatus;ElapsedSeconds=$after.ElapsedSeconds}
+  $row=[pscustomobject]@{Cycle=$i;TrayAppearance=$script:trayAppearance;Action=$action;BreakWindowsOpened=$windowCount;UserBefore=$before.UserObjects;UserDuring=$open.UserObjects;UserAfter=$after.UserObjects;GdiBefore=$before.GdiObjects;GdiDuring=$open.GdiObjects;GdiAfter=$after.GdiObjects;HandlesBefore=$before.HandleCount;HandlesAfter=$after.HandleCount;PrivateBytesAfter=$after.PrivateBytes;WorkingSetAfter=$after.WorkingSetBytes;CpuMsAfter=$after.CpuTotalMilliseconds;WindowsAfter=$after.TopLevelWindows;BreakWindowsAfter=$after.BreakWindowCount;StatusAfter=$after.TimerStatus;ElapsedSeconds=$after.ElapsedSeconds}
   $script:cycleRecords.Add($row);Check ($after.BreakWindowCount-eq 0 -and $after.TimerStatus-match'Running') "Cycle $i reminder window closed and work resumed" $row
   if($i%20-eq 0){Set-Theme (($i/20)%5) $i}
   if($i-le100){Invoke-PickerOperation $i}
@@ -274,6 +337,10 @@ try{
    Check $true "Cycle $i pause and resume preserved timer operation"
   }
   if($i%10-eq 0){Write-Output ("{0}/{1} scheduled cycles; USER={2}; GDI={3}; handles={4}; elapsed={5}"-f$i,$Cycles,$after.UserObjects,$after.GdiObjects,$after.HandleCount,$script:started.Elapsed.ToString('hh\:mm\:ss'))}
+ }
+ if($TrayAppearanceCoverage){
+  $originalCycles=@($script:cycleRecords|Where-Object{$_.TrayAppearance-eq0}).Count;$numericalCycles=@($script:cycleRecords|Where-Object{$_.TrayAppearance-eq1}).Count;$circularCycles=@($script:cycleRecords|Where-Object{$_.TrayAppearance-eq2}).Count
+  Check ($originalCycles-ge10-and$numericalCycles-ge40-and$circularCycles-ge40) 'Mandatory soak exercised Original, Numerical and Circular modes plus repeated switching' ([pscustomobject]@{OriginalCycles=$originalCycles;NumericalCycles=$numericalCycles;CircularCycles=$circularCycles;RapidSwitchCycles=10})
  }
  if($PickerPersistenceProbe){
   $script:result=[pscustomobject]@{Version=$ExpectedProductVersion;SHA256=$hash;Mode='Focused picker persistence';CompletedCycles=$script:cycleRecords.Count;DurationSeconds=[math]::Round($script:started.Elapsed.TotalSeconds,1);Events=@();Pass=0;Fail=0;NotTested=0}
@@ -293,6 +360,14 @@ try{
  Check ($handleDrift-le5-and$handles.SlopePerCycle-le0.15) 'Process-handle trend has no sustained growth across the combined soak' ([pscustomobject]@{Trend=$handles;AllowedMedianDrift=5;AllowedSlopePerCycle=0.15})
  Check ($privateDrift-le4194304-and$private.SlopePerCycle-le65536) 'Private-byte trend remains bounded across the combined soak' ([pscustomobject]@{Trend=$private;AllowedMedianDrift=4194304;AllowedSlopePerCycle=65536})
  Check ($workingDrift-le20971520-and$working.SlopePerCycle-le262144) 'Working-set trend remains bounded across the combined soak' ([pscustomobject]@{Trend=$working;AllowedMedianDrift=20971520;AllowedSlopePerCycle=262144})
+ if($TrayAppearanceCoverage){
+  Set-TrayAppearance 0 ($Cycles+1);$originalHidden=Measure-HiddenTray 20 ($Cycles+1)
+  Set-TrayAppearance 1 ($Cycles+2);$numericalHidden=Measure-HiddenTray 20 ($Cycles+2)
+  Set-TrayAppearance 2 ($Cycles+3);$circularHidden=Measure-HiddenTray 20 ($Cycles+3)
+   Simulate-TaskbarCreated ($Cycles+4)
+  $script:trayAppearanceTelemetry=[pscustomobject]@{OriginalHidden=$originalHidden;NumericalHidden=$numericalHidden;CircularHidden=$circularHidden;Comparison='real-duration hidden-window samples from the same isolated process'}
+  Add-Event 'Hidden CPU activity compared across all three tray modes' 'INFO' $script:trayAppearanceTelemetry
+ }
  Add-Event 'Picker and window interaction coverage' 'INFO' ([pscustomobject]@{PickerOperations=@($script:events|Where-Object{$_.Name-match'picker (OK|Cancel)'}).Count;PickerOK=@($script:events|Where-Object{$_.Name-match'picker OK'}).Count;PickerCancel=@($script:events|Where-Object{$_.Name-match'picker Cancel'}).Count;MinimizeRestoreCycles=[int][math]::Floor($Cycles/10);ReminderCycles=$script:cycleRecords.Count})
  # Deliberately terminate only the owned test app during a break and verify its documented fresh-work restart behavior.
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,22))){throw 'Active-break restart probe could not start a manual break.'}
@@ -302,7 +377,7 @@ try{
  $restored=$opened -and (Wait-Until {(Status)-match'Running' -and (BreakWindow)-eq[IntPtr]::Zero} 10 'restart-fresh-work' ($Cycles+1))
  $settingsPreserved=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash -ceq $settingsHashBeforeRestart
  Check ($restored -and $settingsPreserved) 'Restart during an active break restores work state and preserves settings without replaying a break' ([pscustomobject]@{OldPid=$oldPid;NewPid=$script:process.Id;Status=if($script:main-ne[IntPtr]::Zero){Status}else{''};BreakWindowCount=[EBR_SOAK_NATIVE]::CountWindows($script:process.Id,'EyeBreakReminder.Break');SettingsPreserved=$settingsPreserved;SettingsSHA256=$settingsHashBeforeRestart})
- $script:result=[pscustomobject]@{Application='Eye Break Reminder';Test='Comparative scheduled break-window soak';Version=$ExpectedProductVersion;SHA256=$hash;ExpectedBehavior=$ExpectedResourceBehavior;Mode='Scheduled real timer';RequestedCycles=$Cycles;CompletedCycles=$script:cycleRecords.Count;BreakWindowsCreated=($script:cycleRecords|Measure-Object BreakWindowsOpened -Sum).Sum;DurationSeconds=[math]::Round($script:started.Elapsed.TotalSeconds,1);Environment=[pscustomobject]@{OS=(Get-CimInstance Win32_OperatingSystem).Caption;OSVersion=[Environment]::OSVersion.VersionString;OSArchitecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();ProcessArchitecture=[Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString();Interactive=[Environment]::UserInteractive;Runner=$env:RUNNER_ENVIRONMENT};IdleUserRange=$idleRange;UserObjects=$user;GdiObjects=$gdi;Handles=$handles;PrivateBytes=$private;WorkingSet=$working;ThreadCountSummary=(SummaryFromMetrics 'threads' 'ThreadCount');DiagnosticSamples=$diagnosticRows.Count;DiagnosticTelemetryComplete=($incompleteDiagnosticRows.Count-eq0);Screenshots=$script:screenshots.ToArray();MetricSamples=$script:metrics.Count;Events=$script:events.ToArray();Cycles=$script:cycleRecords.ToArray();Pass=(@($script:events|Where-Object{$_.Status -eq 'PASS'}).Count);Fail=(@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count);NotTested=(@($script:events|Where-Object{$_.Status -eq 'NOT TESTED'}).Count);CompletedUtc=[DateTime]::UtcNow.ToString('o')}
+ $script:result=[pscustomobject]@{Application='Eye Break Reminder';Test='Comparative scheduled break-window soak';Version=$ExpectedProductVersion;SHA256=$hash;ExpectedBehavior=$ExpectedResourceBehavior;Mode=if($TrayAppearanceCoverage){'Scheduled real timer; Original/Numerical/Circular tray coverage'}else{'Scheduled real timer'};TrayAppearanceTelemetry=$script:trayAppearanceTelemetry;RequestedCycles=$Cycles;CompletedCycles=$script:cycleRecords.Count;BreakWindowsCreated=($script:cycleRecords|Measure-Object BreakWindowsOpened -Sum).Sum;DurationSeconds=[math]::Round($script:started.Elapsed.TotalSeconds,1);Environment=[pscustomobject]@{OS=(Get-CimInstance Win32_OperatingSystem).Caption;OSVersion=[Environment]::OSVersion.VersionString;OSArchitecture=[Runtime.InteropServices.RuntimeInformation]::OSArchitecture.ToString();ProcessArchitecture=[Runtime.InteropServices.RuntimeInformation]::ProcessArchitecture.ToString();Interactive=[Environment]::UserInteractive;Runner=$env:RUNNER_ENVIRONMENT};IdleUserRange=$idleRange;UserObjects=$user;GdiObjects=$gdi;Handles=$handles;PrivateBytes=$private;WorkingSet=$working;ThreadCountSummary=(SummaryFromMetrics 'threads' 'ThreadCount');DiagnosticSamples=$diagnosticRows.Count;DiagnosticTelemetryComplete=($incompleteDiagnosticRows.Count-eq0);Screenshots=$script:screenshots.ToArray();MetricSamples=$script:metrics.Count;Events=$script:events.ToArray();Cycles=$script:cycleRecords.ToArray();Pass=(@($script:events|Where-Object{$_.Status -eq 'PASS'}).Count);Fail=(@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count);NotTested=(@($script:events|Where-Object{$_.Status -eq 'NOT TESTED'}).Count);CompletedUtc=[DateTime]::UtcNow.ToString('o')}
 }catch{Add-Event 'Resource soak runner' 'FAIL' $_.Exception.ToString()}
 finally{
 $script:processStopped=$true
