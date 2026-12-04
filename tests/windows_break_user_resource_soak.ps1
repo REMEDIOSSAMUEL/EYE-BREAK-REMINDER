@@ -111,12 +111,13 @@ function Sample([int]$Cycle,[string]$Stage){
  }
  $script:metrics.Add($row);return $row
 }
-function Wait-Until([scriptblock]$Condition,[int]$Timeout,[string]$Stage,[int]$Cycle){
+function Wait-Until([scriptblock]$Condition,[int]$Timeout,[string]$Stage,[int]$Cycle,[int]$PollMilliseconds=200){
  $watch=[Diagnostics.Stopwatch]::StartNew();$nextSample=0
  while($watch.Elapsed.TotalSeconds -lt $Timeout){
   if(& $Condition){return $true}
   if($watch.Elapsed.TotalSeconds -ge $nextSample){[void](Sample $Cycle $Stage);$nextSample=$watch.Elapsed.TotalSeconds+5}
-  Start-Sleep -Milliseconds 200
+  # Slow this cross-process polling to avoid starving the low-priority WM_TIMER; keep the same strict eight-second assertion.
+  Start-Sleep -Milliseconds $PollMilliseconds
  }
  return $false
 }
@@ -187,7 +188,7 @@ function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
  if(-not[EBR_SOAK_NATIVE]::Click($reset)){throw "Cycle $Cycle could not reset the synthetic work interval before hidden-tray measurement."}
  if(-not(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-ge55 -and (CountdownSeconds)-le60} 5 'hidden-tray-work-interval-reset' $Cycle)){throw "Cycle $Cycle did not start a fresh running work interval before hidden-tray measurement; status=$(Status), countdown=$(CountdownText)."}
  $resetStart=CountdownSeconds
- $decreased=Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 8 'hidden-tray-work-countdown-decreasing' $Cycle
+ $decreased=Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 8 'hidden-tray-work-countdown-decreasing' $Cycle 1000
  if(-not$decreased){
   $beforeDiagnostic=CountdownSeconds;$posted=[EBR_SOAK_NATIVE]::PostMessageW($script:main,0x0113,[IntPtr]1,[IntPtr]::Zero)
   $forcedRefresh=$posted-and(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-lt$resetStart} 3 'diagnostic-render-timer-message' $Cycle)
