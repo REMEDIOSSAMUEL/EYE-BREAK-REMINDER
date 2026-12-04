@@ -19,6 +19,7 @@ jobs:
           repository: ${{ github.repository }}
           run-id: '47349784245'
           github-token: ${{ github.token }}
+          merge-multiple: true
           path: frozen
       - name: Verify frozen bytes and exercise TaskbarCreated and active break restart
         shell: pwsh
