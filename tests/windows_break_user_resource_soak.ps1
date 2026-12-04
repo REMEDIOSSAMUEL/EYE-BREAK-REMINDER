@@ -78,6 +78,13 @@ function Check([bool]$ok,[string]$Name,$Details=$null){if($ok){Add-Event $Name '
 function Status(){ $h=[EBR_SOAK_NATIVE]::ChildById($script:main,41);if($h -eq [IntPtr]::Zero){return ''};return [EBR_SOAK_NATIVE]::Text($h) }
 function CountdownText(){ $h=[EBR_SOAK_NATIVE]::ChildById($script:main,40);if($h -eq [IntPtr]::Zero){return ''};return [EBR_SOAK_NATIVE]::Text($h).Trim() }
 function CountdownSeconds(){ $m=[regex]::Match((CountdownText),'^(\d+):(\d{2})$');if(-not $m.Success){return -1};return ([int]$m.Groups[1].Value*60)+[int]$m.Groups[2].Value }
+function TimerPageState(){
+ $timerNav=[EBR_SOAK_NATIVE]::ChildById($script:main,10);$settingsNav=[EBR_SOAK_NATIVE]::ChildById($script:main,12);$reset=[EBR_SOAK_NATIVE]::ChildById($script:main,21);$countdown=[EBR_SOAK_NATIVE]::ChildById($script:main,40)
+ $timerSelected=$timerNav-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::SendMessageW($timerNav,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()-eq1
+ $settingsSelected=$settingsNav-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::SendMessageW($settingsNav,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()-eq1
+ return [pscustomobject]@{TimerSelected=$timerSelected;SettingsSelected=$settingsSelected;ResetVisible=$reset-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($reset);CountdownVisible=$countdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($countdown);Countdown=CountdownText}
+}
+function TimerPageActive(){ $s=TimerPageState;return ($s.TimerSelected-and-not$s.SettingsSelected-and$s.ResetVisible-and$s.CountdownVisible) }
 function BreakWindow(){[EBR_SOAK_NATIVE]::FindWindow($script:process.Id,'EyeBreakReminder.Break')}
 function Sample([int]$Cycle,[string]$Stage){
  $script:process.Refresh();if($script:process.HasExited){throw 'Application exited during soak.'}
@@ -148,8 +155,7 @@ function Set-TrayAppearance([int]$Appearance,[int]$Cycle){
  $script:trayAppearance=$Appearance
  Check $true "Cycle $Cycle saved tray appearance $Appearance" ([pscustomobject]@{TrayAppearance=$Appearance;SettingFileValue=$saved})
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,10))){throw 'Timer navigation did not respond after tray appearance change.'}
- $timerReset=[EBR_SOAK_NATIVE]::ChildById($script:main,21);$timerCountdown=[EBR_SOAK_NATIVE]::ChildById($script:main,40)
- if(-not(Wait-Until {$timerReset-ne[IntPtr]::Zero-and$timerCountdown-ne[IntPtr]::Zero-and[EBR_SOAK_NATIVE]::IsWindowVisible($timerReset)-and[EBR_SOAK_NATIVE]::IsWindowVisible($timerCountdown)} 10 'tray-appearance-timer-page-ready' $Cycle)){throw "Cycle $Cycle timer-page transition did not finish after selecting the tray appearance; resetVisible=$([EBR_SOAK_NATIVE]::IsWindowVisible($timerReset)), countdownVisible=$([EBR_SOAK_NATIVE]::IsWindowVisible($timerCountdown))."}
+ if(-not(Wait-Until {TimerPageActive} 10 'tray-appearance-timer-page-ready' $Cycle)){throw "Cycle $Cycle timer-page transition did not finish after selecting the tray appearance; state=$(ConvertTo-Json (TimerPageState) -Compress), status=$(Status)."}
 }
 function Simulate-TaskbarCreated([int]$Cycle){
  $data=[EBR_SOAK_NOTIFYICONDATA]::new()
@@ -171,6 +177,7 @@ function Simulate-TaskbarCreated([int]$Cycle){
  Check $true 'Application tray icon survives app-scoped TaskbarCreated recreation simulation' ([pscustomobject]@{Cycle=$Cycle;Simulation='Removed only the isolated HWND/uID icon, sent registered TaskbarCreated, verified NIM_ADD through a second delete, then re-added it';ExplorerTerminated=$false;ApplicationRunning=(-not$script:process.HasExited);TrayAppearance=$script:trayAppearance})
 }
 function Measure-HiddenTray([int]$Seconds,[int]$Cycle){
+ if(-not(TimerPageActive)){throw "Cycle $Cycle hidden-tray measurement requires the Timer page to be selected; state=$(ConvertTo-Json (TimerPageState) -Compress), status=$(Status)."}
  $reset=[EBR_SOAK_NATIVE]::ChildById($script:main,21)
  if(-not[EBR_SOAK_NATIVE]::Click($reset)){throw "Cycle $Cycle could not reset the synthetic work interval before hidden-tray measurement."}
  if(-not(Wait-Until {(Status)-match'^Running' -and (CountdownSeconds)-ge55 -and (CountdownSeconds)-le60} 5 'hidden-tray-work-interval-reset' $Cycle)){throw "Cycle $Cycle did not start a fresh running work interval before hidden-tray measurement; status=$(Status), countdown=$(CountdownText)."}
