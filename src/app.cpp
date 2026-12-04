@@ -1525,6 +1525,7 @@ public:
   refreshDisplays();
   buildSection=4;label(L"Appearance",Kind::Heading);combo(L"Theme",THEME,{L"Follow Windows Theme",L"Light",L"Dark",L"High Contrast Dark",L"High Contrast Light"},settings.theme);
   combo(L"System tray appearance",TRAY_APPEARANCE,{L"Original icon (Default)",L"Numerical countdown",L"Circular progress indicator"},settings.trayAppearance);
+  update_accessibility::attach(find(TRAY_APPEARANCE),update_accessibility::Kind::NamedComboBox,false,L"System tray appearance");
   hint(L"Original keeps the existing tray icon and is the default.",true);
   hint(L"Numerical shows rounded-up minutes; its tooltip shows exact seconds.",true);
   hint(L"Circular progress follows the current timer.",true);

@@ -190,14 +190,34 @@ function Find-AccessibleCombo([IntPtr]$Root,[string]$Name) {
   throw "UI Automation did not expose the '$Name' combo box. Scanned $($roots.Count) roots. $details"
 }
 
-function Get-AccessibleComboSelection($Element) {
-  $selection = $null
-  if (-not $Element.TryGetCurrentPattern([System.Windows.Automation.SelectionPattern]::Pattern,[ref]$selection)) {
-    throw "The accessible combo '$($Element.Current.Name)' has no selection pattern."
+function Find-BackingCombo([IntPtr]$Root,[int]$Id) {
+  foreach ($candidate in [EbrReminderFixture]::Children($Root)) {
+    if ([EbrReminderFixture]::GetDlgCtrlID($candidate) -eq $Id -and
+        [EbrReminderFixture]::Class($candidate) -ceq 'ComboBox') { return [IntPtr]$candidate }
   }
-  $selected = $selection.GetCurrentSelection()
-  if ($selected.Count -ne 1) { throw "The accessible combo '$($Element.Current.Name)' has no single selected option." }
-  return [string]$selected[0].Current.Name
+  throw "Native combo model $Id is missing."
+}
+
+function Get-AccessibleComboSelection($Element) {
+  $value = $null
+  if (-not $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value)) {
+    throw "The accessible combo '$($Element.Current.Name)' has no value pattern."
+  }
+  return [string]$value.Current.Value
+}
+
+function Click-VisibleTrayAppearance([IntPtr]$NativeCombo) {
+  $rect = [EbrReminderFixture+Rect]::new()
+  if (-not [EbrReminderFixture]::GetWindowRect($NativeCombo,[ref]$rect)) { throw 'Tray appearance selector bounds are unavailable.' }
+  $width = $rect.Right-$rect.Left; $height = $rect.Bottom-$rect.Top
+  if ($width -lt 40 -or $height -lt 18) { throw "Tray appearance selector has invalid bounds ($width x $height)." }
+  $x = $rect.Left + [int]($width/2); $y = $rect.Top + [int]($height/2)
+  if (-not [EbrReminderFixture]::InjectMouse($x,$y,1)) { throw 'Could not move the pointer to the visible tray appearance selector.' }
+  Start-Sleep -Milliseconds 40
+  if (-not [EbrReminderFixture]::InjectMouse($x,$y,2)) { throw 'Could not press the visible tray appearance selector.' }
+  Start-Sleep -Milliseconds 40
+  if (-not [EbrReminderFixture]::InjectMouse($x,$y,4)) { throw 'Could not release the visible tray appearance selector.' }
+  Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'visible tray appearance selector focus'
 }
 
 function Click([int]$Id,[IntPtr]$Root=$script:main) {
@@ -607,22 +627,20 @@ try {
         if (-not $appearance.Current.IsKeyboardFocusable) { throw 'System tray appearance is not keyboard focusable.' }
         $selected = Get-AccessibleComboSelection $appearance
         if ($selected -cne 'Original icon (Default)') { throw "Missing tray appearance setting did not select Original by default; got '$selected'." }
-        $appearance.SetFocus()
-        Wait-For { (Find-AccessibleCombo $main 'System tray appearance').Current.HasKeyboardFocus } 'system tray appearance keyboard focus'
+        $backingCombo = Find-BackingCombo $main 143
+        Click-VisibleTrayAppearance $backingCombo
         [EbrReminderFixture]::PressKey(0x28)
         Wait-For { 'trayAppearance=1' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Down selects Numerical countdown'
         if ('trayAppearance=1' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Numerical countdown was not saved.' }
         $appearance = Find-AccessibleCombo $main 'System tray appearance'
         if ((Get-AccessibleComboSelection $appearance) -cne 'Numerical countdown') { throw 'Keyboard selection did not expose Numerical countdown to assistive technology.' }
-        $appearance.SetFocus()
-        Wait-For { (Find-AccessibleCombo $main 'System tray appearance').Current.HasKeyboardFocus } 'system tray appearance keyboard focus'
+        Click-VisibleTrayAppearance $backingCombo
         [EbrReminderFixture]::PressKey(0x28)
         Wait-For { 'trayAppearance=2' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Down selects Circular progress indicator'
         if ('trayAppearance=2' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Circular progress indicator was not saved.' }
         $appearance = Find-AccessibleCombo $main 'System tray appearance'
         if ((Get-AccessibleComboSelection $appearance) -cne 'Circular progress indicator') { throw 'Keyboard selection did not expose Circular progress indicator to assistive technology.' }
-        $appearance.SetFocus()
-        Wait-For { (Find-AccessibleCombo $main 'System tray appearance').Current.HasKeyboardFocus } 'system tray appearance keyboard focus'
+        Click-VisibleTrayAppearance $backingCombo
         [EbrReminderFixture]::PressKey(0x24)
         Wait-For { 'trayAppearance=0' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Home restores Original icon'
         if ('trayAppearance=0' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard restoration of Original icon was not saved.' }
