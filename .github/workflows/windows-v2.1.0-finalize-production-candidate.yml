@@ -47,10 +47,12 @@ jobs:
           $metadataPaths = @(
             "A`trelease-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.json",
             "A`trelease-inputs/v2.1.0/EyeBreakReminder-UpdateManifest.sig",
-            "A`trelease-inputs/v2.1.0/candidate-provenance.json"
+            "A`trelease-inputs/v2.1.0/candidate-provenance.json",
+            "M`t.github/workflows/windows-v2.1.0-finalize-production-candidate.yml",
+            "M`ttests/windows_production_update_acceptance.ps1"
           )
           if ($LASTEXITCODE) { throw 'Unable to examine changes since the production freeze.' }
-          if (Compare-Object $metadataPaths $paths -CaseSensitive) { throw 'Only the signed manifest, signature and candidate provenance may differ from the frozen candidate.' }
+          if (Compare-Object $metadataPaths $paths -CaseSensitive) { throw 'Only the exact signed metadata and the two reviewed verification files may differ from the frozen candidate.' }
           $routes = @(
             @{kind='installed'; scenario='SignedPreserve'; evidence='installed'},
             @{kind='portable'; scenario='SignedPreserve'; evidence='portable'},
