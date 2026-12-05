@@ -2521,11 +2521,9 @@ public:
    if(interval==renderTimerInterval)return;
    if(renderTimerInterval){KillTimer(main,RENDER);renderTimerInterval=0;}
 #ifdef EYEBREAK_TEST_BUILD
-   const bool suppressRender=updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_NO_RENDER_TIMER");
-#else
-   constexpr bool suppressRender=false;
+   if(updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_NO_RENDER_TIMER"))interval=0;
 #endif
-   if(interval&&!suppressRender&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
+   if(interval&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
    if(engine)schedule(false);
   }
  void observeEnvironment(bool force=false,bool accountIdleBoundary=true){
@@ -2803,7 +2801,8 @@ public:
    case WM_ERASEBKGND:return 1;
    case WM_DRAWITEM:{
     auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);
-    if(draw&&draw->CtlID==ABOUT_ICON){
+    if(!draw)return FALSE;
+    if(draw->CtlID==ABOUT_ICON){
      const RECT& rect=draw->rcItem;
       const int size=std::max(1,std::min(a.px(34),int(rect.bottom-rect.top)-a.px(2)));
      FillRect(draw->hDC,&rect,a.formCardBrush);

@@ -146,7 +146,7 @@ public:
  void stop(){playing=false;if(device){waveOutReset(device);if(prepared)waveOutUnprepareHeader(device,&header,sizeof(header));waveOutClose(device);device=nullptr;}prepared=false;pcm.clear();header={};if(changed)changed();}
  bool play(const Settings&s,bool isPreview=false){
   stop();preview=isPreview;if(!s.alarm&&!preview)return true;
-  auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(101+s.sound),RT_RCDATA);if(!resource)return false;auto loaded=LoadResource(nullptr,resource);auto bytes=static_cast<const BYTE*>(LockResource(loaded));DWORD length=SizeofResource(nullptr,resource);
+  auto resource=FindResourceW(nullptr,MAKEINTRESOURCEW(101+s.sound),RT_RCDATA);if(!resource)return false;auto loaded=LoadResource(nullptr,resource);if(!loaded)return false;auto bytes=static_cast<const BYTE*>(LockResource(loaded));DWORD length=SizeofResource(nullptr,resource);
   if(!bytes||length<44||memcmp(bytes,"RIFF",4)||memcmp(bytes+8,"WAVE",4))return false;
   WAVEFORMATEX format{};const BYTE*data=nullptr;DWORD dataSize=0;
   for(DWORD p=12;p+8<=length;){DWORD n=0;memcpy(&n,bytes+p+4,4);if(n>length-p-8)return false;
