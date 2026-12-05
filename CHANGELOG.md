@@ -3,7 +3,9 @@
 ## Unreleased maintenance
 
 - Preserve earlier settings and timer recovery copies, and retry failed settings and history writes.
-- Keep update-check results in process-owned state and recover a missed completion notification at the next checkpoint.
+- Keep update-check results in process-owned state and recover a missed completion notification through the scheduler.
+- Refresh a visible countdown if the regular Windows render timer stops delivering ticks, and join the scheduler before releasing its resources.
+- Stage setup's executable before replacing the live image and return a failure when replacement is blocked.
 
 ## 2.1.0 — Live Tray Countdown
 

@@ -2,6 +2,18 @@
 
 Assessment date 2026-12-05. Repository `REMEDIOSSAMUEL/EYE-BREAK-REMINDER`. The isolated local branch is `security/v2.1.0-assessment`.
 
+## Maintenance validation follow-up
+
+**NO-GO for production publication.** The assessment found no Critical or High security issue. The original Low updater message defect and a second Low missing-owner-draw payload defect have branch fixes. The published setup's false-success result on a locked payload was reproduced and classified Medium. The corrected setup returned an error in disposable CI, preserved the published payload and data, and successfully replaced it after lock release. The countdown stall reproduced after native restoration and the restore fix passed a focused test and 250-cycle desktop soak. Full 24-hour client-desktop coverage, the outstanding fault cases, and separately authorized production signing remain open. [Follow-up test results](SECURITY-TEST-RESULTS.md#maintenance-validation-follow-up)
+
+The rest of this report preserves the initial assessment and its historical run status. [Follow-up changes](REMEDIATION-LOG.md#follow-up-commits)
+
+### Supply chain and rebuild verification
+
+The pin remains x86 Unicode NSIS 3.11. NSIS 3.12 added a temporary-directory security fix for installers running as SYSTEM. Eye Break Reminder ships a per-user installer which requests user execution. This assessment covered that supported use and did not test a SYSTEM deployment. The upstream issue is a reason to requalify the builder before supporting an elevated route. [NSIS release notes](https://nsis.sourceforge.io/Docs/AppendixF.html#v3.12-rl)
+
+The hosted package was independently verified after download. Local reproducibility holds when the compiler, SDK, source bytes and checkout path match. On the same local toolchain, changing the checkout path changed MSVC anonymous-namespace type metadata and PE digests, while the machine code and resource sections matched. Two independent output builds from the same clean source path produced identical standalone bytes. No cross-toolchain or path-independent reproducibility has been demonstrated.
+
 ## Executive assessment
 
 The published release has one confirmed local window-message trust defect assessed as Low and three Medium stability findings. Two Medium findings concern user data preservation. The third is a stale visible countdown observed after prolonged operation on the exact published executable. No Critical or High finding was confirmed. There is no evidence from this assessment requiring an urgent security hotfix. A maintenance release should carry the branch corrections after disposable Windows runtime validation. The late countdown stall remains open.

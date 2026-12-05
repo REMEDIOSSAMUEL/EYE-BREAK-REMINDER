@@ -74,3 +74,64 @@ Local assessment build only, product version `2.1.0`. Built from the code commit
 | BLOCKED | Actual sleep/resume, sign-in recovery and native ARM64 or physical display checks | Hardware/environment unavailable for disposable testing. Host power/session actions were prohibited. Logical sleep, time, schedule and wake transitions passed existing deterministic tests. |
 | NOT TESTED | Candidate disk-full simulation, payload-transfer cancellation/disconnection, alternate certificate trust paths, cross-process message fuzzing and updater pathname race behavior | Existing tests covered malformed metadata, signature rejection, version bounds, digest operations and restricted URLs. These independent scenarios require additional fixture or GUI work. |
 | NOT TESTED | Future-day expiry monitoring, independent reproducible rebuild, exhaustive advisory inventory and SBOM | Assessed the manifest window and selected dependencies with available evidence. No future state or assurance claim was made. |
+
+## Maintenance validation follow-up
+
+The current validation build and hosted pipeline use `f3e02ce1cb9b2787968c5722e740d8954073e8c6`. The branch was pushed to the existing public repository for standard GitHub-hosted Windows Server 2025 x64 virtual machines. These VMs are disposable. The desktop tests require an active Explorer shell and an empty Eye Break Reminder profile. The laptop's installed app and profile were untouched.
+
+### Confirmed local and hosted results
+
+| Status | Coverage | Evidence |
+| --- | --- | --- |
+| PASS | Deterministic countdown and engine | `make windows-test` ran 16,576 assertions, including 6,000 new assertions across 1,000 break cycles. The four runs each exercised 250 cycles, both clock speeds, alternating missed and healthy render ticks, and disabled fallback while hidden. This covers the design gap independently of the historic desktop reproduction. |
+| PASS | Core ASan and focused Windows suites | MSVC `/fsanitize=address` ran 16,576 core assertions. Local suites also passed 81 statistics, 102 metadata, 302 tray and 21 Windows storage assertions. Windows CNG verified 11 signature cases and the original public v2.1.0 manifest. Production URL policy passed eight checks. |
+| PASS | Static analysis executed and repeated | MSVC `/analyze:only` on the production WebView2 translation unit found a missing null guard in the owner-draw path. The final rerun no longer reported that null dereference or the audio resource-handle diagnostic. Windows API, fixed stack buffer and SDK diagnostics remain visible. Logs are retained as `build/remediation-app-analysis.log` and `build/restore-app-analysis.log` with their XML counterparts. |
+| PASS | Real resolver failure and independent online retry | The new unique temp directory cleaned up successfully. `updater-windows-tests.exe --dns-failure-only` passed 14 assertions, and `--dns-failure` passed 15. The first can pass without a successful public retry. The old leftover directory was empty and had a Microsoft Cloud Files reparse tag (0x9000e01a). The old harness ignored the inner removal failure, and the precise original Win32 error was never captured. The new harness avoids the synchronized checkout and fails with a diagnostic if any cleanup fails. |
+| PASS | Disk-full preflight and ACL exercise | Hosted native run 47514939267 passed 10 low-space and staging ACL assertions. This used a test-only query override and did not fill a real disk. |
+| PASS | Lost updater notification and primary render timer on desktop | Hosted `windows_dns_failure_gui_acceptance.ps1 -DropCompletionNotification` deliberately omitted the worker's completion message and suppressed the render timer in a diagnostic executable. It reached a recoverable result, recorded a scheduler-driven countdown fallback, and subsequently made a normal successful check. 11 GUI assertions passed. |
+| PASS | Real HTTPS disconnection, retry, TLS rejection and corrupt bodies | The official transfer dropped mid-body at the loopback proxy, removed its incomplete output, then downloaded the exact published signed payload on retry. The separate TLS fixture rejected an untrusted certificate, truncated data, wrong SHA-256 and HTTP 404. A stalled body timed out in 3,906 ms and preserved the data sentinel. Neither fixture modified the certificate store or the network configuration. |
+| PASS | Native updater and coordinator failure fixtures | Runs 47515431378 and 47515891254 passed 197 native assertions and 29 installed and 76 portable recovery assertions each. Included owner not exiting, denied installer launch, locked replacement, failed portable startup, RunOnce registration/cleanup, and verified rollback. The fixtures use the reviewed source with controlled 1.4.0/1.4.1 resource versions and disposable P-256 metadata signatures. This is distinct from an end-to-end update of the exact production 2.1.0 executable. |
+| PASS | Exact hosted package and installer lifecycle | The hosted WebView2 build passed `package.py` and `verify.py`. Its setup performed clean install, direct restoration of published v2.1.0, replacement with the candidate, and reinstallation. A locked published image produced exit code 22 and retained the original executable and settings, history and recovery copy. Retry after releasing the lock succeeded. Silent uninstall removed the registration and kept the synthetic files. This is direct setup rollback by replacement. Coordinator rollback is a separate test. |
+| PASS | Exact candidate standalone, portable and process lifecycle | The hosted tests exercised standalone and portable startup and graceful exit, plus separate WebView2 process-tree cleanup. They used the exact downloadable hosted package. |
+| FAIL | Preserved intermediate CI failures | Run 47514565439 showed a MinGW header visibility error corrected with explicit Windows version macros. Run 47514939267 exposed the published installer false success and the interruption fixture's retired v1.3.0 assumption. These failures belong to those runs. |
+
+### Desktop reproduction
+
+Runs [47514565439](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47514565439) and [47514939267](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47514939267) each completed 250 real desktop break cycles on both the exact published executable and that run's assessment build. All four reported FAIL in the next Original-mode restore/countdown check. The display stayed at 60 seconds for 7,901–7,913 ms, then showed 53 after the diagnostic notification. The 1,000 desktop cycles here are separate from the 1,000 deterministic engine cycles. The accelerated desktop tests use normal UI break commands for most cycles, real elapsed work/break timers for selected cycles, and genuine Windows window, tray and picker events. They do not represent 1,000 fully natural timed cycles.
+
+The baseline report remains FAIL for this reproduction even when its comparison job allows the expected failure so it cannot block a repaired candidate. Candidate acceptance continues to require the unassisted countdown check, existing resource thresholds and clean profile teardown.
+
+| Status | Exact final comparison | Evidence |
+| --- | --- | --- |
+| FAIL | Published v2.1.0 benchmark | Completed 250 cycles and reproduced the stall at cycle 251 for 7,904 ms. The USER-object slope also slightly exceeded the allowed idle-noise slope, with a median drift of two objects equal to the drift limit. This individual threshold breach does not establish an unbounded leak. |
+| PASS | Focused native restore | 14 assertions, zero failures. The exact hosted assessment executable naturally refreshed the Original-mode timer after external native restore. No diagnostic render notification was needed. |
+| PASS | Exact candidate extended desktop soak | 250 completed cycles, 252 break windows, 622 assertions, zero failures, 1,298 measurements, 834.9 seconds. Passed post-soak hidden-tray progress for all three modes, app-scoped TaskbarCreated recreation, a forced termination and clean restart with settings intact, and the established resource thresholds. |
+| PASS | Complete hosted workflow gate | The Core tests and Windows package check passed at `f3e02ce` alongside the installer, portable, process-tree, updater, and candidate desktop jobs. The published benchmark preserved its raw FAIL independently. |
+
+On the passing candidate soak, the after-cycle USER median changed from 213 to 215 inside the measured idle range plus one, steady-state GDI objects held at 79, and the process handle median fell from 362 to 360. Private-byte median rose from 8,794,112 to 9,949,184, below the 4 MiB threshold. The median sampled thread count fell from 14 to 10. These finite measurements do not establish 24-hour stability. The six separately measured published and candidate runs accounted for 1,500 desktop cycles, plus the 1,000 deterministic engine cycles above. [Completed comparison and artifacts](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47515891254)
+
+### Unsigned candidate artifacts
+
+The exact hosted Windows executables are in `build/hosted-f3e02ce/webview2-development-package`. The local rebuild under `build/assessment-f3e02ce` used a different installed toolchain and is tracked separately. This is an assessment build with product version 2.1.0. A production version bump to 2.1.1 remains gated on release acceptance. No binaries or publisher metadata for a new release were signed.
+
+| Hosted asset | SHA-256 |
+| --- | --- |
+| EyeBreakReminder.exe | `08a47fac5a0c0b92a82390cb2a2efc8abc36c6ddae83df879c8781f58aa7c2f1` |
+| EyeBreakReminder-Setup-x64.exe | `ff0106a0fa690563f98028c5f4013dd79401db08845f2d07376694b687d64b48` |
+| EyeBreakReminder-Portable-x64.zip | `6b7f9e109abf749a5f78929e1f01d5853fc55f4e763143a577cc8f9ebfcc98cf` |
+| EyeBreakReminder-Source.zip | `0bd245f67abbaffcb4216ef9e09be1b6f06a4812328399b13b001520a7d98477` |
+| EyeBreakReminder-SHA256.txt | `e36448740976ca2eeea1e884429aa7be65acac013c9cba5c6c718157306cd234` |
+
+Package construction used the pinned WebView2 NuGet SDK and NSIS 3.11. The local equivalent command was `scripts/build-webview2.cmd package` with `EBR_WEBVIEW2_SDK_NATIVE`, `EBR_WEBVIEW2_OUTPUT` and `EBR_WEBVIEW2_MAKENSIS` set to the local tool locations. Local package verification returned 475 assertions. That verifier was rerun independently against a copy of the hosted package and its extracted source archive. The hosted NSIS payload was also extracted with 7-Zip and matched the standalone and portable executable SHA-256. [Latest hosted run](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47515891254)
+
+### Rebuild and handoff
+
+The clean source was extracted with `git archive --format=zip f3e02ce` and built twice into different output directories from the same absolute source directory. Both standalone outputs hashed to `afa4dcf683edb66155ffaed066e59a501f62d87d68c77c021711fdc91009f954`. The same local compiler built from a different checkout path with hash `3957d1dbbfc023f103a5d759fcb419087cf7320cc18f752391899cf73bc81605`. A PE section comparison found matching code and resource sections, with differences in anonymous-namespace type metadata and PE hashes. A reproducible build uses a fixed absolute source path and pinned toolchain. The hosted EXE remains the reference because its exact bytes were used in the installer and portable acceptance jobs.
+
+| Status | Remaining gate | Detail |
+| --- | --- | --- |
+| BLOCKED | 24-hour genuine Windows desktop soak, sleep/resume, lock/unlock and real sign-in recovery | The available standard hosted virtual machines are limited to six hours per job and the personal desktop was outside the test scope. Disposable Windows 11 client coverage requires a separate authorized host. |
+| BLOCKED | Final maintenance version and release signing | The verified artifacts still carry assessment version 2.1.0. Version the maintenance successor 2.1.1 after acceptance and use separately authorized signing infrastructure. |
+| NOT TESTED | Actual disk exhaustion, interactive installation cancellation, distinct standard-user session, abrupt termination mid-write and active updater pathname race | Low-space simulation, a real locked installer file, controlled process and rollback failures, scratch-file persistence checked at the helper, and reparse-point validation passed. A true product update from published 2.1.0 to signed maintenance bytes still requires versioned candidate signing and separate validation. |
+
+Use the workflow's same source version and exact package digest when repeating the hosted foreground or recovery tests. Run memory and handle measurements over a single long-lived process on the disposable desktop. Retain naturally delivered countdown ticks as the acceptance gate. [GitHub-hosted job execution limits](https://docs.github.com/en/actions/reference/limits)

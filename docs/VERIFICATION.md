@@ -4,6 +4,8 @@
 
 See the [assessment](../SECURITY-AND-STABILITY-REPORT.md), [test results](../SECURITY-TEST-RESULTS.md) and [continuation record](V2.1.0_SECURITY_STABILITY_CONTINUATION.md) for the published baseline and unsigned maintenance candidate. The recorded late countdown failure after 110 completed break cycles remains open. Candidate installer, production recovery and full desktop lifecycle checks require a disposable Windows environment.
 
+The follow-up passed hosted CI at `f3e02ce`. Published bytes reproduced the late stall again, while the exact restore-fix build passed the focused and 250-cycle desktop tests. The same build passed installer replacement, uninstall preservation, and standalone and portable runtime tests. Controlled signed-metadata fixtures exercised installed and portable recovery. The full release decision and remaining validation gates are recorded in the [maintenance follow-up](../SECURITY-TEST-RESULTS.md#maintenance-validation-follow-up).
+
 ## v1.4.0 development verification (in progress)
 
 The development source has passed a strict local Windows x64 compile for both production and GUI-test variants, the native core suite currently reports 6,715 assertions, and the real unauthenticated WinHTTP smoke downloaded the published v1.3.0 setup and standalone EXE, matched their GitHub SHA-256 digests, and confirmed v1.4.0 compares as newer. These checks do not establish installer transaction, clean install, portable, rollback, GUI accessibility, or release-candidate acceptance. Record those only in `docs/V1.4.0_FINAL_PRE_RELEASE_VERIFICATION.md` after the exact candidate runs.

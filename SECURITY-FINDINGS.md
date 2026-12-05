@@ -23,3 +23,13 @@ Severity considers reachability, required access and demonstrated impact. No Cri
 - **Evidence and impact.** The public artifact digests match independently downloaded bytes and the frozen candidate provenance. Git-tree comparison established that only the freeze marker distinguishes the tag tree from the build tree. Workflow actions are pinned by SHA and the SDK by digest. The reviewed workflow relies on a hosted runner image and toolchain provisioning. No independent reproducible build or separate artifact attestation was verified in this campaign.
 - **Verification.** Compare the Git trees and hashes in the [test results](SECURITY-TEST-RESULTS.md). Rebuild with captured toolchain versions on an independent runner if stronger verification is required.
 - **Release impact.** v2.1.0 has documented provenance. No production update is needed for this observation. [Frozen build and qualification](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47396217096)
+
+## Maintenance verification
+
+The assessment build polls the updater mailbox on the scheduler even when the countdown is inactive. A dropped wakeup leaves the result available for the next poll. The hosted diagnostic app intentionally omitted its completion wakeup, reported the real DNS failure, and returned to a responsive state. The subsequent ordinary HTTPS retry also passed. Shutdown clears the mailbox under its lock. The test did not inject a pointer or alter OS protections. [Hosted GUI execution](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47514939267)
+
+### EBR-SEC-004 · Low · Missing settings owner-draw payload
+
+Full application MSVC analysis identified an unconditional dereference in the settings pane's WM_DRAWITEM handler. The handler previously checked the pointer only in the first branch. Commit `911280f` rejects an absent request before either branch and checks the audio data resource handle before passing it to Windows. The published branch is affected. No cross-process route, elevated impact or exploit was established. Standard Windows messages that carry structures remain a distinct OS-managed interface.
+
+The path identity concern in EBR-SEC-002 remains informational. Static inspection, ACL checks and reparse-point rejection fixtures provide defensive evidence about expected staging paths. No active pathname race or cross-account exploitability was established. Authenticode and publisher-manifest signing remain separate release gates.
