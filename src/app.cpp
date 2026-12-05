@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <commdlg.h>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -2519,7 +2520,12 @@ public:
    InterlockedExchange(&resizeVisualInterval,LONG(interval));
    if(interval==renderTimerInterval)return;
    if(renderTimerInterval){KillTimer(main,RENDER);renderTimerInterval=0;}
-   if(interval&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
+#ifdef EYEBREAK_TEST_BUILD
+   const bool suppressRender=updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_NO_RENDER_TIMER");
+#else
+   constexpr bool suppressRender=false;
+#endif
+   if(interval&&!suppressRender&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
    if(engine)schedule(false);
   }
  void observeEnvironment(bool force=false,bool accountIdleBoundary=true){
@@ -2739,6 +2745,12 @@ public:
  }
  void suspend(bool isLock){engine->suspend(isLock);dismissBreak();schedule();saveTimer();}
  void wake(){if(locked||sleeping||!engine->isSuspended())return;fullscreenExitSince.reset();engine->wake(false);observeEnvironment(true,false);tickTimer();schedule();if(engine->snapshot().phase==Phase::Break)showBreak();}
+ void stopScheduler(){
+  if(stopEvent)SetEvent(stopEvent);
+  // This worker only waits on events and posts asynchronous messages. It must
+  // return before its events, critical section or Application can be released.
+  if(worker){WaitForSingleObject(worker,INFINITE);CloseHandle(worker);worker=nullptr;}
+ }
  void exit(){if(quitting)return;quitting=true;saveSettings();saveTimer();if(historyWriteFailed)saveHistory();dismissBreak();DestroyWindow(main);}
  LRESULT color(HDC dc,HWND child=nullptr,bool input=false,bool seamless=false,bool form=false){
   bool dimmed=false;
@@ -2963,6 +2975,16 @@ public:
      const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=now;
      a.tickTimer();
      const bool fallback=a.countdownRefresh.check(now,schedulerClockScale());
+#ifdef EYEBREAK_TEST_BUILD
+     if(fallback&&updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_NO_RENDER_TIMER")){
+      char trace[160]{};
+      std::snprintf(trace,sizeof(trace),"countdown-fallback mono=%.3f cycle=%llu queue_ms=%lu ui_thread=%lu\n",
+       now,static_cast<unsigned long long>(a.engine->snapshot().cycle),
+       static_cast<unsigned long>(GetTickCount()-DWORD(GetMessageTime())),
+       static_cast<unsigned long>(GetCurrentThreadId()));
+      testUpdateDiagnostic(trace);
+     }
+#endif
      if(a.settings.trayAppearance!=0||fallback)a.refreshTimerDisplay(false);
      else a.updateTray();
      if(fallback&&!a.renderTimerInterval)a.updateRenderTimer();
@@ -2989,7 +3011,7 @@ public:
 #ifdef EYEBREAK_WEBVIEW2
    a.mainWeb.close();a.mainWebModel.clear();
 #endif
-   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->target=nullptr;a.updateDispatch->pending.reset();}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);if(a.stopEvent)SetEvent(a.stopEvent);if(a.worker){WaitForSingleObject(a.worker,3000);CloseHandle(a.worker);a.worker=nullptr;}if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);a.releaseTrayIcons();WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
+   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->target=nullptr;a.updateDispatch->pending.reset();}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);a.stopScheduler();if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);a.releaseTrayIcons();WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
   }return DefWindowProcW(hwnd,msg,w,l);
  }
  int run(HINSTANCE h,int show){instance=h;app=this;InitializeCriticalSection(&deadlineLock);stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);dueEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!stopEvent||!dueEvent)throw std::runtime_error("Timer scheduler unavailable");
@@ -3030,7 +3052,7 @@ public:
    else ShowWindow(main,startupFullscreen?SW_SHOWMINNOACTIVE:show);
    UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
-  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){
+  HWND lastFocus=nullptr;MSG message{};BOOL messageResult=0;while((messageResult=GetMessageW(&message,nullptr,0,0))>0){
 #ifdef EYEBREAK_WEBVIEW2
    if(enterWebContent(message))continue;
 #endif
@@ -3046,6 +3068,8 @@ public:
     int focusId=GetDlgCtrlID(focus);if(_wcsicmp(clsName,L"Edit")==0&&focusId>=PERIOD_BASE&&focusId<PERIOD_END){command(focusId,EN_KILLFOCUS);SendMessageW(focus,EM_SETSEL,0,-1);continue;}}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE&&breakWindow){engine->finish(false);continue;}
    HWND dialog=breakWindow&&IsChild(breakWindow,GetFocus())?breakWindow:main;if(!IsDialogMessageW(dialog,&message)){TranslateMessage(&message);DispatchMessageW(&message);}HWND focus=GetFocus();if(focus!=lastFocus){lastFocus=focus;ensureFocused(focus);ensureBreakVisible(focus);dashboardEnsureFocused(focus);}}
+  if(IsWindow(main))DestroyWindow(main);
+  stopScheduler();
   audio->changed=nullptr;audio.reset();clearAccessibleNames();if(accessibility){accessibility->Release();accessibility=nullptr;}if(backgroundBrush)DeleteObject(backgroundBrush);if(surfaceBrush)DeleteObject(surfaceBrush);if(normalFont)DeleteObject(normalFont);
   if(headingFont)DeleteObject(headingFont);
   if(tabFont)DeleteObject(tabFont);
@@ -3053,7 +3077,7 @@ public:
   if(titleFont)DeleteObject(titleFont);
   if(numberFont)DeleteObject(numberFont);
   if(countFont)DeleteObject(countFont);
-  CloseHandle(stopEvent);CloseHandle(dueEvent);DeleteCriticalSection(&deadlineLock);return 0;
+  CloseHandle(stopEvent);CloseHandle(dueEvent);DeleteCriticalSection(&deadlineLock);return messageResult<0?1:0;
  }
 };
 Application*Application::app=nullptr;

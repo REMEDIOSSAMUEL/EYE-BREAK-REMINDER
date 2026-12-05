@@ -60,7 +60,7 @@ test: tests/core-tests build/statistics-tests build/updater-metadata-tests packa
 	./build/updater-metadata-tests
 
 build/storage-recovery-tests.exe: tests/storage_recovery_tests.cpp src/windows_services.hpp src/core.hpp | build
-	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@ -lole32
+	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 $< -o $@ -lole32
 storage-recovery-test: build/storage-recovery-tests.exe
 	./build/storage-recovery-tests.exe
 windows-test: test tray-icon-test storage-recovery-test
