@@ -68,12 +68,26 @@ inline LocalTime localTime(std::int64_t stamp){
  DYNAMIC_TIME_ZONE_INFORMATION zone{};
  return localTimeInZone(stamp,GetDynamicTimeZoneInformation(&zone)!=TIME_ZONE_ID_INVALID?&zone:nullptr);
 }
-inline bool read(const std::wstring&path,std::string&out,DWORD limit=2*1024*1024){
- HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);if(f==INVALID_HANDLE_VALUE)return false;
- LARGE_INTEGER n{};bool ok=GetFileSizeEx(f,&n)&&n.QuadPart>=0&&n.QuadPart<=limit;DWORD got=0;
- if(ok){out.resize(std::size_t(n.QuadPart));ok=ReadFile(f,out.data(),DWORD(out.size()),&got,nullptr)&&got==out.size();}CloseHandle(f);return ok;
+enum class FileRead { Ok, Missing, Oversized, Unavailable };
+inline FileRead readFile(const std::wstring&path,std::string&out,DWORD limit){
+ HANDLE f=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_ATTRIBUTE_NORMAL,nullptr);
+ if(f==INVALID_HANDLE_VALUE){
+  const DWORD error=GetLastError();
+  return error==ERROR_FILE_NOT_FOUND||error==ERROR_PATH_NOT_FOUND?FileRead::Missing:FileRead::Unavailable;
+ }
+ const auto close=[](void* handle){CloseHandle(handle);};
+ const std::unique_ptr<void,decltype(close)> file(f,close);
+ LARGE_INTEGER n{};
+ if(!GetFileSizeEx(f,&n)||n.QuadPart<0)return FileRead::Unavailable;
+ if(n.QuadPart>limit)return FileRead::Oversized;
+ DWORD got=0;
+ out.resize(std::size_t(n.QuadPart));
+ if(!ReadFile(f,out.data(),DWORD(out.size()),&got,nullptr)||got!=out.size())return FileRead::Unavailable;
+ return FileRead::Ok;
 }
-inline bool exists(const std::wstring&path){return GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES;}
+inline bool read(const std::wstring&path,std::string&out,DWORD limit=2*1024*1024){
+ return readFile(path,out,limit)==FileRead::Ok;
+}
 inline bool writeAtomic(const std::wstring&path,const std::string&data){
  static unsigned counter=0;std::wstring tmp=path+L"."+std::to_wstring(GetCurrentProcessId())+L"."+std::to_wstring(++counter)+L".tmp";
  HANDLE f=CreateFileW(tmp.c_str(),GENERIC_WRITE,0,nullptr,CREATE_NEW,FILE_ATTRIBUTE_NORMAL,nullptr);if(f==INVALID_HANDLE_VALUE)return false;
@@ -82,7 +96,22 @@ inline bool writeAtomic(const std::wstring&path,const std::string&data){
  if(!ok)DeleteFileW(tmp.c_str());
  return ok;
 }
-inline void quarantine(const std::wstring&path){MoveFileExW(path.c_str(),(path+L".corrupt").c_str(),MOVEFILE_REPLACE_EXISTING);}
+enum class SavedFile { Ready, Recovered, Unavailable };
+template<class Decode>
+SavedFile loadRecoverable(const std::wstring&path,DWORD limit,Decode decode){
+ std::string bytes;
+ const auto status=readFile(path,bytes,limit);
+ if(status==FileRead::Missing||(status==FileRead::Ok&&decode(bytes)))return SavedFile::Ready;
+ if(status==FileRead::Unavailable)return SavedFile::Unavailable;
+ const auto backup=path+L".corrupt";
+ for(unsigned copy=0;copy<100;++copy){
+  const auto destination=copy==0?backup:backup+L"."+std::to_wstring(copy);
+  if(MoveFileExW(path.c_str(),destination.c_str(),MOVEFILE_WRITE_THROUGH))return SavedFile::Recovered;
+  const DWORD error=GetLastError();
+  if(error!=ERROR_ALREADY_EXISTS&&error!=ERROR_FILE_EXISTS)return SavedFile::Unavailable;
+ }
+ return SavedFile::Unavailable;
+}
 inline std::wstring startupCommand(){return L"\""+executable()+L"\" --startup";}
 #ifdef EYEBREAK_LOCAL_RENDER_BUILD
 inline bool startupEnabled(){return false;}
