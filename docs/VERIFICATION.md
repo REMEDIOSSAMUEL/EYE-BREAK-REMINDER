@@ -1,5 +1,11 @@
 # Verification — Windows x64 release 1.3.0 (feature branch)
 
+## v2.1.0 security and stability assessment (2026-12-05)
+
+See the [assessment](../SECURITY-AND-STABILITY-REPORT.md), [test results](../SECURITY-TEST-RESULTS.md) and [continuation record](V2.1.0_SECURITY_STABILITY_CONTINUATION.md) for the published baseline and unsigned maintenance candidate. The recorded late countdown failure after 110 completed break cycles remains open. Candidate installer, production recovery and full desktop lifecycle checks require a disposable Windows environment.
+
+The follow-up passed hosted CI at `f3e02ce`. Published bytes reproduced the late stall again, while the exact restore-fix build passed the focused and 250-cycle desktop tests. The same build passed installer replacement, uninstall preservation, and standalone and portable runtime tests. Controlled signed-metadata fixtures exercised installed and portable recovery. The full release decision and remaining validation gates are recorded in the [maintenance follow-up](../SECURITY-TEST-RESULTS.md#maintenance-validation-follow-up).
+
 ## v1.4.0 development verification (in progress)
 
 The development source has passed a strict local Windows x64 compile for both production and GUI-test variants, the native core suite currently reports 6,715 assertions, and the real unauthenticated WinHTTP smoke downloaded the published v1.3.0 setup and standalone EXE, matched their GitHub SHA-256 digests, and confirmed v1.4.0 compares as newer. These checks do not establish installer transaction, clean install, portable, rollback, GUI accessibility, or release-candidate acceptance. Record those only in `docs/V1.4.0_FINAL_PRE_RELEASE_VERIFICATION.md` after the exact candidate runs.
@@ -286,3 +292,7 @@ The feature branch adds `.github/workflows/windows-pre-release-validation.yml`, 
 `tests/windows_runner_probe.ps1` records the runner's Windows build, session, Explorer shell and taskbar before any GUI-only claims are made. `tests/windows_pre_release_acceptance.ps1` refuses any installer other than the just-built v1.2.0 package and refuses to begin if its per-user install directory, app data, Start Menu folder, desktop shortcut, registry entries or startup slot already exist. It uses only those owned runner paths, verifies the official v1.1.0 installer digest before attempting an upgrade, and removes only the runner-created app/profile data at the end. Do not invoke this installation harness on a personal Windows profile; use the disposable Actions runner.
 
 The harness attempts a real unauthenticated HTTPS request from the installed application and captures interactive desktop screenshots only if the capability probe confirms an Explorer session. Theme/Forced Colors, keyboard/UI Automation, tray menu and live reminder checks that cannot run in a headless session remain **NOT TESTED**. Lock, sleep, physical multi-monitor and physical speaker tests are explicitly not claimed by a hosted runner. The final run URL, observed environment, results and remaining limits are recorded in `docs/FINAL_PRE_RELEASE_VERIFICATION.md` after the workflow actually completes; defining a workflow is not evidence that it passed.
+
+## v2.1.1 maintenance candidate
+
+Local 2.1.1 regression and package verification is recorded with a separate final-source gate matrix. The earlier runtime evidence remains tied to its original bytes. [Release readiness and evidence](V2.1.1_RELEASE_READINESS.md)

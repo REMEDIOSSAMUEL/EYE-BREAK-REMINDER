@@ -145,11 +145,36 @@ struct Settings {
 struct Record { std::int64_t at=0; bool completed=false; double seconds=0; };
 struct Saved { int phase=0; bool paused=false; double remaining=1200, duration=1200; std::uint64_t cycle=1; std::int64_t at=0;
     bool idle=false; std::int64_t pendingSince=0; };
+// Coalesces repeated persistence warnings while a save remains broken, and lets a later independent failure be reported after
+// storage has recovered. `canShow` keeps shutdown, lock and sleep suppression from consuming the next user-visible warning.
+class SaveWarningState {
+    bool shown_=false;
+public:
+    bool failed(bool canShow){if(!canShow||shown_)return false;shown_=true;return true;}
+    void succeeded(){shown_=false;}
+};
 // `paused` is the user's Pause (or lock pause); `held` means the operating schedule is closed. They are independent.
 struct Snapshot { Phase phase; bool paused; double remaining, duration; std::uint64_t cycle; bool held;
     bool idle=false, fullscreen=false, pending=false;
     bool counting() const {return !paused&&(phase==Phase::Break||(!held&&!idle&&!pending));}
     double progress() const {return std::clamp(1-remaining/duration,0.0,1.0);} };
+// Track a visible countdown's fallback independently of the primary UI timer.
+// Repeated scheduling must preserve a deadline which is already armed.
+class CountdownRefresh {
+    double deadline=0,lastTick=0;
+public:
+    double schedule(bool visible,double now,double clockScale=1) {
+        if(!visible){deadline=0;lastTick=0;}
+        else if(!deadline)deadline=now+2*clockScale;
+        return deadline;
+    }
+    void rendered(double now){lastTick=now;}
+    bool check(double now,double clockScale=1) {
+        if(!deadline||now<deadline)return false;
+        deadline=now+2*clockScale;
+        return now-lastTick>=1.5*clockScale;
+    }
+};
 class Engine {
     Settings settings;
     std::function<double()> monotonic;

@@ -79,12 +79,25 @@ int wmain(int argc, wchar_t** argv) {
 
     std::string before;
     if (!readUtf8(sentinel, before)) return 3;
-    const std::string url = "https://localhost:" + std::to_string(port) + "/stall.bin";
+    const std::string base = "https://localhost:" + std::to_string(port);
     eye::updates::ReleaseAsset asset{
-        "EyeBreakReminder-Setup-x64.exe", url,
+        "EyeBreakReminder-Setup-x64.exe", base + "/stall.bin",
         "sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", 3
     };
     std::atomic_bool cancelled{false};
+    auto rejected = [&](const char* path, const char* error) {
+        auto invalid = asset;
+        invalid.downloadUrl = base + path;
+        const auto result = eye::updates::downloadVerified(invalid, stage, L"EyeBreakReminder-Setup-x64.exe", cancelled);
+        return !result.ok && !result.cancelled && !result.error.empty() &&
+            (!*error || result.error.find(error) != std::string::npos) && !exists(partial) && !exists(output);
+    };
+    const bool removedTrustOverride = SetEnvironmentVariableW(L"EBR_TEST_ALLOW_UNTRUSTED_LOOPBACK_CERT", nullptr) != FALSE;
+    const bool badCertificate = removedTrustOverride && rejected("/corrupt.bin", "securely connect");
+    const bool restoredTrustOverride = SetEnvironmentVariableW(L"EBR_TEST_ALLOW_UNTRUSTED_LOOPBACK_CERT", L"1") != FALSE;
+    const bool truncated = restoredTrustOverride && rejected("/truncated.bin", "");
+    const bool corrupted = restoredTrustOverride && rejected("/corrupt.bin", "SHA-256");
+    const bool unexpectedStatus = restoredTrustOverride && rejected("/missing.bin", "HTTP 404");
     const ULONGLONG started = GetTickCount64();
     const auto result = eye::updates::downloadVerified(asset, stage, L"EyeBreakReminder-Setup-x64.exe", cancelled);
     const ULONGLONG elapsedMs = GetTickCount64() - started;
@@ -97,7 +110,8 @@ int wmain(int argc, wchar_t** argv) {
     // and runner scheduling, so keep a wider bound while staying below the
     // PowerShell harness's 15-second watchdog.
     const bool stalledTransferExpired = elapsedMs >= 2200 && elapsedMs < 12000;
-    const bool passed = !result.ok && !result.cancelled && timeoutReported &&
+    const bool passed = badCertificate && truncated && corrupted && unexpectedStatus &&
+                        !result.ok && !result.cancelled && timeoutReported &&
                         result.received == 0 && stalledTransferExpired &&
                         dataProtected && noUnsafePayload;
 
@@ -112,6 +126,10 @@ int wmain(int argc, wchar_t** argv) {
         "  \"expected_receive_timeout_ms\": 3000,\n" +
         "  \"maximum_total_elapsed_ms\": 12000,\n" +
         "  \"timeout_error_reported\": " + (timeoutReported ? "true" : "false") + ",\n" +
+        "  \"untrusted_certificate_rejected\": " + (badCertificate ? "true" : "false") + ",\n" +
+        "  \"truncated_body_rejected\": " + (truncated ? "true" : "false") + ",\n" +
+        "  \"corrupted_body_rejected\": " + (corrupted ? "true" : "false") + ",\n" +
+        "  \"unexpected_http_status_rejected\": " + (unexpectedStatus ? "true" : "false") + ",\n" +
         "  \"partial_and_final_download_files_removed\": " + (noUnsafePayload ? "true" : "false") + ",\n" +
         "  \"preexisting_sentinel_preserved_byte_for_byte\": " + (dataProtected ? "true" : "false") + ",\n" +
         "  \"error\": \"" + jsonEscape(result.error) + "\"\n}\n";

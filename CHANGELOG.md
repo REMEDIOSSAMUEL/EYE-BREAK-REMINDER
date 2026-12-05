@@ -1,5 +1,14 @@
 # Changelog
 
+## 2.1.1 — Maintenance candidate (unreleased)
+
+- Preserve earlier settings and timer recovery copies, and retry failed settings and history writes.
+- Keep update-check results in process-owned state and recover a missed completion notification through the scheduler.
+- Refresh a visible countdown if the regular Windows render timer stops delivering ticks, and join the scheduler before releasing its resources.
+- Stage setup's required files before committing the application executable last; return a failure when preparation or replacement cannot complete.
+- Report a new settings or timer save failure after a successful retry instead of suppressing it for the rest of the session.
+- Hold the verified updater payload open without write or delete sharing while the installation transaction uses it.
+
 ## 2.1.0 — Live Tray Countdown
 
 - Add three selectable system tray appearances: the exact original icon (the default), a numerical countdown to the next eye break, and a circular progress indicator that retains the eye symbol.

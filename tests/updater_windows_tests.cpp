@@ -158,6 +158,14 @@ bool testRepeatedPayloadVerification(const std::wstring&stage){
     const bool sourceCreated=writeBytes(source,"abc");DWORD baselineHandles=0;
     const bool baselineObserved=GetProcessHandleCount(GetCurrentProcess(),&baselineHandles)!=FALSE;
     eye::updates::ReleaseAsset asset{"EyeBreakReminder.exe","https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.3.0/EyeBreakReminder.exe","sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",3};
+    bool handleVerified=false;
+    if(sourceCreated){
+        const eye::updates::PayloadHandle payload(source);
+        const std::uint64_t wrongSize=asset.size+1;
+        std::string digest;
+        handleVerified=!payload.hash(digest,&wrongSize)&&payload.hash(digest,&asset.size)&&digest==asset.digest.substr(7);
+    }
+    check(handleVerified,"verify the signed size and SHA-256 from the same open file");
     std::atomic_bool cancelled{false};bool allVerified=sourceCreated&&baselineObserved;DWORD maximumPostCallHandles=baselineHandles;bool filesCleanPerIteration=true;
     for(unsigned i=0;i<iterations;++i){
         const auto result=eye::updates::downloadVerifiedFixture(asset,source,stage,L"EyeBreakReminder.exe",cancelled);
@@ -171,7 +179,7 @@ bool testRepeatedPayloadVerification(const std::wstring&stage){
     const bool sourceRemoved=DeleteFileW(source.c_str())!=FALSE;std::size_t finalEntries=0;const bool noResidualFiles=sourceRemoved&&countDirectoryEntries(stage,finalEntries)&&finalEntries==0;
     DWORD finalHandles=0;const bool finalHandlesObserved=GetProcessHandleCount(GetCurrentProcess(),&finalHandles)!=FALSE;
     const bool handlesStable=finalHandlesObserved&&finalHandles==baselineHandles&&maximumPostCallHandles==baselineHandles;
-    const bool passed=check(allVerified&&filesCleanPerIteration&&noResidualFiles&&handlesStable,"100 successful fixture SHA-256 verifications leave process handle counts and staging files at baseline");
+    const bool passed=check(allVerified&&filesCleanPerIteration&&noResidualFiles&&handlesStable,"100 successful fixture SHA-256 verifications leave process handle counts and staging files at baseline")&&handleVerified;
     std::cout<<"SHA256 soak: iterations="<<iterations<<" baseline_handles="<<baselineHandles<<" max_post_call_handles="<<maximumPostCallHandles<<" final_handles="<<finalHandles<<" residual_stage_entries="<<finalEntries<<"\n";
     return passed;
 }
@@ -203,7 +211,7 @@ bool testInitialConnectionRefusal(const std::wstring&stage){
     std::string sentinelContents;const bool priorAppUntouched=eye::win::read(sentinel,sentinelContents,128)&&sentinelContents=="existing-app-must-remain-unchanged";const bool noPartial=GetFileAttributesW((stage+L"\\EyeBreakReminder-Setup-x64.exe.part").c_str())==INVALID_FILE_ATTRIBUTES;const bool noInstaller=GetFileAttributesW((stage+L"\\EyeBreakReminder-Setup-x64.exe").c_str())==INVALID_FILE_ATTRIBUTES;
     ok&=check(restoredProxy,"restore the caller's prior loopback-proxy environment setting");ok&=check(!result.ok&&!result.cancelled&&result.received==0&&!result.error.empty()&&result.error.find("connect")!=std::string::npos,"an initial refused HTTPS connection returns an actionable failure without accepting bytes");ok&=check(noPartial&&noInstaller,"initial connection refusal removes the partial file and does not stage an installer");ok&=check(priorAppUntouched,"initial connection refusal leaves the existing app sentinel byte-for-byte unchanged");ok&=check(DeleteFileW(sentinel.c_str())!=FALSE,"remove the connection-refusal prior-app sentinel after the assertion");return ok;
 }
-bool testDnsResolutionFailure(const std::wstring&stage){
+bool testDnsResolutionFailure(const std::wstring&stage,bool liveRetry=true){
     const std::wstring profile=stage+L"\\dns-profile",app=profile+L"\\EyeBreakReminder.exe",settings=profile+L"\\settings.ini",history=profile+L"\\history.dat",marker=stage+L"\\dns-installer-launched.marker";
     const bool profileCreated=CreateDirectoryW(profile.c_str(),nullptr)!=FALSE;
     const bool fixturesCreated=profileCreated&&writeBytes(app,"existing-application")&&writeBytes(settings,"theme=dark\nwork=47\n")&&writeBytes(history,"sessions=42\n");
@@ -230,13 +238,15 @@ bool testDnsResolutionFailure(const std::wstring&stage){
     ok&=check(response.status==0&&response.body.empty()&&response.failure==eye::updates::Failure::Offline&&response.errorCode==ERROR_WINHTTP_NAME_NOT_RESOLVED,"real WinHTTP resolution of the reserved .invalid origin returns DNS-name-not-resolved, not an HTTP error");
     const auto failed=eye::updates::evaluate(response,"1.4.0");
     ok&=check(failed.state==eye::updates::State::Failed&&failed.error.find("Could not reach GitHub")!=std::string::npos,"report DNS failure as a recoverable offline update-check message");
-    const auto liveRetryResponse=restoredEnvironment?eye::updates::latestStableReleaseResponse():eye::updates::HttpResponse{};eye::updates::ReleaseDetails liveRetryDetails;const auto liveRetry=eye::updates::evaluate(liveRetryResponse,"1.4.0",&liveRetryDetails);
-    if(!restoredEnvironment||liveRetryResponse.status!=200||liveRetryResponse.failure!=eye::updates::Failure::None||liveRetry.state==eye::updates::State::Failed){
+    if(liveRetry){
+    const auto liveRetryResponse=restoredEnvironment?eye::updates::latestStableReleaseResponse():eye::updates::HttpResponse{};eye::updates::ReleaseDetails liveRetryDetails;const auto liveRetryResult=eye::updates::evaluate(liveRetryResponse,"1.4.0",&liveRetryDetails);
+    if(!restoredEnvironment||liveRetryResponse.status!=200||liveRetryResponse.failure!=eye::updates::Failure::None||liveRetryResult.state==eye::updates::State::Failed){
         std::cout<<"INFO: live retry diagnostics status="<<liveRetryResponse.status<<" failure="<<static_cast<int>(liveRetryResponse.failure)
-                 <<" errorCode="<<liveRetryResponse.errorCode<<" message="<<liveRetry.error<<" bodyBytes="<<liveRetryResponse.body.size()
+                 <<" errorCode="<<liveRetryResponse.errorCode<<" message="<<liveRetryResult.error<<" bodyBytes="<<liveRetryResponse.body.size()
                  <<" tag="<<liveRetryDetails.tag<<"\n";
     }
-    ok&=check(restoredEnvironment&&liveRetryResponse.status==200&&liveRetryResponse.failure==eye::updates::Failure::None&&liveRetry.state!=eye::updates::State::Failed&&!liveRetryDetails.tag.empty(),"a real retry to the official GitHub release API succeeds after the test-only DNS failure is removed");
+    ok&=check(restoredEnvironment&&liveRetryResponse.status==200&&liveRetryResponse.failure==eye::updates::Failure::None&&liveRetryResult.state!=eye::updates::State::Failed&&!liveRetryDetails.tag.empty(),"a real retry to the official GitHub release API succeeds after the test-only DNS failure is removed");
+    }
     const std::string installerDigest="sha256:"+std::string(64,'c'),portableDigest="sha256:"+std::string(64,'b');
     const std::string newerRelease="{\"tag_name\":\"v1.4.1\",\"html_url\":\"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/tag/v1.4.1\",\"draft\":false,\"prerelease\":false,\"assets\":["
         "{\"name\":\"EyeBreakReminder-Setup-x64.exe\",\"browser_download_url\":\"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.1/EyeBreakReminder-Setup-x64.exe\",\"size\":3,\"digest\":\""+installerDigest+"\"},"
@@ -265,7 +275,14 @@ bool testDnsResolutionFailure(const std::wstring&stage){
     ok&=check(repeatedHandleCountsStable&&stableHandleBaseline==finalHandles,"reuse the bounded process WinHTTP session without accumulating handles across repeated DNS failures");
     if(!repeatedHandleCountsStable||stableHandleBaseline!=finalHandles){std::cout<<"INFO: test-only no-proxy DNS process handles:";for(auto value:dnsHandleSamples)std::cout<<' '<<value;std::cout<<" activeWarmupSamples="<<warmupSamples<<" baseline="<<stableHandleBaseline<<" settled="<<finalHandles<<" (handle count failed to stabilize after bounded active-request warm-up).\n";}
     else std::cout<<"INFO: test-only no-proxy DNS handle count stabilized at "<<stableHandleBaseline<<" after "<<warmupSamples<<" active warm-up requests and stayed there for 20 repeated resolver failures.\n";
-    DeleteFileW(app.c_str());DeleteFileW(settings.c_str());DeleteFileW(history.c_str());RemoveDirectoryW(profile.c_str());DeleteFileW(marker.c_str());return ok;
+    DWORD cleanupError=0;
+    for(const auto* fixture:{&app,&settings,&history}){
+        if(!DeleteFileW(fixture->c_str()))cleanupError=GetLastError();
+    }
+    if(!RemoveDirectoryW(profile.c_str()))cleanupError=GetLastError();
+    if(cleanupError)std::cerr<<"DNS fixture cleanup: Windows error "<<cleanupError<<'\n';
+    ok&=check(cleanupError==0,"remove the owned DNS profile and all fixture files");
+    return ok;
 }
 bool createTestJunction(const std::wstring&link,const std::wstring&target){wchar_t systemDirectory[MAX_PATH]{};const UINT length=GetSystemDirectoryW(systemDirectory,MAX_PATH);if(!length||length>=MAX_PATH)return false;const std::wstring command=L"\""+std::wstring(systemDirectory)+L"\\cmd.exe\" /d /c mklink /J \""+link+L"\" \""+target+L"\"";std::vector<wchar_t>buffer(command.begin(),command.end());buffer.push_back(L'\0');STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};if(!CreateProcessW(nullptr,buffer.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process))return false;WaitForSingleObject(process.hProcess,INFINITE);DWORD exitCode=1;GetExitCodeProcess(process.hProcess,&exitCode);CloseHandle(process.hThread);CloseHandle(process.hProcess);const DWORD attributes=GetFileAttributesW(link.c_str());return exitCode==0&&attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0;}
 std::wstring asciiWide(const char*text){std::wstring result;for(;*text;++text)result.push_back(static_cast<unsigned char>(*text));return result;}
@@ -370,9 +387,9 @@ int runHttpsInterruption(int argc,char**argv){
     const auto response=eye::updates::latestStableReleaseResponse();eye::updates::ReleaseDetails release;
     std::cerr<<"HTTPS test stage: GitHub release API request returned"<<std::endl;
     const auto checked=eye::updates::evaluate(response,"1.4.0",&release);
-    ok&=check(response.status==200&&checked.state==eye::updates::State::InstalledNewer&&release.tag=="v1.3.0","discover the current official stable release from the real GitHub API without credentials");
+    ok&=check(response.status==200&&checked.state!=eye::updates::State::Failed&&!release.tag.empty(),"discover the current official stable release from the real GitHub API without credentials");
     const auto selected=eye::updates::selectAsset(release,eye::updates::PackageKind::Portable);
-    ok&=check(selected.ok&&selected.asset.name=="EyeBreakReminder.exe"&&selected.asset.downloadUrl.rfind("https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.3.0/",0)==0,"select the official stable standalone release asset and validated digest");
+    ok&=check(selected.ok&&selected.asset.name=="EyeBreakReminder.exe"&&selected.asset.downloadUrl=="https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/"+release.tag+"/EyeBreakReminder.exe","select the official stable standalone release asset and validated digest");
     if(!ok)return 1;
     const auto&asset=selected.asset;
     const auto digestSeparator=asset.digest.find(':');const std::string expected=eye::updates::client_detail::lower(asset.digest.substr(digestSeparator+1));
@@ -398,6 +415,28 @@ int runHttpsInterruption(int argc,char**argv){
 }
 }
 
+static std::filesystem::path configuredUpdaterTestRoot(){
+    wchar_t configured[32768]{};
+    const DWORD length=GetEnvironmentVariableW(L"EBR_TEST_ROOT",configured,DWORD(std::size(configured)));
+    if(length&&length<std::size(configured))return std::filesystem::path(configured);
+    if(length>=std::size(configured))return {};
+    return std::filesystem::current_path()/"build"/"updater-windows-tests";
+}
+static bool createUpdaterTestRoot(std::filesystem::path&folder){
+    folder=configuredUpdaterTestRoot();
+    if(folder.empty()||!folder.is_absolute()||folder.filename().empty())return false;
+    std::error_code error;
+    const auto workspace=std::filesystem::weakly_canonical(std::filesystem::current_path(),error);
+    if(error)return false;
+    const auto parent=std::filesystem::weakly_canonical(folder.parent_path(),error);
+    if(error)return false;
+    const auto relative=parent.lexically_relative(workspace);
+    if(relative.empty())return false;
+    for(const auto&part:relative)if(part==L"..")return false;
+    if(!eye::updates::safeStagingDirectory(parent.wstring()))return false;
+    return CreateDirectoryW(folder.c_str(),nullptr)!=FALSE;
+}
+
 int main(int argc,char**argv){
     if(argc==6&&std::string(argv[1])=="--verify-production-manifest")return verifyProductionManifestFiles(argv[2],argv[3],argv[4],argv[5]);
     if(argc==3&&std::string(argv[1])=="--hold-test-coordinator-mutex")return holdTestCoordinatorMutex(argv[2]);
@@ -409,29 +448,36 @@ int main(int argc,char**argv){
     if(argc==2&&std::string(argv[1])=="--test-signatures"){
         const bool ok=testSignedManifestVerification();if(ok)std::cout<<"PASS: "<<assertions<<" Windows CNG signature assertions executed.\n";return ok?0:1;
     }
-    if(argc==2&&std::string(argv[1])=="--dns-failure"){
-        const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
+    if(argc==2&&(std::string(argv[1])=="--dns-failure"||std::string(argv[1])=="--dns-failure-only")){
+        GUID id{};wchar_t guid[40]{};
+        if(FAILED(CoCreateGuid(&id))||!StringFromGUID2(id,guid,40))return 1;
+        const auto folder=std::filesystem::temp_directory_path()/(std::wstring(L"ebr-dns-")+guid);
+        if(!eye::updates::safeStagingDirectory(folder.parent_path().wstring())){std::cerr<<"FAIL: unsafe DNS scratch directory\n";return 1;}
         if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated DNS test folder must be new; refusing to reuse or remove it\n";return 1;}
-        const bool ok=testDnsResolutionFailure(folder.wstring());const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        const bool ok=testDnsResolutionFailure(folder.wstring(),std::string(argv[1])=="--dns-failure");
+        const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        if(!removed)std::cerr<<"DNS scratch cleanup: Windows error "<<GetLastError()<<'\n';
         if(ok&&removed)std::cout<<"PASS: "<<assertions<<" test-only real DNS-failure assertions executed; no production endpoint override was enabled.\n";
         return ok&&removed?0:1;
     }
     if(argc==2&&std::string(argv[1])=="--invalid-temp-root"){
-        const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
-        if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated test folder must be new; refusing to reuse or remove it\n";return 1;}
+        std::filesystem::path folder;
+        if(!createUpdaterTestRoot(folder)){std::cerr<<"FAIL: updater test root must be a new child of a non-reparse checkout directory\n";return 1;}
         const bool ok=testInvalidTemporaryRoot(folder.wstring());
-        if(ok)std::cout<<"PASS: "<<assertions<<" invalid temporary-root assertion executed.\n";
-        return ok?0:1;
+        const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        if(ok&&removed)std::cout<<"PASS: "<<assertions<<" invalid temporary-root assertion executed.\n";
+        return ok&&removed?0:1;
     }
     if(argc==2&&std::string(argv[1])=="--repeat-sha256"){
-        const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
-        if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated test folder must be new; refusing to reuse or remove it\n";return 1;}
-        const bool ok=testRepeatedPayloadVerification(folder.wstring());RemoveDirectoryW(folder.c_str());
-        if(ok)std::cout<<"PASS: "<<assertions<<" repeated payload verification assertion executed.\n";
-        return ok?0:1;
+        std::filesystem::path folder;
+        if(!createUpdaterTestRoot(folder)){std::cerr<<"FAIL: updater test root must be a new child of a non-reparse checkout directory\n";return 1;}
+        const bool ok=testRepeatedPayloadVerification(folder.wstring());
+        const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        if(ok&&removed)std::cout<<"PASS: "<<assertions<<" repeated payload verification assertion executed.\n";
+        return ok&&removed?0:1;
     }
-    const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
-    if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated test folder must be new; refusing to reuse or remove it\n";return 1;}
+    std::filesystem::path folder;
+    if(!createUpdaterTestRoot(folder)){std::cerr<<"FAIL: updater test root must be a new child of a non-reparse checkout directory\n";return 1;}
     const std::wstring stage=folder.wstring();bool ok=true;
     ok&=testSignedManifestVerification();
     ok&=check(eye::updates::safeStagingDirectory(stage),"isolated staging directory is a regular non-reparse path");

@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory=$true)][string]$PortableArchive,
   [Parameter(Mandatory=$true)][string]$EvidenceDirectory,
   [string]$CandidateSourceCommit,
-  [ValidatePattern('^1\.4\.0$')][string]$ExpectedVersion='1.4.0'
+  [ValidatePattern('^(?:1\.3\.0|1\.4\.0|2\.1\.1)$')][string]$ExpectedVersion='1.4.0'
 )
 $ErrorActionPreference='Stop'
 $InstallerPath=[IO.Path]::GetFullPath($InstallerPath)
@@ -219,8 +219,15 @@ try{
     $localRoot=[IO.Path]::GetFullPath($env:LOCALAPPDATA).TrimEnd([IO.Path]::DirectorySeparatorChar)+[IO.Path]::DirectorySeparatorChar
     $resolvedAppData=[IO.Path]::GetFullPath($appDataPath)
     if(-not $resolvedAppData.StartsWith($localRoot,[StringComparison]::OrdinalIgnoreCase)){throw "Refusing user-data cleanup outside LOCALAPPDATA: $resolvedAppData"}
-    Remove-Item -LiteralPath $resolvedAppData -Recurse -Force
-    Add-Event 'Test-owned Eye Break Reminder app data is removed' 'PASS' ([pscustomobject]@{Path=$resolvedAppData;PreExisting=$false})
+    $removed=$false;$cleanupError=$null
+    for($attempt=1;$attempt -le 40-and-not$removed;$attempt++){
+      try{Remove-Item -LiteralPath $resolvedAppData -Recurse -Force -ErrorAction Stop;$removed=-not(Test-Path -LiteralPath $resolvedAppData)}
+      catch{$cleanupError=$_.Exception.Message}
+      if(-not$removed-and-not$cleanupError){$cleanupError='Test-owned app-data directory still exists after removal attempt.'}
+      if(-not$removed-and$attempt-lt40){Start-Sleep -Milliseconds 250}
+    }
+    if($removed){Add-Event 'Test-owned Eye Break Reminder app data is removed' 'PASS' ([pscustomobject]@{Path=$resolvedAppData;PreExisting=$false;Attempts=$attempt-1;RetryDelayMilliseconds=250})}
+    else{$cleanupFailure="Test-owned app data remained locked after 10 seconds: $resolvedAppData; $cleanupError";Add-Event 'Test-owned Eye Break Reminder app data is removed' 'FAIL' ([pscustomobject]@{Path=$resolvedAppData;PreExisting=$false;Attempts=40;LastError=$cleanupError})}
   }elseif($appDataExistedBefore){Add-Event 'Pre-existing Eye Break Reminder app data remains untouched' 'NOT TESTED' ([pscustomobject]@{Path=$appDataPath})}
   $results=[pscustomobject]@{Application='Eye Break Reminder';Version=$expectedVersion;SourceCommit=$CandidateSourceCommit;AcceptanceCommit=$env:GITHUB_SHA;OSCaption=$(if($os){$os.Caption}else{$null});OSArchitecture=$(if($osArch){$osArch}else{$null});ProcessArchitecture=$(if($processArch){$processArch}else{$null});CandidateExecutableSHA256=$(if(Test-Path -LiteralPath $StandaloneExecutable){(Get-FileHash -LiteralPath $StandaloneExecutable -Algorithm SHA256).Hash.ToLowerInvariant()}else{$null});CandidateInstallerSHA256=$(if(Test-Path -LiteralPath $InstallerPath){(Get-FileHash -LiteralPath $InstallerPath -Algorithm SHA256).Hash.ToLowerInvariant()}else{$null});Pass=@($events|Where-Object Status -eq 'PASS').Count;Fail=@($events|Where-Object Status -eq 'FAIL').Count;NotTested=@($events|Where-Object Status -eq 'NOT TESTED').Count;NotApplicable=@($events|Where-Object Status -eq 'NOT APPLICABLE').Count;Blocked=@($events|Where-Object Status -eq 'BLOCKED').Count;Events=$events.ToArray();CompletedUtc=[DateTime]::UtcNow.ToString('o')}
   $results|ConvertTo-Json -Depth 9|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'windows-arm64-emulation-results.json') -Encoding UTF8

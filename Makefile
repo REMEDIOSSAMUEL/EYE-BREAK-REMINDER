@@ -5,10 +5,11 @@ HOST_CXX ?= g++
 PYTHON ?= python3
 STRIP ?= x86_64-w64-mingw32-strip
 UPDATER_SMOKE_ARGS ?=
+EBR_TEST_PREVIOUS_APP ?= build/gui-test/baseline-test-executable.exe
 FLAGS = -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -mwindows -static -static-libgcc -static-libstdc++ -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE
 LIBS = -lcomctl32 -lcomdlg32 -ldwmapi -lwtsapi32 -lwinmm -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -ladvapi32 -luxtheme -lwinhttp -lversion -lbcrypt
 APP_HEADERS = src/direct_text.hpp src/fluent.hpp src/tray_icon.hpp src/fluent_overview.inc src/statistics.hpp src/statistics_dashboard.inc src/statistics_calendar.inc src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp src/web_application.inc src/web_surface_model.hpp src/web_surface.html
-.PHONY: all test windows-test package gui-test local-render-test tray-icon-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
+.PHONY: all test windows-test package gui-test local-render-test tray-icon-test storage-recovery-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test installer-transaction-test updater-fixture-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
 all: test release/EyeBreakReminder.exe
 release:
 	mkdir -p release
@@ -39,7 +40,12 @@ build/updater-windows-tests.exe: tests/updater_windows_tests.cpp src/update_chec
 build/updater-production-policy-test.exe: tests/updater_production_url_policy.cpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -static -static-libgcc -static-libstdc++ -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE $< -o $@ -lwinhttp -lbcrypt
 updater-windows-test: build/updater-windows-tests.exe build/updater-production-policy-test.exe build/gui-test/EyeBreakReminder.exe
-	EBR_TEST_PREVIOUS_APP="$$(cygpath -aw build/gui-test/EyeBreakReminder.exe)" ./build/updater-windows-tests.exe
+	test -f "$(EBR_TEST_PREVIOUS_APP)" || { echo "Missing isolated v1.4.0 updater baseline: $(EBR_TEST_PREVIOUS_APP)"; exit 2; }
+	mkdir -p build/v2.1.1-verification/tmp
+	EBR_TEST_ROOT="$$(cygpath -aw "build/v2.1.1-verification/updater-windows-tests.$$$$")" EBR_TEST_PREVIOUS_APP="$$(cygpath -aw "$(EBR_TEST_PREVIOUS_APP)")" ./build/updater-windows-tests.exe
+	EBR_TEST_ROOT="$$(cygpath -aw "build/v2.1.1-verification/updater-repeat-sha256.$$$$")" ./build/updater-windows-tests.exe --repeat-sha256
+	EBR_TEST_ROOT="$$(cygpath -aw "build/v2.1.1-verification/updater-invalid-temp.$$$$")" ./build/updater-windows-tests.exe --invalid-temp-root
+	TEMP="$$(cygpath -aw build/v2.1.1-verification/tmp)" TMP="$$(cygpath -aw build/v2.1.1-verification/tmp)" TMPDIR="$$(cygpath -aw build/v2.1.1-verification/tmp)" ./build/updater-windows-tests.exe --dns-failure-only
 	./build/updater-production-policy-test.exe
 build/updater-failing-installer-resources.o: tests/updater_failing_installer.rc | build
 	$(WINDRES) $< -O coff -o $@
@@ -54,12 +60,17 @@ tray-icon-test: build/tray-icon-tests.exe
 	./build/tray-icon-tests.exe build/tray-icon-contact-sheet.png build/tray-icon-state-sheet.png
 build/statistics-tests: tests/statistics_tests.cpp src/statistics.hpp src/core.hpp src/theme.hpp src/windows_services.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
-test: tests/core-tests build/statistics-tests build/updater-metadata-tests package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test
+test: tests/core-tests build/statistics-tests build/updater-metadata-tests package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test installer-transaction-test updater-fixture-contract-test
 	./tests/core-tests
 	./build/statistics-tests
 	./build/updater-metadata-tests
 
-windows-test: test tray-icon-test
+build/storage-recovery-tests.exe: tests/storage_recovery_tests.cpp src/windows_services.hpp src/core.hpp | build
+	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 $< -o $@ -lole32
+storage-recovery-test: build/storage-recovery-tests.exe
+	mkdir -p build/v2.1.1-verification/tmp
+	EBR_TEST_ROOT="$$(cygpath -aw "build/v2.1.1-verification/tmp/storage-recovery.$$$$")" ./build/storage-recovery-tests.exe
+windows-test: test tray-icon-test storage-recovery-test
 build/updater-metadata-tests: tests/updater_metadata_tests.cpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
 updater-metadata-test: build/updater-metadata-tests
@@ -70,6 +81,10 @@ update-signing-tool-test:
 	$(PYTHON) tests/update_signing_tool_tests.py
 windows-standard-user-event-contract-test:
 	$(PYTHON) tests/windows_standard_user_event_contract_tests.py
+installer-transaction-test:
+	$(PYTHON) tests/installer_transaction_tests.py
+updater-fixture-contract-test:
+	$(PYTHON) tests/updater_fixture_contract_tests.py
 release/EyeBreakReminder-Setup-x64.exe: release/EyeBreakReminder.exe installer/setup.nsi README.md docs/PRIVACY.md docs/VERIFICATION.md $(wildcard assets/installer-*.bmp)
 	$(MAKENSIS) -NOCD installer/setup.nsi
 package: all release/EyeBreakReminder-Setup-x64.exe

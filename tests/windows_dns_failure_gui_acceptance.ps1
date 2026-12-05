@@ -1,6 +1,7 @@
 param(
   [Parameter(Mandatory=$true)][string]$TestApplication,
-  [string]$EvidencePath = 'build/v1.4.0-updater-evidence/dns-failure-gui.json'
+  [string]$EvidencePath = 'build/v1.4.0-updater-evidence/dns-failure-gui.json',
+  [switch]$DropCompletionNotification
 )
 
 $ErrorActionPreference='Stop'
@@ -85,6 +86,7 @@ function Wait-TimerProgress([IntPtr]$window,[int]$initial,[int]$timeoutMilliseco
 function Close-TestApp([Diagnostics.Process]$process,[IntPtr]$window){if($null -eq $process){return};$process.Refresh();if($process.HasExited){return};if(-not [EBR_DNS_GUI_NATIVE]::RequestNormalExit($window)){throw 'Could not request normal exit from the isolated DNS test app.'};if(-not $process.WaitForExit(10000)){throw 'The isolated DNS test app did not exit through its normal message.'};$process.Refresh();if($process.ExitCode -ne 0){throw "The isolated DNS test app exited with $($process.ExitCode)."};$process.Dispose()}
 
 $script:assertions=0;$script:started=[DateTime]::UtcNow;$script:firstProcess=$null;$script:secondProcess=$null;$script:firstWindow=[IntPtr]::Zero;$script:secondWindow=[IntPtr]::Zero;$script:rootCreated=$false;$script:successfulReport=$null;$script:cleanupFailures=[Collections.Generic.List[string]]::new();$script:oldDataEnv=$env:EBR_GUI_TEST_DATA_DIRECTORY;$script:oldDnsEnv=$env:EBR_GUI_TEST_DNS_FAILURE
+if($env:EBR_GUI_TEST_DROP_UPDATE_NOTIFICATION -or $env:EBR_GUI_TEST_NO_RENDER_TIMER){throw 'Refusing a pre-existing GUI fault override.'}
 function Assert-That([bool]$passed,[string]$message){$script:assertions++;if(-not $passed){throw "DNS GUI assertion failed: $message"}}
 try{
   [void][IO.Directory]::CreateDirectory($testRoot);$script:rootCreated=$true
@@ -96,7 +98,10 @@ try{
   $appHash=Get-Hash $target;$settingsHash=Get-Hash $settingsPath;$historyHash=Get-Hash $historyPath;$sentinelHash=Get-Hash $sentinelPath
 
   $env:EBR_GUI_TEST_DATA_DIRECTORY=$data;$env:EBR_GUI_TEST_DNS_FAILURE='1'
+  if($DropCompletionNotification){$env:EBR_GUI_TEST_DROP_UPDATE_NOTIFICATION='1';$env:EBR_GUI_TEST_NO_RENDER_TIMER='1'}
   $script:firstProcess=Start-Process -FilePath $target -WorkingDirectory $install -PassThru
+  Remove-Item Env:\EBR_GUI_TEST_DROP_UPDATE_NOTIFICATION -ErrorAction SilentlyContinue
+  Remove-Item Env:\EBR_GUI_TEST_NO_RENDER_TIMER -ErrorAction SilentlyContinue
   Remove-Item Env:\EBR_GUI_TEST_DNS_FAILURE -ErrorAction SilentlyContinue
   $script:firstWindow=Wait-AppWindow $script:firstProcess
   Open-About $script:firstWindow
@@ -107,6 +112,12 @@ try{
   Click-Control $script:firstWindow 10
   $timerInitial=Get-TimerSeconds $script:firstWindow
   Assert-That (Wait-TimerProgress $script:firstWindow $timerInitial) 'the running timer continues progressing after the DNS failure'
+  $fallbackTrace=@()
+  if($DropCompletionNotification){
+    $tracePath=Join-Path $install 'test-update-modal-diagnostic.txt'
+    $fallbackTrace=@(Get-Content -LiteralPath $tracePath | Where-Object {$_ -match '^countdown-fallback mono=.+ cycle=\d+ queue_ms=\d+ ui_thread=\d+$'})
+    Assert-That ($fallbackTrace.Count -gt 0) 'the timer advanced by scheduler delivery with its native render timer disabled'
+  }
   Assert-That ((Get-Hash $target) -ceq $appHash -and (Get-Hash $settingsPath) -ceq $settingsHash -and (Get-Hash $historyPath) -ceq $historyHash -and (Get-Hash $sentinelPath) -ceq $sentinelHash) 'the DNS failure leaves the executable, settings, history and unrelated sentinel byte-identical'
   $updatesPath=Join-Path $data 'updates'
   Assert-That (-not(Test-Path -LiteralPath $updatesPath) -or @(Get-ChildItem -LiteralPath $updatesPath -Force).Count -eq 0) 'the DNS failure creates no update stage or installer payload'
@@ -125,6 +136,8 @@ try{
   Assert-That ((Get-Hash $historyPath) -ceq $historyHash -and (Get-Hash $sentinelPath) -ceq $sentinelHash -and (Get-Hash $target) -ceq $appHash) 'the successful retry also preserves application, history and unrelated files'
   Assert-That ([EBR_DNS_GUI_NATIVE]::Responsive($script:secondWindow)) 'the app remains responsive after the successful retry'
   $report=[ordered]@{Application='Eye Break Reminder';Scenario='Actual GUI DNS failure and successful retry after removing the test-only endpoint override';Status='PASS';Assertions=$script:assertions;InitialApplicationSHA256=$appHash;InitialSettingsSHA256=$settingsHash;HistorySHA256=$historyHash;DnsFailureLatest=$firstResult.Latest;DnsFailureStatus=$firstResult.Status;DnsFailureVisibleTexts=$firstResult.VisibleTexts;SuccessfulRetryLatest=$secondResult.Latest;SuccessfulRetryStatus=$secondResult.Status;SuccessfulRetryVisibleTexts=$secondResult.VisibleTexts;SettingsPreserved=$true;HistoryPreserved=$true;ApplicationResponsive=$true;TimerAdvanced=$true;NoInstallerLaunched=$true;HostScope='Disposable GitHub Actions Windows runner';TestOnlyDnsOverride='eye-break-reminder-dns-test.invalid; compiled only with EYEBREAK_TEST_BUILD';ProductionEndpointOverride=$false;ProductionTrustChanged=$false;HostRebooted=$false;UtcStarted=$script:started.ToString('o');UtcCompleted=[DateTime]::UtcNow.ToString('o')};$script:successfulReport=$report
+  $report.DroppedCompletionNotification=[bool]$DropCompletionNotification
+  $report.CountdownFallbackTrace=$fallbackTrace
   [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($evidence));$report|ConvertTo-Json -Depth 7|Set-Content -LiteralPath $evidence -Encoding utf8;Write-Host ($report|ConvertTo-Json -Depth 6)
 }catch{
   $failure=[ordered]@{Application='Eye Break Reminder';Scenario='Actual GUI DNS failure and retry';Status='FAIL';Failure=$_.Exception.ToString();Assertions=$script:assertions;HostScope='Disposable GitHub Actions Windows runner';ProductionTrustChanged=$false;HostRebooted=$false;UtcStarted=$script:started.ToString('o');UtcCompleted=[DateTime]::UtcNow.ToString('o')}
@@ -134,6 +147,8 @@ try{
   if($null -ne $script:secondProcess){try{Close-TestApp $script:secondProcess $script:secondWindow}catch{$script:cleanupFailures.Add("Retry isolated DNS app cleanup: $($_.Exception.Message)");Write-Warning $script:cleanupFailures[$script:cleanupFailures.Count-1]}}
   if($null -eq $script:oldDataEnv){Remove-Item Env:\EBR_GUI_TEST_DATA_DIRECTORY -ErrorAction SilentlyContinue}else{$env:EBR_GUI_TEST_DATA_DIRECTORY=$script:oldDataEnv}
   if($null -eq $script:oldDnsEnv){Remove-Item Env:\EBR_GUI_TEST_DNS_FAILURE -ErrorAction SilentlyContinue}else{$env:EBR_GUI_TEST_DNS_FAILURE=$script:oldDnsEnv}
+  Remove-Item Env:\EBR_GUI_TEST_DROP_UPDATE_NOTIFICATION -ErrorAction SilentlyContinue
+  Remove-Item Env:\EBR_GUI_TEST_NO_RENDER_TIMER -ErrorAction SilentlyContinue
   if($script:rootCreated){$resolved=[IO.Path]::GetFullPath($testRoot);if($resolved.StartsWith($runnerPrefix,[StringComparison]::OrdinalIgnoreCase)-and (Test-Path -LiteralPath $resolved)){Remove-Item -LiteralPath $resolved -Recurse -Force -ErrorAction SilentlyContinue;if(Test-Path -LiteralPath $resolved){$script:cleanupFailures.Add('The isolated DNS GUI test directory remained after cleanup.')}}}
 }
 if($script:successfulReport -and $script:successfulReport.Status -ceq 'PASS' -and $script:cleanupFailures.Count -eq 0){exit 0}

@@ -49,16 +49,34 @@ inline bool localDataDirectory(std::wstring&out){
 #endif
 }
 inline std::wstring productVersion(const std::wstring&path){DWORD ignored=0,size=GetFileVersionInfoSizeW(path.c_str(),&ignored);if(!size||size>4*1024*1024)return{};std::vector<BYTE>data(size);if(!GetFileVersionInfoW(path.c_str(),0,size,data.data()))return{};VS_FIXEDFILEINFO*info=nullptr;UINT length=0;if(!VerQueryValueW(data.data(),L"\\",reinterpret_cast<void**>(&info),&length)||!info||length<sizeof(*info))return{};return std::to_wstring(HIWORD(info->dwProductVersionMS))+L"."+std::to_wstring(LOWORD(info->dwProductVersionMS))+L"."+std::to_wstring(HIWORD(info->dwProductVersionLS));}
+class PayloadHandle {
+    HANDLE file;
+public:
+    explicit PayloadHandle(const std::wstring&path):file(CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,
+        OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN|FILE_FLAG_OPEN_REPARSE_POINT,nullptr)){}
+    ~PayloadHandle(){if(file!=INVALID_HANDLE_VALUE)CloseHandle(file);}
+    PayloadHandle(const PayloadHandle&)=delete;
+    PayloadHandle& operator=(const PayloadHandle&)=delete;
+    bool hash(std::string&out,const std::uint64_t*expectedSize=nullptr) const {
+        FILE_ATTRIBUTE_TAG_INFO tag{};
+        if(file==INVALID_HANDLE_VALUE||!GetFileInformationByHandleEx(file,FileAttributeTagInfo,&tag,sizeof(tag))||
+           (tag.FileAttributes&(FILE_ATTRIBUTE_REPARSE_POINT|FILE_ATTRIBUTE_DIRECTORY)))return false;
+        LARGE_INTEGER size{};
+        if(expectedSize&&(!GetFileSizeEx(file,&size)||static_cast<std::uint64_t>(size.QuadPart)!=*expectedSize))return false;
+        client_detail::HashProvider provider;
+        if(!provider.open())return false;
+        BYTE buffer[64*1024];DWORD read=0;
+        do{
+            if(!ReadFile(file,buffer,sizeof(buffer),&read,nullptr))return false;
+            if(read&&BCryptHashData(provider.hash,buffer,read,0)<0)return false;
+        }while(read);
+        BYTE digest[32]{};
+        if(BCryptFinishHash(provider.hash,digest,sizeof(digest),0)<0)return false;
+        out=client_detail::hex(digest,sizeof(digest));return true;
+    }
+};
 inline bool hashFile(const std::wstring&path,std::string&out){
-    HANDLE file=CreateFileW(path.c_str(),GENERIC_READ,FILE_SHARE_READ,nullptr,OPEN_EXISTING,FILE_FLAG_SEQUENTIAL_SCAN|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);if(file==INVALID_HANDLE_VALUE)return false;
-    FILE_ATTRIBUTE_TAG_INFO tag{};bool ok=GetFileInformationByHandleEx(file,FileAttributeTagInfo,&tag,sizeof(tag))&&!(tag.FileAttributes&FILE_ATTRIBUTE_REPARSE_POINT);
-    BCRYPT_ALG_HANDLE algorithm{};BCRYPT_HASH_HANDLE hash{};DWORD objectSize=0,got=0;if(ok)ok=BCryptOpenAlgorithmProvider(&algorithm,BCRYPT_SHA256_ALGORITHM,nullptr,0)>=0&&BCryptGetProperty(algorithm,BCRYPT_OBJECT_LENGTH,reinterpret_cast<PUCHAR>(&objectSize),sizeof(objectSize),&got,0)>=0&&objectSize>0;
-    std::vector<BYTE>object;if(ok){object.resize(objectSize);ok=BCryptCreateHash(algorithm,&hash,object.data(),objectSize,nullptr,0,0)>=0;}
-    BYTE buffer[64*1024];DWORD read=0;while(ok){if(!ReadFile(file,buffer,sizeof(buffer),&read,nullptr)){ok=false;break;}if(!read)break;ok=BCryptHashData(hash,buffer,read,0)>=0;}
-    if(ok){BYTE digest[32]{};ok=BCryptFinishHash(hash,digest,sizeof(digest),0)>=0;if(ok)out=client_detail::hex(digest,sizeof(digest));}
-    if(hash)BCryptDestroyHash(hash);
-    if(algorithm)BCryptCloseAlgorithmProvider(algorithm,0);
-    CloseHandle(file);return ok;
+    return PayloadHandle(path).hash(out);
 }
 inline bool writeJournal(const Transaction&t,const wchar_t*phase,const std::wstring&message={}){
     const std::wstring path=t.stagingDirectory+L"\\transaction-state.ini";
@@ -680,8 +698,10 @@ inline void performTransaction(Transaction t,UiState&ui){
     if(productVersion(t.targetExecutable)!=t.previousVersion||!CopyFileW(t.targetExecutable.c_str(),previous.c_str(),TRUE)||!hashFile(previous,previousHash)||previousHash!=t.previousSha256||!backupData(t)||!backupInstalledFiles(t)){
         abortBeforeInstall(L"The current application or its settings could not be backed up and verified. The update was not installed.");return;
     }
-    std::string actual;WIN32_FILE_ATTRIBUTE_DATA artifactInfo{};const bool sizeMatches=GetFileAttributesExW(t.artifactPath.c_str(),GetFileExInfoStandard,&artifactInfo)&&((std::uint64_t(artifactInfo.nFileSizeHigh)<<32)|artifactInfo.nFileSizeLow)==t.expectedSize;
-    if(!sizeMatches||!hashFile(t.artifactPath,actual)||actual!=t.sha256){abortBeforeInstall(L"The staged update failed its final size or SHA-256 verification. It was not executed.");return;}
+    // Deny writes and deletion of this verified file until the transaction stops using it.
+    const PayloadHandle payload(t.artifactPath);
+    std::string actual;
+    if(!payload.hash(actual,&t.expectedSize)||actual!=t.sha256){abortBeforeInstall(L"The staged update failed its final size or SHA-256 verification. It was not executed.");return;}
     if((t.kind=="installed"&&productVersion(t.artifactPath)!=t.version)||(t.kind=="portable"&&(productVersion(t.artifactPath)!=t.version||actual!=t.expectedApplicationSha256))){abortBeforeInstall(L"The downloaded update does not contain the expected application version and identity.");return;}
     std::string finalManifest,finalSignature;
     const bool finalMetadataRead=eye::win::read(t.stagingDirectory+L"\\EyeBreakReminder-UpdateManifest.json",finalManifest,16384)&&

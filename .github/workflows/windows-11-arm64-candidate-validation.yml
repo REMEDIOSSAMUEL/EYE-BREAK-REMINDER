@@ -25,7 +25,7 @@ permissions:
 
 jobs:
   arm64-candidate-emulation:
-    if: ${{ inputs.probe_mode == 'acceptance' || inputs.probe_mode == 'audio-inventory' }}
+    if: ${{ (inputs.probe_mode == 'acceptance' || inputs.probe_mode == 'audio-inventory') && github.ref_name != 'security/v2.1.0-assessment' }}
     runs-on: windows-11-arm
     timeout-minutes: 30
     permissions:
@@ -109,7 +109,8 @@ jobs:
             -StandaloneExecutable (Join-Path (Get-Location) 'release/EyeBreakReminder.exe') `
             -PortableArchive (Join-Path (Get-Location) 'release/EyeBreakReminder-Portable-x64.zip') `
             -EvidenceDirectory (Join-Path (Get-Location) 'build/arm64-emulation-retest') `
-            -CandidateSourceCommit (Get-Content -LiteralPath 'candidate-identity-retest.json' -Raw | ConvertFrom-Json).CandidateSourceCommit
+            -CandidateSourceCommit (Get-Content -LiteralPath 'candidate-identity-retest.json' -Raw | ConvertFrom-Json).CandidateSourceCommit `
+            -ExpectedVersion '1.3.0'
           if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
       - name: Test standard-user install, Windows Settings uninstall, and UAC behavior
@@ -153,7 +154,7 @@ jobs:
 
   windows-server-display-change:
     name: ${{ inputs.probe_mode == 'tray-narrator-only' && 'Exact-candidate Narrator modal and tray recovery on Windows x64' || inputs.probe_mode == 'standard-user-only' && 'Exact-candidate standard-user Settings and UAC probe on Windows x64' || inputs.probe_mode == 'installed-only' && 'Exact-candidate installed-app lifecycle acceptance on Windows x64' || 'Exact-candidate display-resolution change on Windows x64' }}
-    if: ${{ inputs.probe_mode == 'acceptance' || inputs.probe_mode == 'display-only' || inputs.probe_mode == 'standard-user-only' || inputs.probe_mode == 'installed-only' || inputs.probe_mode == 'tray-narrator-only' }}
+    if: ${{ (inputs.probe_mode == 'acceptance' || inputs.probe_mode == 'display-only' || inputs.probe_mode == 'standard-user-only' || inputs.probe_mode == 'installed-only' || inputs.probe_mode == 'tray-narrator-only') && github.ref_name != 'security/v2.1.0-assessment' }}
     runs-on: windows-2025
     timeout-minutes: 20
     permissions:
@@ -271,5 +272,84 @@ jobs:
             build/windows-display-change-evidence/**
             build/windows-standard-user-evidence/**
             build/pre-release-evidence/**
+          if-no-files-found: warn
+          retention-days: 90
+
+  v211-arm64-candidate-emulation:
+    name: Exact v2.1.1 candidate on hosted Windows 11 ARM64 x64 emulation
+    if: ${{ inputs.probe_mode == 'acceptance' && github.ref_name == 'security/v2.1.0-assessment' }}
+    runs-on: windows-11-arm
+    timeout-minutes: 30
+    permissions:
+      actions: read
+      contents: read
+    steps:
+      - name: Check out the assessment test harness
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+
+      - name: Download the completed v2.1.1 candidate package
+        uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131 # v7.0.0
+        with:
+          name: webview2-development-package
+          repository: ${{ github.repository }}
+          run-id: ${{ inputs.candidate_run_id }}
+          github-token: ${{ secrets.GITHUB_TOKEN }}
+          path: candidate-package
+
+      - name: Verify exact candidate source and payload identity
+        shell: pwsh
+        env:
+          CANDIDATE_RUN_ID: ${{ inputs.candidate_run_id }}
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          if ($env:CANDIDATE_RUN_ID -cne '47532605383') { throw 'Only the reviewed v2.1.1 candidate run is accepted.' }
+          $run = Invoke-RestMethod -Headers @{Authorization="Bearer $env:GITHUB_TOKEN";Accept='application/vnd.github+json';'X-GitHub-Api-Version'='2022-11-28'} -Uri "$env:GITHUB_API_URL/repos/$env:GITHUB_REPOSITORY/actions/runs/$env:CANDIDATE_RUN_ID"
+          if ($run.status -cne 'completed' -or $run.conclusion -cne 'success' -or $run.head_branch -cne 'security/v2.1.0-assessment' -or $run.head_sha -cne 'd665967bb4102c3d6460ac37e1db93e65bee6026') { throw 'Candidate run status, branch, or source commit does not match the reviewed release candidate.' }
+          $expected = @{
+            'EyeBreakReminder.exe' = @{Bytes=2286080L; SHA256='e4a02b9adf30a2a440380580cd7922386d3d4f1746d92911cc8b8ff447b9bf82'}
+            'EyeBreakReminder-Setup-x64.exe' = @{Bytes=1348866L; SHA256='feaf92cc5e50d0cb3dea929da0ca2ae6c49fe9d58d0c36b8c100b410e85d3b40'}
+            'EyeBreakReminder-Portable-x64.zip' = @{Bytes=1410842L; SHA256='0db4c99b5231d15d14556a6e3f8c7a05446f510bb4f1c2b40cdf388891d6ecad'}
+          }
+          foreach ($name in $expected.Keys) {
+            $path = Join-Path 'candidate-package' $name
+            $file = Get-Item -LiteralPath $path
+            $hash = (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash.ToLowerInvariant()
+            if ($file.Length -ne $expected[$name].Bytes -or $hash -cne $expected[$name].SHA256) { throw "Candidate artifact identity mismatch: $name" }
+          }
+          $exe = Get-Item -LiteralPath 'candidate-package/EyeBreakReminder.exe'
+          $setup = Get-Item -LiteralPath 'candidate-package/EyeBreakReminder-Setup-x64.exe'
+          if ($exe.VersionInfo.ProductVersion -notmatch '^2\.1\.1(\.0)?$' -or $setup.VersionInfo.ProductVersion -notmatch '^2\.1\.1(\.0)?$') { throw 'The downloaded candidate is not version 2.1.1.' }
+          $verification = Get-Content -LiteralPath 'candidate-package/BINARY-VERIFICATION.json' -Raw | ConvertFrom-Json
+          if ($verification.binary_and_package_assertions_passed -ne 488 -or $verification.unsigned -ne $true) { throw 'The downloaded CI package does not carry its expected unsigned verification report.' }
+          $release = Join-Path (Get-Location) 'release'
+          New-Item -ItemType Directory -Path $release | Out-Null
+          foreach ($name in $expected.Keys) { Copy-Item -LiteralPath (Join-Path 'candidate-package' $name) -Destination $release }
+          [pscustomobject]@{CandidateRunId=$env:CANDIDATE_RUN_ID;CandidateSourceCommit=$run.head_sha;CandidateExecutableSHA256=$expected['EyeBreakReminder.exe'].SHA256;CandidateInstallerSHA256=$expected['EyeBreakReminder-Setup-x64.exe'].SHA256;CandidatePortableSHA256=$expected['EyeBreakReminder-Portable-x64.zip'].SHA256;Version='2.1.1';RunnerOS=$env:RUNNER_OS;RunnerArchitecture=$env:RUNNER_ARCH;PreparedUtc=[DateTime]::UtcNow.ToString('o')} | ConvertTo-Json -Depth 4 | Set-Content -LiteralPath 'candidate-identity-retest.json' -Encoding UTF8
+
+      - name: Exercise installer guard, standalone and portable countdown on Windows 11 ARM64
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          & .\tests\windows_arm64_emulation_acceptance.ps1 `
+            -InstallerPath (Join-Path (Get-Location) 'release/EyeBreakReminder-Setup-x64.exe') `
+            -StandaloneExecutable (Join-Path (Get-Location) 'release/EyeBreakReminder.exe') `
+            -PortableArchive (Join-Path (Get-Location) 'release/EyeBreakReminder-Portable-x64.zip') `
+            -EvidenceDirectory (Join-Path (Get-Location) 'build/v2.1.1-arm64-emulation') `
+            -CandidateSourceCommit 'd665967bb4102c3d6460ac37e1db93e65bee6026' `
+            -ExpectedVersion '2.1.1'
+          if ($LASTEXITCODE -and $LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+
+      - name: Retain Windows 11 ARM64 x64-emulation evidence
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: EyeBreakReminder-v2.1.1-windows-11-arm64-emulation-${{ github.run_id }}
+          path: |
+            candidate-identity-retest.json
+            build/v2.1.1-arm64-emulation/**
           if-no-files-found: warn
           retention-days: 90

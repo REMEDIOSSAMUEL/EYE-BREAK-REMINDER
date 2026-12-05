@@ -21,6 +21,7 @@
 #include <array>
 #include <atomic>
 #include <commdlg.h>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <optional>
@@ -98,8 +99,8 @@ struct Colors {
  COLORREF defaultWorkAccent{},defaultBreakAccent{},workAccent{},breakAccent{},focus{},workButtonText{},breakButtonText{};
  bool dark=true,contrast=false,systemContrast=false;
 };
-struct UpdateDispatch {std::mutex mutex;HWND target{};bool alive=true;};
 struct UpdateMessage {updates::CheckResult result;updates::ReleaseDetails release;bool automatic=false;};
+struct UpdateDispatch {std::mutex mutex;HWND target{};std::optional<UpdateMessage> pending;};
 struct DownloadDialogState {std::atomic_bool cancelled{false},done{false};mutable std::mutex mutex;updates::DownloadProgress progress;updates::DownloadResult result;std::wstring phase=L"Downloading";};
 struct UpdateChoiceResult {bool install=false,clean=false,deferred=false;};
 class Application;
@@ -134,7 +135,7 @@ public:
  Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
  std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{},sectionPicker{};std::vector<Monitor> displays;
- Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
+ Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false;SaveWarningState settingsSaveWarning,timerSaveWarning;
  int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};HICON trayDynamicIcon{},trayPreviewNumber{},trayPreviewRing{};std::wstring trayTooltipCache,trayIconCache,trayPreviewOriginalData,trayPreviewNumberData,trayPreviewRingData;int trayPreviewDpi=0;COLORREF trayPreviewAccent=0;double trayIconRetryAt=0;
  ScrollModel settingsScroller,breakScroller;
  std::array<double,SECTION_COUNT> settingsScrollDips{};
@@ -298,9 +299,10 @@ public:
   const std::wstring value=wide(theme::formatHexColor(themeColor(accentSwatch(work))));DrawTextW(draw->hDC,value.c_str(),-1,&text,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
   RestoreDC(draw->hDC,saved);return true;
  }
- bool saveFile(const wchar_t* name,const std::string&content){if(writeAtomic(directory+L"\\"+name,content))return true;if(!saveWarned&&!locked&&!sleeping&&!quitting){saveWarned=true;error(L"Your changes couldn't be saved. Check that your device has free space and try again.");}return false;}
- void saveSettings(){captureBounds();saveFile(L"settings.ini",encodeSettings(settings));dirtySettings=false;}
- void saveTimer(){saveFile(L"timer.dat",encodeTimer(engine->save()));}
+ bool saveFile(const wchar_t* name,const std::string&content,SaveWarningState&warning){if(writeAtomic(directory+L"\\"+name,content)){warning.succeeded();return true;}if(warning.failed(!locked&&!sleeping&&!quitting))error(L"Your changes couldn't be saved. Check that your device has free space and try again.");return false;}
+ bool settingsUnavailable=false,timerUnavailable=false;
+ void saveSettings(){captureBounds();dirtySettings=!settingsUnavailable&&!saveFile(L"settings.ini",encodeSettings(settings),settingsSaveWarning);}
+ void saveTimer(){if(!timerUnavailable)saveFile(L"timer.dat",encodeTimer(engine->save()),timerSaveWarning);}
  void saveHistory(){
   if(writeAtomic(directory+L"\\history.dat",encodeHistory(history))){
    historyWriteFailed=false;
@@ -359,19 +361,23 @@ public:
 #endif
  #include "fluent_overview.inc"
  void load(){
-  directory=dataDirectory();std::string text;bool damaged=false;
-  auto path=directory+L"\\settings.ini";if(exists(path)&&(!read(path,text,65536)||!decodeSettings(text,settings))){quarantine(path);settings={};damaged=true;}settings.validate();for(std::size_t i=0;i<pickerCustomColors.size();++i){auto color=settings.pickerCustomColors[i];pickerCustomColors[i]=RGB((color>>16)&0xff,(color>>8)&0xff,color&0xff);}settings.startup=startupEnabled();
-  engine=std::make_unique<Engine>(settings,monotonic,utc,localTime);Saved saved;path=directory+L"\\timer.dat";
-  if(settings.restore&&exists(path)){if(!read(path,text,1024)||!decodeTimer(text,saved)||!engine->restore(saved)){quarantine(path);damaged=true;}}
-  observeEnvironment(true,false);
-  path=directory+L"\\history.dat";
-  if(GetFileAttributesW(path.c_str())!=INVALID_FILE_ATTRIBUTES){
-   historyUnavailable=!read(path,text)||!decodeHistory(text,history,utc());
-  }else{
-   const auto reason=GetLastError();
-   historyUnavailable=reason!=ERROR_FILE_NOT_FOUND&&reason!=ERROR_PATH_NOT_FOUND;
+  directory=dataDirectory();
+  const auto settingsStatus=loadRecoverable(directory+L"\\settings.ini",65536,[&](const std::string&bytes){return decodeSettings(bytes,settings);});
+  settingsUnavailable=settingsStatus==SavedFile::Unavailable;
+  settings.validate();for(std::size_t i=0;i<pickerCustomColors.size();++i){auto color=settings.pickerCustomColors[i];pickerCustomColors[i]=RGB((color>>16)&0xff,(color>>8)&0xff,color&0xff);}settings.startup=startupEnabled();
+  engine=std::make_unique<Engine>(settings,monotonic,utc,localTime);
+  auto timerStatus=SavedFile::Ready;
+  if(settings.restore){
+   timerStatus=loadRecoverable(directory+L"\\timer.dat",1024,[&](const std::string&bytes){
+    Saved saved;return decodeTimer(bytes,saved)&&engine->restore(saved);
+   });
   }
-  if(damaged)PostMessageW(main,WM_APP+3,0,0);
+  timerUnavailable=settingsUnavailable||timerStatus==SavedFile::Unavailable;
+  observeEnvironment(true,false);
+  std::string text;
+  const auto historyStatus=readFile(directory+L"\\history.dat",text,2*1024*1024);
+  historyUnavailable=historyStatus!=FileRead::Missing&&(historyStatus!=FileRead::Ok||!decodeHistory(text,history,utc()));
+  if(settingsStatus!=SavedFile::Ready||timerStatus!=SavedFile::Ready)PostMessageW(main,WM_APP+3,0,0);
  }
  static double systemTextScale(){
   DWORD scale=100,size=sizeof(scale);
@@ -893,7 +899,12 @@ public:
   }
  }
  void setUpdatePhase(UpdatePhase phase){
+  const bool checkingChanged=(updatePhase==UpdatePhase::Checking)!=(phase==UpdatePhase::Checking);
   updatePhase=phase;
+  if(checkingChanged){
+   updateResultPoll=phase==UpdatePhase::Checking?monotonic()+2*schedulerClockScale():0;
+   schedule(false);
+  }
   if(HWND button=find(UPDATE_CHECK)){
    SetWindowTextW(button,updateButtonText());
    EnableWindow(button,phase==UpdatePhase::Idle);
@@ -1419,6 +1430,15 @@ public:
    if(!updateExitPending){setUpdatePhase(UpdatePhase::Idle);queueDeferredAutomaticUpdate();}
    if(HWND h=find(UPDATE_OPEN))InvalidateRect(h,nullptr,TRUE);
   }
+  void takeUpdateResult(){
+   if(!updateDispatch)return;
+   std::optional<UpdateMessage> pending;
+   {
+    std::lock_guard<std::mutex> lock(updateDispatch->mutex);
+    pending.swap(updateDispatch->pending);
+   }
+   if(pending)applyUpdateResult(std::move(*pending));
+  }
   void startUpdateCheck(bool automatic=false){
 #ifdef EYEBREAK_LOCAL_RENDER_BUILD
    return;
@@ -1436,9 +1456,14 @@ public:
      updates::CheckResult result;updates::ReleaseDetails release;
      try{result=updates::evaluate(latestReleaseResponse(),utf8(installed),&release);if(result.state==updates::State::UpdateAvailable){std::string authenticationError;if(!updates::authenticateReleaseMetadata(release,utf8(installed),authenticationError)){result.state=updates::State::Failed;result.error=std::move(authenticationError);}}}
      catch(...){result.error="The update check could not be completed.";}
-     std::unique_ptr<UpdateMessage> message(new(std::nothrow) UpdateMessage{std::move(result),std::move(release),automatic});if(!message)return;
      std::lock_guard<std::mutex> lock(dispatch->mutex);
-     if(dispatch->alive&&dispatch->target&&PostMessageW(dispatch->target,UPDATE_RESULT,0,reinterpret_cast<LPARAM>(message.get())))message.release();
+     if(!dispatch->target)return;
+     dispatch->pending.emplace(UpdateMessage{std::move(result),std::move(release),automatic});
+#ifdef EYEBREAK_TEST_BUILD
+     if(updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_DROP_UPDATE_NOTIFICATION"))return;
+#endif
+     // The scheduler polls the mailbox while a check is active if the queue rejects this wakeup.
+     PostMessageW(dispatch->target,UPDATE_RESULT,0,0);
     });}
    catch(...){setUpdateLabel(UPDATE_STATUS,L"Windows could not start the update check.");setUpdatePhase(UpdatePhase::Idle);}
   }
@@ -2491,10 +2516,13 @@ public:
   void updateRenderTimer(){
    if(!main)return;
    UINT interval=0;
-   if(engine){auto s=engine->snapshot();if(!engine->isSuspended()&&s.counting()&&((!hidden&&!IsIconic(main)&&page==0)||breakWindow)){BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);interval=animations?250:1000;}}
+   if(engine&&visibleCountdown(engine->snapshot())){BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);interval=animations?250:1000;}
    InterlockedExchange(&resizeVisualInterval,LONG(interval));
    if(interval==renderTimerInterval)return;
    if(renderTimerInterval){KillTimer(main,RENDER);renderTimerInterval=0;}
+#ifdef EYEBREAK_TEST_BUILD
+   if(updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_NO_RENDER_TIMER"))interval=0;
+#endif
    if(interval&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
    if(engine)schedule(false);
   }
@@ -2550,6 +2578,18 @@ public:
  // wall-clock instants, so with the schedule on the deadline is also re-derived at least once a minute; a clock or time-zone change
  // that Windows does not announce cannot leave a hidden window in the wrong state for long. The engine checks the schedule before
  // a due countdown can start a break.
+ CountdownRefresh countdownRefresh;
+ double updateResultPoll=0;
+ bool visibleCountdown(const Snapshot& s)const{
+  return !engine->isSuspended()&&s.counting()&&((IsWindowVisible(main)&&!IsIconic(main)&&page==0)||breakWindow);
+ }
+ static constexpr double schedulerClockScale(){
+#ifdef EYEBREAK_TEST_BUILD
+  return monotonicScale;
+#else
+  return 1;
+#endif
+ }
  void schedule(bool refreshSchedule=true){
   auto s=engine->snapshot();double now=monotonic(),next=0;bool away=engine->isSuspended();
   if(!away&&s.counting())next=now+s.remaining;
@@ -2565,18 +2605,21 @@ public:
   // Alternative appearances reuse the existing engine worker for a once-per-second native refresh.
   // This keeps the tray and Timer page current even if a WM_TIMER render tick is delayed or lost.
   if(!away&&settings.trayAppearance!=0&&s.counting()){const double trayRefresh=now+1.0;next=next>0?std::min(next,trayRefresh):trayRefresh;}
+  const double fallback=countdownRefresh.schedule(!updateExitPending&&!quitting&&visibleCountdown(s),now,schedulerClockScale());
+  if(fallback>0)next=next>0?std::min(next,fallback):fallback;
+  if(updateResultPoll>0)next=next>0?std::min(next,updateResultPoll):updateResultPoll;
   EnterCriticalSection(&deadlineLock);deadline=next;LeaveCriticalSection(&deadlineLock);SetEvent(dueEvent);
  }
-  static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0,clockScale=1.0;
-#ifdef EYEBREAK_TEST_BUILD
-   clockScale=monotonicScale;
-#endif
+  static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0;constexpr double clockScale=schedulerClockScale();
    for(;;){EnterCriticalSection(&self->deadlineLock);double when=self->deadline;LeaveCriticalSection(&self->deadlineLock);
    LONG interval=InterlockedCompareExchange(&self->resizeVisualInterval,0,0);bool resizing=InterlockedCompareExchange(&self->interactiveResize,0,0)!=0&&interval>0;double now=monotonic();if(resizing){if(nextVisual<=0)nextVisual=now+interval/1000.0*clockScale;}else nextVisual=0;
    double wakeAt=when;if(resizing&&(wakeAt<=0||nextVisual<wakeAt))wakeAt=nextVisual;DWORD timeout=wakeAt<=0?INFINITE:DWORD(std::clamp(std::ceil((wakeAt-now)*1000/clockScale),1.0,double(MAXDWORD-1)));
-   DWORD result=WaitForMultipleObjects(2,events,FALSE,timeout);if(result==WAIT_OBJECT_0||result==WAIT_FAILED)return 0;if(result==WAIT_TIMEOUT){double after=monotonic();bool due=false;
-    if(when>0&&after>=when){EnterCriticalSection(&self->deadlineLock);if(self->deadline==when){self->deadline=0;due=true;}LeaveCriticalSection(&self->deadlineLock);}if(due)PostMessageW(self->main,ENGINE_MESSAGE,0,0);
-    LONG currentInterval=InterlockedCompareExchange(&self->resizeVisualInterval,0,0);if(InterlockedCompareExchange(&self->interactiveResize,0,0)!=0&&currentInterval>0&&nextVisual>0&&after>=nextVisual){nextVisual=after+currentInterval/1000.0;if(InterlockedCompareExchange(&self->resizeRefreshPosted,1,0)==0&&!PostMessageW(self->main,RESIZE_REFRESH,0,0))InterlockedExchange(&self->resizeRefreshPosted,0);}}}}
+   DWORD result=WaitForMultipleObjects(2,events,FALSE,timeout);if(result==WAIT_OBJECT_0||result==WAIT_FAILED)return 0;if(result==WAIT_TIMEOUT){double after=monotonic();
+    if(when>0&&after>=when){EnterCriticalSection(&self->deadlineLock);if(self->deadline==when){
+      // Keep a bounded retry if the queue rejects this notification.
+      self->deadline=PostMessageW(self->main,ENGINE_MESSAGE,0,0)?0:after+0.1*clockScale;
+    }LeaveCriticalSection(&self->deadlineLock);}
+    LONG currentInterval=InterlockedCompareExchange(&self->resizeVisualInterval,0,0);if(InterlockedCompareExchange(&self->interactiveResize,0,0)!=0&&currentInterval>0&&nextVisual>0&&after>=nextVisual){nextVisual=after+currentInterval/1000.0*clockScale;if(InterlockedCompareExchange(&self->resizeRefreshPosted,1,0)==0&&!PostMessageW(self->main,RESIZE_REFRESH,0,0))InterlockedExchange(&self->resizeRefreshPosted,0);}}}}
  void changed(){auto snap=engine->snapshot();applyTheme();updateAccessibleTimer();
   if(snap.phase!=Phase::Break)dismissBreak();
   // Operating hours closed during a break the user started: it may finish, but no alarm, notification or snooze outside hours.
@@ -2700,7 +2743,13 @@ public:
  }
  void suspend(bool isLock){engine->suspend(isLock);dismissBreak();schedule();saveTimer();}
  void wake(){if(locked||sleeping||!engine->isSuspended())return;fullscreenExitSince.reset();engine->wake(false);observeEnvironment(true,false);tickTimer();schedule();if(engine->snapshot().phase==Phase::Break)showBreak();}
- void exit(){if(quitting)return;quitting=true;saveSettings();saveTimer();dismissBreak();DestroyWindow(main);}
+ void stopScheduler(){
+  if(stopEvent)SetEvent(stopEvent);
+  // This worker only waits on events and posts asynchronous messages. It must
+  // return before its events, critical section or Application can be released.
+  if(worker){WaitForSingleObject(worker,INFINITE);CloseHandle(worker);worker=nullptr;}
+ }
+ void exit(){if(quitting)return;quitting=true;saveSettings();saveTimer();if(historyWriteFailed)saveHistory();dismissBreak();DestroyWindow(main);}
  LRESULT color(HDC dc,HWND child=nullptr,bool input=false,bool seamless=false,bool form=false){
   bool dimmed=false;
   if(child&&!input&&!IsWindowEnabled(child)){
@@ -2752,7 +2801,8 @@ public:
    case WM_ERASEBKGND:return 1;
    case WM_DRAWITEM:{
     auto* draw=reinterpret_cast<DRAWITEMSTRUCT*>(l);
-    if(draw&&draw->CtlID==ABOUT_ICON){
+    if(!draw)return FALSE;
+    if(draw->CtlID==ABOUT_ICON){
      const RECT& rect=draw->rcItem;
       const int size=std::max(1,std::min(a.px(34),int(rect.bottom-rect.top)-a.px(2)));
      FillRect(draw->hDC,&rect,a.formCardBrush);
@@ -2836,12 +2886,24 @@ public:
    case WEB_FAILED:
     a.failMainWeb();
     return 0;
-   case WM_SHOWWINDOW:
-    if(!w)a.suspendPagePresentation();
-    else if(a.settingsPane&&!a.hidden&&!IsIconic(hwnd))a.openMainWeb();
-    break;
    case WM_MOVE:a.mainWeb.geometryChanged();break;
 #endif
+   case WM_SHOWWINDOW:
+    if(w)a.hidden=false;
+#ifdef EYEBREAK_WEBVIEW2
+    if(!w)a.suspendPagePresentation();
+    else if(a.settingsPane&&!IsIconic(hwnd))a.openMainWeb();
+#endif
+    break;
+   case WM_WINDOWPOSCHANGED:{
+    // Shell restore can show a tray-hidden window without calling showMain().
+    const auto* position=reinterpret_cast<const WINDOWPOS*>(l);
+    if(a.engine&&position&&(position->flags&(SWP_SHOWWINDOW|SWP_HIDEWINDOW))){
+     if(IsWindowVisible(hwnd)&&!IsIconic(hwnd))a.hidden=false;
+     a.updateRenderTimer();
+    }
+    break;
+   }
    case WM_SIZE:
     if(a.settingsPane&&!a.applyingMainDpi){
      if(w==SIZE_MINIMIZED){
@@ -2849,7 +2911,10 @@ public:
       a.suspendPagePresentation();
 #endif
       if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);
-     }else a.layout();
+     }else{
+      if(IsWindowVisible(hwnd))a.hidden=false;
+      a.layout();
+     }
      a.updateRenderTimer();
     }
     return 0;
@@ -2906,16 +2971,46 @@ public:
    case WM_COMMAND:
     if(HIWORD(w)==BN_CLICKED&&a.sidebarReceivingFocus&&reinterpret_cast<HWND>(l)==a.sidebarReceivingFocus)return 0;
     a.command(LOWORD(w),HIWORD(w));return 0;
-   case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();
+   case WM_TIMER:if(w==RENDER){a.countdownRefresh.rendered(monotonic());a.refreshTimerDisplay();}else if(w==CHECKPOINT){a.takeUpdateResult();if(!a.quitting){a.saveTimer();if(a.dirtySettings)a.saveSettings();if(a.historyWriteFailed)a.saveHistory();a.refreshHistoryDate();}}else if(w==SCROLL)a.stepScroll();
 #ifdef EYEBREAK_WEBVIEW2
     else if(w==WEB_PREPARE_TIMER&&a.pagePresentation)a.failMainWeb();
 #endif
     return 0;
-   case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
+   case UPDATE_RESULT:a.takeUpdateResult();return 0;
     case DEFERRED_UPDATE:a.dispatchDeferredAutomaticUpdate();return 0;
-    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();if(a.settings.trayAppearance!=0)a.refreshTimerDisplay(false);else a.updateTray();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
-   case WM_APP+3:a.error(L"Eye Break Reminder couldn't load some saved data. Defaults or a fresh timer have been restored.");return 0;
-   case WM_APP+4:a.hideMain();return 0;
+   case ENGINE_MESSAGE:
+    if(a.engine&&!a.quitting&&!a.updateExitPending){
+     const double now=monotonic();
+     if(a.updateResultPoll>0&&now>=a.updateResultPoll){
+      a.updateResultPoll=now+2*schedulerClockScale();
+      a.takeUpdateResult();
+      if(a.quitting||a.updateExitPending)return 0;
+     }
+     const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=now;
+     a.tickTimer();
+     const bool fallback=a.countdownRefresh.check(now,schedulerClockScale());
+#ifdef EYEBREAK_TEST_BUILD
+     if(fallback&&updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_NO_RENDER_TIMER")){
+      char trace[160]{};
+      std::snprintf(trace,sizeof(trace),"countdown-fallback mono=%.3f cycle=%llu queue_ms=%lu ui_thread=%lu\n",
+       now,static_cast<unsigned long long>(a.engine->snapshot().cycle),
+       static_cast<unsigned long>(GetTickCount()-DWORD(GetMessageTime())),
+       static_cast<unsigned long>(GetCurrentThreadId()));
+      testUpdateDiagnostic(trace);
+     }
+#endif
+     if(a.settings.trayAppearance!=0||fallback)a.refreshTimerDisplay(false);
+     else a.updateTray();
+     if(fallback&&!a.renderTimerInterval)a.updateRenderTimer();
+     a.schedule(false);a.dispatchDeferredAutomaticUpdate();
+     if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}
+    }
+    return 0;
+   case WM_APP+3:
+    if(a.settingsUnavailable||a.timerUnavailable)a.error(L"Some saved data couldn't be read or backed up safely. The affected files will be left in place. Restart Eye Break Reminder after checking their availability.");
+    else a.error(L"Eye Break Reminder saved a recovery copy of damaged data and loaded defaults or a fresh timer.");
+    return 0;
+   case WM_APP+4:if(a.settings.tray&&IsIconic(hwnd))a.hideMain();return 0;
    case HISTORY_SAVE_FAILED:if(!a.quitting)a.error(L"History couldn’t be saved. Check available disk space and permissions.");return 0;
     case PREVIEW_REFRESH:a.previewRefreshPosted=false;a.refreshPreview();return 0;
     case RESIZE_REFRESH:InterlockedExchange(&a.resizeRefreshPosted,0);if(!a.quitting&&InterlockedCompareExchange(&a.interactiveResize,0,0)!=0)a.refreshTimerDisplay(false);return 0;
@@ -2924,13 +3019,13 @@ public:
    case WM_POWERBROADCAST:if(w==PBT_APMSUSPEND){a.sleeping=true;a.suspend(false);}else if(w==PBT_APMRESUMEAUTOMATIC||w==PBT_APMRESUMESUSPEND){a.sleeping=false;a.wake();}return TRUE;
    case WM_WTSSESSION_CHANGE:if(w==WTS_SESSION_LOCK){a.locked=true;a.suspend(true);}else if(w==WTS_SESSION_UNLOCK){a.locked=false;a.wake();}return 0;
    case WM_CTLCOLORSTATIC:case WM_CTLCOLORBTN:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l));case WM_CTLCOLOREDIT:return a.color(reinterpret_cast<HDC>(w),reinterpret_cast<HWND>(l),true);
-   case WM_QUERYENDSESSION:if(a.engine){a.saveSettings();a.saveTimer();}return TRUE;
+   case WM_QUERYENDSESSION:if(a.engine){a.saveSettings();a.saveTimer();if(a.historyWriteFailed)a.saveHistory();}return TRUE;
    case WM_CLOSE:a.closeMain();return 0;
    case WM_DESTROY:{
 #ifdef EYEBREAK_WEBVIEW2
    a.mainWeb.close();a.mainWebModel.clear();
 #endif
-   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->alive=false;a.updateDispatch->target=nullptr;}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();MSG pending{};while(PeekMessageW(&pending,hwnd,UPDATE_RESULT,UPDATE_RESULT,PM_REMOVE))delete reinterpret_cast<UpdateMessage*>(pending.lParam);KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);if(a.stopEvent)SetEvent(a.stopEvent);if(a.worker){WaitForSingleObject(a.worker,3000);CloseHandle(a.worker);a.worker=nullptr;}if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);a.releaseTrayIcons();WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
+   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->target=nullptr;a.updateDispatch->pending.reset();}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);a.stopScheduler();if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);a.releaseTrayIcons();WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
   }return DefWindowProcW(hwnd,msg,w,l);
  }
  int run(HINSTANCE h,int show){instance=h;app=this;InitializeCriticalSection(&deadlineLock);stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);dueEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!stopEvent||!dueEvent)throw std::runtime_error("Timer scheduler unavailable");
@@ -2971,7 +3066,7 @@ public:
    else ShowWindow(main,startupFullscreen?SW_SHOWMINNOACTIVE:show);
    UpdateWindow(main);updateRenderTimer();if(!startupFullscreen)SetFocus(nav[0]);confirmUpdateStartup();
    if(settings.autoCheckUpdates&&(settings.updateLastCheck==0||std::time(nullptr)-settings.updateLastCheck>=24*60*60))startUpdateCheck(true);
-  HWND lastFocus=nullptr;MSG message{};while(GetMessageW(&message,nullptr,0,0)>0){
+  HWND lastFocus=nullptr;MSG message{};BOOL messageResult=0;while((messageResult=GetMessageW(&message,nullptr,0,0))>0){
 #ifdef EYEBREAK_WEBVIEW2
    if(enterWebContent(message))continue;
 #endif
@@ -2987,6 +3082,8 @@ public:
     int focusId=GetDlgCtrlID(focus);if(_wcsicmp(clsName,L"Edit")==0&&focusId>=PERIOD_BASE&&focusId<PERIOD_END){command(focusId,EN_KILLFOCUS);SendMessageW(focus,EM_SETSEL,0,-1);continue;}}
    if(message.message==WM_KEYDOWN&&message.wParam==VK_ESCAPE&&breakWindow){engine->finish(false);continue;}
    HWND dialog=breakWindow&&IsChild(breakWindow,GetFocus())?breakWindow:main;if(!IsDialogMessageW(dialog,&message)){TranslateMessage(&message);DispatchMessageW(&message);}HWND focus=GetFocus();if(focus!=lastFocus){lastFocus=focus;ensureFocused(focus);ensureBreakVisible(focus);dashboardEnsureFocused(focus);}}
+  if(IsWindow(main))DestroyWindow(main);
+  stopScheduler();
   audio->changed=nullptr;audio.reset();clearAccessibleNames();if(accessibility){accessibility->Release();accessibility=nullptr;}if(backgroundBrush)DeleteObject(backgroundBrush);if(surfaceBrush)DeleteObject(surfaceBrush);if(normalFont)DeleteObject(normalFont);
   if(headingFont)DeleteObject(headingFont);
   if(tabFont)DeleteObject(tabFont);
@@ -2994,7 +3091,7 @@ public:
   if(titleFont)DeleteObject(titleFont);
   if(numberFont)DeleteObject(numberFont);
   if(countFont)DeleteObject(countFont);
-  CloseHandle(stopEvent);CloseHandle(dueEvent);DeleteCriticalSection(&deadlineLock);return 0;
+  CloseHandle(stopEvent);CloseHandle(dueEvent);DeleteCriticalSection(&deadlineLock);return messageResult<0?1:0;
  }
 };
 Application*Application::app=nullptr;
