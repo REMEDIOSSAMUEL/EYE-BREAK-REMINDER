@@ -1,5 +1,11 @@
 # Changelog
 
+## 2.1.0 — Live Tray Countdown
+
+- Add three selectable system tray appearances: the exact original icon (the default), a numerical countdown to the next eye break, and a circular progress indicator that retains the eye symbol.
+- Base both new appearances and their native tooltips on the existing timer state, including pause, break, schedule, idle and full-screen deferral states.
+- Save the appearance in the existing settings file. Missing or invalid values and restored defaults use the original icon; existing settings, history, timer behavior and the corrected automatic updater remain compatible.
+
 ## 2.0.7 — Update Verification Release
 
 This version-only maintenance release is intended to verify the automatic updater improvements introduced in v2.0.6. There are no functional changes.

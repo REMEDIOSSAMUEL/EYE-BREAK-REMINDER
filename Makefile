@@ -7,14 +7,14 @@ STRIP ?= x86_64-w64-mingw32-strip
 UPDATER_SMOKE_ARGS ?=
 FLAGS = -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -municode -mwindows -static -static-libgcc -static-libstdc++ -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 -DUNICODE -D_UNICODE
 LIBS = -lcomctl32 -lcomdlg32 -ldwmapi -lwtsapi32 -lwinmm -lgdiplus -lshell32 -lole32 -loleaut32 -luuid -ladvapi32 -luxtheme -lwinhttp -lversion -lbcrypt
-APP_HEADERS = src/direct_text.hpp src/fluent.hpp src/fluent_overview.inc src/statistics.hpp src/statistics_dashboard.inc src/statistics_calendar.inc src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp
-.PHONY: all test package gui-test local-render-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
+APP_HEADERS = src/direct_text.hpp src/fluent.hpp src/tray_icon.hpp src/fluent_overview.inc src/statistics.hpp src/statistics_dashboard.inc src/statistics_calendar.inc src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/theme.hpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp src/update_client.hpp src/update_coordinator.hpp src/update_accessibility.hpp src/update_presentation.hpp src/windows_services.hpp src/web_application.inc src/web_surface_model.hpp src/web_surface.html
+.PHONY: all test windows-test package gui-test local-render-test tray-icon-test updater-metadata-test package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test updater-windows-test updater-test-artifacts github-updater-smoke clean
 all: test release/EyeBreakReminder.exe
 release:
 	mkdir -p release
 build:
 	mkdir -p build
-release/resources.o: src/resources.rc src/app.manifest $(wildcard assets/*.ico assets/*.wav) | release
+release/resources.o: src/resources.rc src/app.manifest src/web_surface.html $(wildcard assets/*.ico assets/*.wav) | release
 	$(WINDRES) src/resources.rc -O coff -o $@
 release/EyeBreakReminder.exe: src/app.cpp $(APP_HEADERS) release/resources.o
 	$(CROSS_CXX) $(FLAGS) src/app.cpp release/resources.o -o $@ $(LIBS) -Wl,--dynamicbase,--nxcompat,--high-entropy-va,--no-insert-timestamp
@@ -48,12 +48,18 @@ build/updater-failing-installer.exe: tests/updater_failing_installer.cpp build/u
 updater-test-artifacts: build/updater-failing-installer.exe
 tests/core-tests: tests/core_tests.cpp src/core.hpp src/fullscreen.hpp src/input_idle.hpp src/update_presentation.hpp
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
+build/tray-icon-tests.exe: tests/tray_icon_tests.cpp src/tray_icon.hpp src/core.hpp src/theme.hpp release/resources.o | build
+	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror -DUNICODE -D_UNICODE $< release/resources.o -o $@ -lgdiplus -lgdi32 -luser32 -lole32
+tray-icon-test: build/tray-icon-tests.exe
+	./build/tray-icon-tests.exe build/tray-icon-contact-sheet.png build/tray-icon-state-sheet.png
 build/statistics-tests: tests/statistics_tests.cpp src/statistics.hpp src/core.hpp src/theme.hpp src/windows_services.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
 test: tests/core-tests build/statistics-tests build/updater-metadata-tests package-source-policy-test update-signing-tool-test windows-standard-user-event-contract-test
 	./tests/core-tests
 	./build/statistics-tests
 	./build/updater-metadata-tests
+
+windows-test: test tray-icon-test
 build/updater-metadata-tests: tests/updater_metadata_tests.cpp src/update_checker.hpp src/update_manifest.hpp src/update_signature_win.hpp src/update_trust.hpp | build
 	$(HOST_CXX) -std=c++17 -O2 -Wall -Wextra -Wpedantic -Werror $< -o $@
 updater-metadata-test: build/updater-metadata-tests

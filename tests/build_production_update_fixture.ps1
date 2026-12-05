@@ -36,7 +36,10 @@ $sourceVersion = (Get-Content -LiteralPath (Join-Path $sourceRoot 'VERSION') -Ra
 if ($sourceVersion -cnotmatch '^\d+\.\d+\.\d+$') { throw 'The checkout VERSION is not a three-part release version.' }
 $sourceResourceVersion = $sourceVersion.Replace('.', ',') + ',0'
 $resourceText = [IO.File]::ReadAllText($resourcePath).Replace($sourceResourceVersion, '1,4,1,0').Replace($sourceVersion, '1.4.1')
-if (-not $resourceText.Contains('PRODUCTVERSION 1,4,1,0') -or -not $resourceText.Contains('"ProductVersion", "1.4.1')) { throw 'The controlled successor resource version was not fully rewritten.' }
+$numericVersionMacroCount = [regex]::Matches($resourceText, '(?m)^\s*#define\s+EB_VERSION_NUMBER\s+1,4,1,0\s*$').Count
+$fileVersionMacroCount = [regex]::Matches($resourceText, '(?m)^\s*#define\s+EB_FILE_VERSION\s+"1\.4\.1\.0\\0"\s*$').Count
+$productVersionMacroCount = [regex]::Matches($resourceText, '(?m)^\s*#define\s+EB_PRODUCT_VERSION\s+"1\.4\.1\\0"\s*$').Count
+if ($numericVersionMacroCount -ne 2 -or $fileVersionMacroCount -ne 2 -or $productVersionMacroCount -ne 2) { throw "Controlled successor resource version macros were not fully rewritten (number=$numericVersionMacroCount, file=$fileVersionMacroCount, product=$productVersionMacroCount)." }
 [IO.File]::WriteAllText($resourcePath, $resourceText, [Text.UTF8Encoding]::new($false))
 $manifestPath = Join-Path $fixtureRoot 'src\app.manifest'
 $manifestText = [IO.File]::ReadAllText($manifestPath).Replace("version=""$sourceVersion.0""", 'version="1.4.1.0"')
@@ -45,7 +48,9 @@ if (-not $manifestText.Contains('version="1.4.1.0"')) { throw 'The controlled su
 
 $installerPath = Join-Path $fixtureRoot 'installer\setup.nsi'
 $installerText = [IO.File]::ReadAllText($installerPath).Replace($sourceVersion, '1.4.1')
-if (-not $installerText.Contains('VIProductVersion "1.4.1.0"')) { throw 'The controlled successor installer version was not rewritten.' }
+$setupVersionDefineCount = [regex]::Matches($installerText, '(?m)^\s*!define\s+EB_SETUP_VERSION\s+"1\.4\.1\.0"\s*$').Count
+$installerProductVersionDefineCount = [regex]::Matches($installerText, '(?m)^\s*!define\s+EB_PRODUCT_VERSION\s+"1\.4\.1"\s*$').Count
+if ($setupVersionDefineCount -ne 2 -or $installerProductVersionDefineCount -ne 2) { throw "The controlled successor installer version macros were not fully rewritten (setup=$setupVersionDefineCount, product=$installerProductVersionDefineCount)." }
 [IO.File]::WriteAllText($installerPath, $installerText, [Text.UTF8Encoding]::new($false))
 
 $msysRoot = $env:MSYS2_ROOT
@@ -92,10 +97,17 @@ try {
     )
     Invoke-Checked $compiler $testCompilerArgs 'compile a separate disposable-key v1.4.1 integration application'
     Invoke-Checked $strip @('release/EyeBreakReminder-Test.exe') 'strip the test-only successor application'
-    $testInstallerText = $installerText.Replace('OutFile "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Setup-x64.exe"', 'OutFile "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Setup-x64-Test.exe"')
-    $testInstallerText = $testInstallerText.Replace('File "${EB_PROJECT_ROOT}\release\EyeBreakReminder.exe"', 'File /oname=EyeBreakReminder.exe "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Test.exe"')
-    if (-not $testInstallerText.Contains('OutFile "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Setup-x64-Test.exe"') -or
-        -not $testInstallerText.Contains('File /oname=EyeBreakReminder.exe "${EB_PROJECT_ROOT}\release\EyeBreakReminder-Test.exe"')) { throw 'The test-only NSIS fixture does not install its matching v1.4.1 integration executable under the product filename.' }
+    $projectRootMacro = '$' + '{EB_PROJECT_ROOT}'
+    $applicationExeMacro = '$' + '{EB_APPLICATION_EXE}'
+    $setupDefinition = '!define EB_SETUP_OUTPUT "' + $projectRootMacro + '\release\EyeBreakReminder-Setup-x64.exe"'
+    $testSetupDefinition = $setupDefinition.Replace('EyeBreakReminder-Setup-x64.exe', 'EyeBreakReminder-Setup-x64-Test.exe')
+    $applicationDefinition = '!define EB_APPLICATION_EXE "' + $projectRootMacro + '\release\EyeBreakReminder.exe"'
+    $testApplicationDefinition = $applicationDefinition.Replace('EyeBreakReminder.exe', 'EyeBreakReminder-Test.exe')
+    $testInstallerText = $installerText.Replace($setupDefinition, $testSetupDefinition).Replace($applicationDefinition, $testApplicationDefinition)
+    $quote = [string][char]34
+    $applicationMacro = '$' + '{EB_APPLICATION_EXE}'
+    $expectedInstalledFileDirective = 'File ' + $quote + '/oname=EyeBreakReminder.exe' + $quote + ' ' + $quote + $applicationMacro + $quote
+    if (-not $testInstallerText.Contains($testSetupDefinition) -or -not $testInstallerText.Contains($testApplicationDefinition) -or -not $testInstallerText.Contains($expectedInstalledFileDirective)) { throw 'The test-only NSIS fixture does not route its output and installed product filename to the matching v1.4.1 integration executable.' }
     [IO.File]::WriteAllText((Join-Path $fixtureRoot 'installer\setup-test.nsi'), $testInstallerText, [Text.UTF8Encoding]::new($false))
     Invoke-Checked $makensis @('-NOCD', 'installer/setup-test.nsi') 'build a separate test-only successor installer with matching executable identity'
   } finally {

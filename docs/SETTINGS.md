@@ -4,6 +4,10 @@
 
 Open **Settings → General** and choose **Follow Windows Theme**, **Light**, **Dark**, **High Contrast Dark**, or **High Contrast Light** under **Appearance**. Theme changes apply immediately and are saved.
 
+## System tray appearance
+
+In **Settings → General → Appearance**, choose **Original icon (Default)**, **Numerical countdown**, or **Circular progress indicator**. The original artwork stays unchanged and is the default for new and existing settings. Numerical countdown shows rounded-up minutes until the next break; Circular progress retains the eye symbol and follows the current timer interval. Both use the existing timer state and provide state-specific native tooltips. The preference is saved immediately in the existing settings file. Windows decides whether the icon appears directly in the notification area or in the hidden-icons menu.
+
 ## Work and break accents
 
 Choose **Choose Colour...** beside **Work Mode colour** or **Break Mode colour**. This opens the native Windows `ChooseColorW` dialog, including basic colours, custom colours, full colour selection, and Red/Green/Blue entry. The swatch displays the selected hexadecimal RGB value.

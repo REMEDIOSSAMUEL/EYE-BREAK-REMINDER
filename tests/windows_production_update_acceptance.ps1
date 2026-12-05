@@ -20,19 +20,19 @@ if ($env:GITHUB_ACTIONS -ne 'true') { throw 'This production-binary update trans
 $signedUpdate = $Scenario -in @('SignedPreserve','SignedClean','SignedCleanDelete')
 $signedClean = $Scenario -in @('SignedClean','SignedCleanDelete')
 $signedDelete = $Scenario -eq 'SignedCleanDelete'
-$waitForCompleteProgress = $ExpectedSuccessorVersion -ceq '2.0.6' -or
+$waitForCompleteProgress = $ExpectedSuccessorVersion -ceq '2.0.6' -or $ExpectedSuccessorVersion -ceq '2.1.0' -or
   ($ExpectedSuccessorVersion -ceq '2.0.5' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed')
 $checkFixtureTransport = $ExpectedSuccessorVersion -ceq '2.0.6' -and $Scenario -ceq 'SignedPreserve' -and $PackageKind -ceq 'installed'
 if ($waitForCompleteProgress) { . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1') }
 $successorTag = "v$ExpectedSuccessorVersion"
-$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5','2.0.6')
-$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')
+$webViewSuccessor = $ExpectedSuccessorVersion -in @('2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')
+$modernSuccessor = $ExpectedSuccessorVersion -in @('2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')
 if (-not $signedUpdate -and ($ExpectedBaselineVersion -cne '1.4.0' -or $ExpectedSuccessorVersion -cne '1.4.1' -or $ExpectedBaselineExecutableSHA256)) {
   throw 'Custom version and exact predecessor identity require a signed update scenario.'
 }
 if ([version]$ExpectedSuccessorVersion -le [version]$ExpectedBaselineVersion) { throw 'The expected successor must be newer than its predecessor.' }
-if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6'))) { throw 'Signed Clean Install requires a supported installed route.' }
-if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
+if ($signedClean -and ($PackageKind -ne 'installed' -or $ExpectedSuccessorVersion -notin @('1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0'))) { throw 'Signed Clean Install requires a supported installed route.' }
+if ($signedDelete -and $ExpectedSuccessorVersion -notin @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')) { throw 'The explicit deletion scenario requires a successor with the separate history deletion choice.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.0' -and $ExpectedBaselineVersion -cne '1.6.0') { throw 'The v2.0.0 Fluent successor must be tested from its exact v1.6.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.1' -and $ExpectedBaselineVersion -cne '2.0.0') { throw 'The v2.0.1 successor must be tested from the exact published v2.0.0 predecessor.' }
 if ($ExpectedSuccessorVersion -ceq '2.0.2' -and $ExpectedBaselineVersion -cne '2.0.1') { throw 'The v2.0.2 successor must be tested from the exact published v2.0.1 predecessor.' }
@@ -97,6 +97,14 @@ if ($signedUpdate) {
     if ($ExpectedBaselineVersion -cne '2.0.5' -or
         ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
       throw 'The v2.0.6 successor requires the exact published v2.0.5 predecessor.'
+    }
+    $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
+  }
+  if ($ExpectedSuccessorVersion -ceq '2.1.0') {
+    $publishedBaselineHash = '26E13C1342600AEEB643CEFE1DEBE6DF9367BFBB70E89CCE364EB60CF899D32A'
+    if ($ExpectedBaselineVersion -cne '2.0.7' -or
+        ($ExpectedBaselineExecutableSHA256 -and $ExpectedBaselineExecutableSHA256 -ine $publishedBaselineHash)) {
+      throw 'The v2.1.0 successor requires the exact published v2.0.7 predecessor.'
     }
     $ExpectedBaselineExecutableSHA256 = $publishedBaselineHash
   }
@@ -169,9 +177,18 @@ public static class EBR_PROD_UI {
  [DllImport("user32.dll",SetLastError=true)] public static extern void mouse_event(uint flags,uint dx,uint dy,uint data,UIntPtr extra);
  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern uint RegisterWindowMessageW(string name);
  [DllImport("user32.dll",SetLastError=true)] public static extern bool PostMessageW(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp);
+  [DllImport("user32.dll",SetLastError=true)] static extern bool EnumChildWindows(IntPtr parent,EnumProc callback,IntPtr data);
+  [DllImport("user32.dll",SetLastError=true)] static extern int GetDlgCtrlID(IntPtr hwnd);
+  [DllImport("user32.dll",SetLastError=true)] public static extern IntPtr GetParent(IntPtr hwnd);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode,SetLastError=true)] static extern int GetClassNameW(IntPtr hwnd,StringBuilder name,int count);
+  [DllImport("user32.dll",CharSet=CharSet.Unicode)] public static extern IntPtr SendMessageW(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp);
+  [DllImport("user32.dll",SetLastError=true)] static extern IntPtr SendMessageTimeoutW(IntPtr hwnd,uint message,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
  public static string Title(IntPtr hwnd){var text=new StringBuilder(512);GetWindowTextW(hwnd,text,text.Capacity);return text.ToString();}
  public static IntPtr[] Windows(int pid){var list=new List<IntPtr>();EnumProc cb=delegate(IntPtr hwnd,IntPtr data){uint owner;GetWindowThreadProcessId(hwnd,out owner);if(owner==(uint)pid&&IsWindowVisible(hwnd))list.Add(hwnd);return true;};EnumWindows(cb,IntPtr.Zero);GC.KeepAlive(cb);return list.ToArray();}
  public static IntPtr[] WindowsAll(){var list=new List<IntPtr>();EnumProc cb=delegate(IntPtr hwnd,IntPtr data){if(IsWindowVisible(hwnd))list.Add(hwnd);return true;};EnumWindows(cb,IntPtr.Zero);GC.KeepAlive(cb);return list.ToArray();}
+  public static IntPtr ChildById(IntPtr root,int id){IntPtr found=IntPtr.Zero;EnumProc cb=delegate(IntPtr hwnd,IntPtr data){if(GetDlgCtrlID(hwnd)==id){found=hwnd;return false;}return true;};EnumChildWindows(root,cb,IntPtr.Zero);GC.KeepAlive(cb);return found;}
+  public static string ClassName(IntPtr hwnd){var text=new StringBuilder(256);GetClassNameW(hwnd,text,text.Capacity);return text.ToString();}
+  public static bool Click(IntPtr hwnd){if(hwnd==IntPtr.Zero)return false;IntPtr result;return SendMessageTimeoutW(hwnd,0x00F5,IntPtr.Zero,IntPtr.Zero,2,5000,out result)!=IntPtr.Zero;}
  [DllImport("user32.dll")] static extern IntPtr GetDlgItem(IntPtr hwnd, int id);
  [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr SendMessageW(IntPtr hwnd, uint msg, IntPtr wp, StringBuilder text);
  [DllImport("user32.dll")] public static extern uint GetGuiResources(IntPtr process, uint flag);
@@ -352,6 +369,38 @@ function Wait-SavedSetting([string]$Path,[string]$Key,[string]$Value) {
     Start-Sleep -Milliseconds 100
   } while ($watch.Elapsed.TotalSeconds -lt 5)
   throw "The successor did not save $Key=$Value after the settings action."
+}
+function Open-TrayAppearancePage {
+  $window = Find-Dialog 'Eye Break Reminder' $script:appProcess.Id 20
+  $settingsButton = [EBR_PROD_UI]::ChildById($window.Handle,12)
+  if (-not [EBR_PROD_UI]::Click($settingsButton)) { throw 'Settings navigation did not respond during the tray preference relaunch test.' }
+  $appearanceButton = [EBR_PROD_UI]::ChildById($window.Handle,134)
+  if (-not [EBR_PROD_UI]::Click($appearanceButton)) { throw 'Appearance navigation did not respond during the tray preference relaunch test.' }
+  $combo = [EBR_PROD_UI]::ChildById($window.Handle,143)
+  if ($combo -eq [IntPtr]::Zero -or [EBR_PROD_UI]::ClassName($combo) -ne 'ComboBox') { throw 'The System tray appearance selector was not found.' }
+  return [pscustomobject]@{Window=$window;Combo=$combo}
+}
+function Select-TrayAppearance([int]$Appearance,[string]$ScreenshotName) {
+  $page = Open-TrayAppearancePage
+  $selectedBefore = [EBR_PROD_UI]::SendMessageW($page.Combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+  Assert ($selectedBefore -ge 0) 'The tray appearance selector exposes a valid selected option' $selectedBefore
+  if ($ScreenshotName) { Start-Sleep -Milliseconds 700; Save-Screenshot $page.Window $ScreenshotName }
+  [void][EBR_PROD_UI]::SendMessageW($page.Combo,0x014E,[IntPtr]$Appearance,[IntPtr]::Zero)
+  $selectedAfter = [EBR_PROD_UI]::SendMessageW($page.Combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+  if ($selectedAfter -ne $Appearance) { throw "The tray appearance selector did not accept option $Appearance." }
+  $parent = [EBR_PROD_UI]::GetParent($page.Combo)
+  $command = [IntPtr]((1 -shl 16) -bor 143)
+  [void][EBR_PROD_UI]::SendMessageW($parent,0x0111,$command,$page.Combo)
+  $saved = Wait-SavedSetting $settingsPath 'trayAppearance' ([string]$Appearance)
+  Assert ($saved['trayAppearance'] -ceq [string]$Appearance) "The settings UI committed tray appearance $Appearance" $saved['trayAppearance']
+}
+function Verify-TrayAppearanceRelaunch([int]$Appearance) {
+  Stop-ProductionApplication
+  $script:appProcess = Start-Process -FilePath $installedExe -PassThru
+  $page = Open-TrayAppearancePage
+  $selected = [EBR_PROD_UI]::SendMessageW($page.Combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+  $saved = Read-SettingsMap $settingsPath
+  Assert ($selected -eq $Appearance -and $saved['trayAppearance'] -ceq [string]$Appearance) "Tray appearance $Appearance survived application relaunch" ([pscustomobject]@{ComboSelection=$selected;SettingsValue=$saved['trayAppearance'];ProcessId=$script:appProcess.Id})
 }
 function Save-Screenshot($Dialog,[string]$Name) {
   [void][EBR_PROD_UI]::SetForegroundWindow($Dialog.Handle);Start-Sleep -Milliseconds 150
@@ -633,6 +682,9 @@ try {
       $settingsAfter = Read-SettingsMap $settingsPath
       $changed = @($settingsBefore.Keys | Where-Object { $settingsBefore[$_] -cne $settingsAfter[$_] })
       Assert ($changed.Count -eq 0) 'Preserve Settings kept every seeded setting value' $changed
+      if ($ExpectedSuccessorVersion -ceq '2.1.0') {
+        Assert ($settingsAfter['trayAppearance'] -ceq '0') 'Upgrade from v2.0.7 defaults the new tray preference to the original icon'
+      }
     }
     if ($signedDelete) {
       Assert (-not (Test-Path -LiteralPath $historyPath)) 'Clean Install with explicit deletion removed history'
@@ -666,7 +718,7 @@ try {
     $current = [EBR_PROD_UI]::Countdown($mainAfter.Handle)
     Assert ($current -match '^\d+:\d{2}$' -and [TimeSpan]::Parse("00:$current") -lt [TimeSpan]::Parse("00:$initial")) 'The relaunched timer advanced' "$initial to $current"
 
-    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6')) {
+    if ($ExpectedSuccessorVersion -in @('1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')) {
       $historyNavigation = if ($modernSuccessor) { 'History and insights' } else { 'History' }
       if ($modernSuccessor) { Save-Screenshot $mainAfter 'signed-successor-overview.png' }
       Invoke-Button $mainAfter $historyNavigation
@@ -781,8 +833,26 @@ try {
       $settingsAfter = Read-SettingsMap $settingsPath
       $defaults = @{workMinutes='20';breakSeconds='20';volume='55';theme='2';alarm='1';idleDetection='0';idleThresholdMinutes='2';fullscreenDetection='0'}
       if ($modernSuccessor) { $defaults.customWorkAccent = '0'; $defaults.customBreakAccent = '0' }
+      if ($ExpectedSuccessorVersion -ceq '2.1.0') { $defaults.trayAppearance = '0' }
       $nondefault = @($defaults.Keys | Where-Object { $settingsAfter[$_] -cne $defaults[$_] })
       Assert ($nondefault.Count -eq 0) 'Clean Install saves default timer, appearance, alarm and intelligent reminder preferences' $nondefault
+    }
+    if ($ExpectedSuccessorVersion -ceq '2.1.0') {
+      Assert (-not $settingsBefore.ContainsKey('trayAppearance')) 'The published v2.0.7 settings fixture has no v2.1.0 appearance value to migrate'
+      Stop-ProductionApplication
+      $script:appProcess = Start-Process -FilePath $installedExe -PassThru
+      $initialPage = Open-TrayAppearancePage
+      $initialSelection = [EBR_PROD_UI]::SendMessageW($initialPage.Combo,0x0147,[IntPtr]::Zero,[IntPtr]::Zero).ToInt32()
+      Assert ($initialSelection -eq 0) 'Upgrade with the missing v2.1.0 setting loads Original icon as the selected default' ([pscustomobject]@{ComboSelection=$initialSelection;StoredValue=(Read-SettingsMap $settingsPath)['trayAppearance']})
+      $trayModes = @(
+        [pscustomobject]@{Value=1;Name='Numerical'},
+        [pscustomobject]@{Value=2;Name='Circular'},
+        [pscustomobject]@{Value=0;Name='Original'}
+      )
+      foreach ($trayMode in $trayModes) {
+        Select-TrayAppearance $trayMode.Value "signed-tray-$($trayMode.Name.ToLowerInvariant()).png"
+        Verify-TrayAppearanceRelaunch $trayMode.Value
+      }
     }
     $script:resultStatus = 'PASS'
     return

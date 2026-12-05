@@ -7,6 +7,8 @@
 #include "update_coordinator.hpp"
 #include "update_accessibility.hpp"
 #include "update_presentation.hpp"
+#include "core.hpp"
+#include "tray_icon.hpp"
 #include "statistics.hpp"
 #include "fluent.hpp"
 #include "direct_text.hpp"
@@ -71,7 +73,7 @@ constexpr int OVERVIEW_REMINDERS=50,OVERVIEW_REMINDER_STATUS=51,OVERVIEW_HISTORY
 constexpr int COUNTDOWN=40,TIMER_STATE=41,COUNT_CAPTION=42,BREAK_TITLE=43,BREAK_INSTRUCTION=44,BREAK_GUIDANCE=45,HISTORY_TOGGLE=30,CLEAR_HISTORY=31,ALARM_TOGGLE=32,WORK=100,BREAK_SECONDS=101,SOUND=102,VOLUME=103,MODE=104,MONITOR=105,THEME=106,REPEAT=107,NOTIFY=108,SNOOZE=109,AUTO_START=110,STARTUP=111,TRAY=112,RESTORE=113,PAUSE_LOCK=114,SELECT_MONITOR=115,PREVIEW=116,STOP_AUDIO=117,RESET_SETTINGS=118,VOLUME_VALUE=119;
 constexpr int SCHEDULE_TOGGLE=120,PRESET_WEEKDAYS=121,PRESET_EVERYDAY=122,SCHEDULE_STATUS=123,BREAK_COLORS=124;
 constexpr int WORK_ACCENT_SWATCH=125,BREAK_ACCENT_SWATCH=126,CHOOSE_WORK_ACCENT=127,CHOOSE_BREAK_ACCENT=128,RESET_ACCENT_COLORS=129;
-constexpr int IDLE_DETECTION=140,IDLE_THRESHOLD=141,FULLSCREEN_DETECTION=142;
+constexpr int IDLE_DETECTION=140,IDLE_THRESHOLD=141,FULLSCREEN_DETECTION=142,TRAY_APPEARANCE=143,TRAY_PREVIEW=144;
 constexpr int UPDATE_CHECK=160,UPDATE_OPEN=161,UPDATE_STATUS=162,UPDATE_LATEST=163,UPDATE_INSTALLED=164,UPDATE_AUTO_CHECK=165,UPDATE_AUTO_DOWNLOAD=166,UPDATE_LAST_CHECK=167;
 constexpr int ABOUT_ICON=168,ABOUT_REPOSITORY=169,ABOUT_RELEASE_NOTES=170,ABOUT_LICENSES=171;
 constexpr int UPDATE_MODAL_TEMPLATE=200;
@@ -133,7 +135,7 @@ public:
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
  std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{},sectionPicker{};std::vector<Monitor> displays;
  Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
- int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};
+ int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};HICON trayDynamicIcon{},trayPreviewNumber{},trayPreviewRing{};std::wstring trayTooltipCache,trayIconCache,trayPreviewOriginalData,trayPreviewNumberData,trayPreviewRingData;int trayPreviewDpi=0;COLORREF trayPreviewAccent=0;double trayIconRetryAt=0;
  ScrollModel settingsScroller,breakScroller;
  std::array<double,SECTION_COUNT> settingsScrollDips{};
  bool restoreSectionScroll=false;
@@ -1522,6 +1524,13 @@ public:
   combo(L"Selected display",SELECT_MONITOR,{},0);
   refreshDisplays();
   buildSection=4;label(L"Appearance",Kind::Heading);combo(L"Theme",THEME,{L"Follow Windows Theme",L"Light",L"Dark",L"High Contrast Dark",L"High Contrast Light"},settings.theme);
+  combo(L"System tray appearance",TRAY_APPEARANCE,{L"Original icon (Default)",L"Numerical countdown",L"Circular progress indicator"},settings.trayAppearance);
+  update_accessibility::attach(find(TRAY_APPEARANCE),update_accessibility::Kind::NamedComboBox,false,L"System tray appearance");
+  hint(L"Original keeps the existing tray icon and is the default.",true);
+  hint(L"Numerical shows rounded-up minutes; its tooltip shows exact seconds.",true);
+  hint(L"Circular progress follows the current timer.",true);
+  label(L"Tray icon previews",Kind::Caption);control(L"STATIC",L"",SS_OWNERDRAW|SS_NOPREFIX,TRAY_PREVIEW,2,Kind::Inline,settingsPane);
+  hint(L"Windows controls whether the icon appears in the notification area or inside the hidden-icons menu.",true);
   checkbox(L"Use a distinct accent during eye breaks",BREAK_COLORS,2,settings.breakModeColors,settingsPane);
   label(L"Custom accent colours",Kind::Heading);
   accentRow(L"Work Mode colour",WORK_ACCENT_SWATCH,CHOOSE_WORK_ACCENT,L"Choose Work Mode colour");
@@ -1577,13 +1586,27 @@ public:
   SendMessageW(picker,CB_SETCURSEL,selectedDisplay,0);
   if(IsWindowVisible(picker))sizeSettingsCombo(picker);
  }
+ HWND sidebarReceivingFocus{};
+ static LRESULT CALLBACK sidebarFocusProc(HWND hwnd,UINT message,WPARAM w,LPARAM l,UINT_PTR id,DWORD_PTR owner){
+  auto& a=*reinterpret_cast<Application*>(owner);
+  if(message==WM_SETFOCUS){
+   // The native radio button emits BN_CLICKED synchronously when it receives focus.
+   // Only a separate activation should navigate; preserve the radio's focus and accessibility state.
+   const HWND previous=std::exchange(a.sidebarReceivingFocus,hwnd);
+   const LRESULT result=DefSubclassProc(hwnd,message,w,l);
+   a.sidebarReceivingFocus=previous;
+   return result;
+  }
+  if(message==WM_NCDESTROY)RemoveWindowSubclass(hwnd,sidebarFocusProc,id);
+  return DefSubclassProc(hwnd,message,w,l);
+ }
  void createControls(){
   dpi=GetDpiForWindow(main);createFonts();
   static constexpr const wchar_t* navNames[]={L"&Overview",L"&History and insights",L"&Settings",L"&About"};
   static constexpr const wchar_t* toolNames[]={L"Overview",L"History and insights",L"Settings",L"About"};
   navTooltip=CreateWindowExW(WS_EX_TOOLWINDOW,TOOLTIPS_CLASSW,nullptr,WS_POPUP|TTS_ALWAYSTIP|TTS_NOPREFIX,
     CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,CW_USEDEFAULT,main,nullptr,instance,nullptr);
-  for(int i=0;i<int(nav.size());++i){nav[i]=CreateWindowExW(0,L"BUTTON",navNames[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_RADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
+  for(int i=0;i<int(nav.size());++i){nav[i]=CreateWindowExW(0,L"BUTTON",navNames[i],WS_CHILD|WS_VISIBLE|WS_TABSTOP|BS_RADIOBUTTON|BS_PUSHLIKE|(i==0?WS_GROUP:0),0,0,0,0,main,reinterpret_cast<HMENU>(static_cast<INT_PTR>(NAV_TIMER+i)),instance,nullptr);update_accessibility::attachButton(nav[i]);if(!SetWindowSubclass(nav[i],sidebarFocusProc,2,reinterpret_cast<DWORD_PTR>(this)))throw std::runtime_error("Could not configure sidebar keyboard focus");SendMessageW(nav[i],WM_SETFONT,reinterpret_cast<WPARAM>(tabFont),TRUE);}
   if(navTooltip)for(int i=0;i<int(nav.size());++i){
    TOOLINFOW tool{};
    tool.cbSize=sizeof(tool);tool.uFlags=TTF_IDISHWND|TTF_SUBCLASS;tool.hwnd=main;
@@ -1839,7 +1862,7 @@ public:
    const int switchPadding=item->kind==Kind::Check&&!colors.contrast?px(18):0;
    f.textHeight=[this,handle=item->handle,text,switchPadding](int width){return measureHeight(handle,text,width-switchPadding);};f.sameRow=item->sameRow;f.indent=item->indent;f.spin=item->buddySpin!=nullptr;f.keep=item->keep;
    // Inline rows: time fields fit "00:00" plus their margins and frame, buttons fit their caption, labels their text.
-   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(48);else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
+   if(f.kind==Kind::Inline){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(item->id==ABOUT_ICON)f.width=px(48);else if(item->id==TRAY_PREVIEW){f.width=px(204);f.textHeight=[this](int){return px(68);};}else if(_wcsicmp(cls,L"Edit")==0)f.width=measureWidth(item->handle,L"00:00")+px(30);else if(accentSwatch)f.width=std::max(px(106),f.textWidth+px(36));else if(_wcsicmp(cls,L"Button")==0)f.width=std::max(px(76),f.textWidth+px(32));else f.width=f.textWidth+px(2);}
    if(f.kind==Kind::Field&&!f.spin){wchar_t cls[16]{};GetClassNameW(item->handle,cls,16);if(_wcsicmp(cls,L"ComboBox")==0)sizeSettingsCombo(item->handle);}
    form.push_back(std::move(f));}
   // Pass 1 lays the form out across the whole shell. Only if it is taller than the viewport does a scroll bar appear (inside the
@@ -2210,6 +2233,7 @@ public:
   void refreshTimerDisplay(bool tickEngine=true){
    if(!engine||quitting)return;
    if(tickEngine)tickTimer();
+   if(settings.trayAppearance!=0)updateTray();
    bool changed=updateAccessibleTimer();
    if(changed&&!hidden&&page==0){const RECT ring=ringBounds();InvalidateRect(main,&ring,FALSE);}
    if(const HWND reminder=breakWindow){
@@ -2246,12 +2270,83 @@ public:
  }
  std::int64_t historyRefreshDay=-1;
  int historyRefreshHour=-1;
+ HICON originalTrayIcon()const{return smallIcon?smallIcon:icon;}
+ void releaseTrayIcons(){
+  if(trayDynamicIcon){DestroyIcon(trayDynamicIcon);trayDynamicIcon=nullptr;}
+  if(trayPreviewNumber){DestroyIcon(trayPreviewNumber);trayPreviewNumber=nullptr;}
+  if(trayPreviewRing){DestroyIcon(trayPreviewRing);trayPreviewRing=nullptr;}
+  trayPreviewOriginalData.clear();trayPreviewNumberData.clear();trayPreviewRingData.clear();
+  trayPreviewDpi=0;trayPreviewAccent=0;trayIconCache.clear();trayTooltipCache.clear();
+ }
+ void ensureTrayPreviewIcons(){
+  const int currentDpi=int(GetDpiForWindow(settingsPane?settingsPane:main));
+  if(trayPreviewDpi==currentDpi&&trayPreviewAccent==colors.workAccent&&trayPreviewNumber&&trayPreviewRing)return;
+  if(trayPreviewNumber){DestroyIcon(trayPreviewNumber);trayPreviewNumber=nullptr;}
+  if(trayPreviewRing){DestroyIcon(trayPreviewRing);trayPreviewRing=nullptr;}
+  trayPreviewOriginalData.clear();trayPreviewNumberData.clear();trayPreviewRingData.clear();
+  trayPreviewDpi=currentDpi;trayPreviewAccent=colors.workAccent;
+  tray::Presentation sample;sample.state=tray::State::Running;sample.remaining=1200;sample.duration=1200;
+  trayPreviewNumber=tray::createIcon(tray::Appearance::Numerical,sample,32,colors.workAccent,colors.breakAccent);
+  trayPreviewRing=tray::createIcon(tray::Appearance::Circular,sample,32,colors.workAccent,colors.breakAccent);
+ }
+ bool paintTrayPreviews(DRAWITEMSTRUCT&item){
+  if(item.CtlID!=TRAY_PREVIEW)return false;
+  const RECT rect=item.rcItem;FillRect(item.hDC,&rect,formCardBrush);ensureTrayPreviewIcons();
+  const HICON icons[]={originalTrayIcon(),trayPreviewNumber,trayPreviewRing};const wchar_t* labels[]={L"Original",L"20 min",L"Progress"};
+  const int width=std::max(1,int(rect.right-rect.left)),cell=width/3;const int iconSize=std::min(px(28),int(rect.bottom-rect.top)-px(22));
+  const int labelHeight=px(18);SetBkMode(item.hDC,TRANSPARENT);SetTextColor(item.hDC,colors.secondary);HFONT oldFont=static_cast<HFONT>(SelectObject(item.hDC,smallFont?smallFont:normalFont));
+  for(int i=0;i<3;++i){const int x=rect.left+i*cell+(cell-iconSize)/2,y=rect.top+px(3);if(icons[i]&&iconSize>0)DrawIconEx(item.hDC,x,y,icons[i],iconSize,iconSize,0,nullptr,DI_NORMAL);RECT text{rect.left+i*cell,y+iconSize+px(2),rect.left+(i+1)*cell,y+iconSize+labelHeight+px(2)};DrawTextW(item.hDC,labels[i],-1,&text,DT_CENTER|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);}
+  SelectObject(item.hDC,oldFont);return true;
+ }
  void addTray(){
-#ifdef EYEBREAK_LOCAL_RENDER_BUILD
-  return;
-#endif
-  trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=smallIcon?smallIcon:icon;wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);}}
- void updateTray(){auto s=engine->snapshot();auto environment=environmentalStatus(s,true);auto status=s.paused?(s.held?L"Paused, outside scheduled hours":L"Paused"):s.phase==Phase::Break?L"Taking an eye break":s.held?L"Outside scheduled hours":environment?environment:s.phase==Phase::Snooze?L"Snoozed":L"Running";auto tip=L"Eye Break Reminder — "+std::wstring(status);wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayData.uFlags=NIF_TIP|NIF_SHOWTIP;if(trayAdded)Shell_NotifyIconW(NIM_MODIFY,&trayData);}
+  // Explorer has discarded its notification-area icons after TaskbarCreated. Release only our generated handle.
+  if(trayDynamicIcon){DestroyIcon(trayDynamicIcon);trayDynamicIcon=nullptr;}
+  trayData={};trayData.cbSize=sizeof(trayData);trayData.hWnd=main;trayData.uID=1;trayData.uFlags=NIF_ICON|NIF_MESSAGE|NIF_TIP|NIF_SHOWTIP;trayData.uCallbackMessage=TRAY_MESSAGE;trayData.hIcon=originalTrayIcon();wcscpy_s(trayData.szTip,L"Eye Break Reminder");trayAdded=Shell_NotifyIconW(NIM_ADD,&trayData)!=0;
+  if(trayAdded){trayData.uVersion=NOTIFYICON_VERSION_4;Shell_NotifyIconW(NIM_SETVERSION,&trayData);trayIconCache=L"original";trayTooltipCache=L"Eye Break Reminder";}
+ }
+ void updateTray(){
+  if(!engine||!trayAdded)return;
+  const auto snapshot=engine->snapshot();const auto appearance=static_cast<tray::Appearance>(tray::safeAppearance(settings.trayAppearance));
+  const auto presentation=tray::present(snapshot,engine->isSuspended());
+  std::wstring tip;
+  if(appearance==tray::Appearance::Original){
+   auto environment=environmentalStatus(snapshot,true);auto status=snapshot.paused?(snapshot.held?L"Paused, outside scheduled hours":L"Paused"):snapshot.phase==Phase::Break?L"Taking an eye break":snapshot.held?L"Outside scheduled hours":environment?environment:snapshot.phase==Phase::Snooze?L"Snoozed":L"Running";
+   tip=L"Eye Break Reminder — "+std::wstring(status);
+  }else tip=tray::tooltip(snapshot,engine->isSuspended(),locked?L"workstation locked":sleeping?L"computer asleep":L"");
+  const bool tooltipChanged=tip!=trayTooltipCache;HICON nextIcon=nullptr;bool iconChanged=false,generated=false,generationFailed=false;std::wstring nextIconKey;
+  if(appearance==tray::Appearance::Original){nextIcon=originalTrayIcon();nextIconKey=L"original";iconChanged=trayData.hIcon!=nextIcon;if(!iconChanged)trayIconCache=nextIconKey;}
+  else{
+   UINT dpiNow=GetDpiForWindow(main);int size=GetSystemMetricsForDpi(SM_CXSMICON,dpiNow);if(size<=0)size=GetSystemMetrics(SM_CXSMICON);size=std::clamp(size,16,48);
+   int progressBucket=appearance==tray::Appearance::Circular?int(std::lround(presentation.remainingFraction()*100.0)):-1;
+   nextIconKey=std::to_wstring(int(appearance))+L":"+std::to_wstring(int(presentation.state))+L":"+tray::displayText(appearance,presentation)+L":"+std::to_wstring(progressBucket)+L":"+std::to_wstring(size)+L":"+std::to_wstring(colors.workAccent)+L":"+std::to_wstring(colors.breakAccent);
+   if(nextIconKey!=trayIconCache&&monotonic()>=trayIconRetryAt){
+    const auto selected=tray::createIconOrFallback(appearance,presentation,size,colors.workAccent,colors.breakAccent,originalTrayIcon());
+    nextIcon=selected.icon;generated=selected.owned;
+    if(generated)iconChanged=true;
+    else if(selected.fallback){generationFailed=true;trayIconRetryAt=monotonic()+30.0;nextIconKey=L"original";iconChanged=trayData.hIcon!=nextIcon;}
+   }
+  }
+  if(!iconChanged&&!tooltipChanged)return;
+  NOTIFYICONDATAW update=trayData;update.uFlags=0;
+  if(iconChanged){update.hIcon=nextIcon;update.uFlags|=NIF_ICON;}
+  if(tooltipChanged){wcsncpy_s(update.szTip,tip.c_str(),_TRUNCATE);update.uFlags|=NIF_TIP|NIF_SHOWTIP;}
+  if(Shell_NotifyIconW(NIM_MODIFY,&update)){
+   HICON previous=trayDynamicIcon;
+   if(iconChanged){trayData.hIcon=nextIcon;trayDynamicIcon=generated?nextIcon:nullptr;trayIconCache=nextIconKey;if(!generationFailed)trayIconRetryAt=0;}
+   if(tooltipChanged){wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayTooltipCache=tip;}
+   trayData.uFlags=update.uFlags;if(previous&&previous!=trayDynamicIcon)DestroyIcon(previous);return;
+  }
+  if(generated)DestroyIcon(nextIcon);
+  if(iconChanged)trayIconRetryAt=monotonic()+30.0;
+  if(!iconChanged||nextIcon==originalTrayIcon())return;
+  // A failed dynamic icon update must not leave a borrowed or stale handle in our cache.
+  NOTIFYICONDATAW fallback=trayData;fallback.hIcon=originalTrayIcon();fallback.uFlags=NIF_ICON;
+  if(tooltipChanged){wcsncpy_s(fallback.szTip,tip.c_str(),_TRUNCATE);fallback.uFlags|=NIF_TIP|NIF_SHOWTIP;}
+  if(Shell_NotifyIconW(NIM_MODIFY,&fallback)){
+   HICON previous=trayDynamicIcon;trayData.hIcon=originalTrayIcon();trayDynamicIcon=nullptr;trayIconCache=L"original";trayIconRetryAt=monotonic()+30.0;
+   if(tooltipChanged){wcsncpy_s(trayData.szTip,tip.c_str(),_TRUNCATE);trayTooltipCache=tip;}trayData.uFlags=fallback.uFlags;if(previous)DestroyIcon(previous);
+  }
+ }
  void clearNotification(){if(!trayAdded)return;trayData.uFlags=NIF_INFO;trayData.szInfo[0]=0;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void notify(std::uint64_t cycle){if(!settings.notifications||!trayAdded||notifiedCycle==cycle)return;notifiedCycle=cycle;trayData.uFlags=NIF_INFO|NIF_REALTIME;wcscpy_s(trayData.szInfoTitle,L"Time to rest your eyes");auto message=L"Look 20 feet / 6 metres away for "+std::to_wstring(settings.breakSeconds)+L" seconds. Click to open the reminder.";wcsncpy_s(trayData.szInfo,message.c_str(),_TRUNCATE);trayData.dwInfoFlags=NIIF_INFO|NIIF_NOSOUND|NIIF_RESPECT_QUIET_TIME;Shell_NotifyIconW(NIM_MODIFY,&trayData);}
  void trayMenu(POINT anchor){
@@ -2279,7 +2374,7 @@ public:
  }
  void togglePause(){if(engine->snapshot().paused){observeEnvironment(true);engine->resume();}else {engine->pause();audio->stop();}}
  void settingsChanged(){settings.validate();if(engine->configure(settings)){observeEnvironment(true,false);tickTimer();schedule();}dirtySettings=true;applyTheme();updateTray();updateScheduleStatus();InvalidateRect(main,nullptr,TRUE);}
- void persistAccentPreferences(){applyTheme();saveSettings();InvalidateRect(main,nullptr,TRUE);if(breakWindow)InvalidateRect(breakWindow,nullptr,TRUE);}
+ void persistAccentPreferences(){applyTheme();saveSettings();updateTray();InvalidateRect(main,nullptr,TRUE);if(breakWindow)InvalidateRect(breakWindow,nullptr,TRUE);}
  void chooseAccentColor(bool work){
   auto pendingColors=pickerCustomColors;CHOOSECOLORW picker{};picker.lStructSize=sizeof(picker);picker.hwndOwner=main;picker.lpCustColors=pendingColors.data();picker.rgbResult=accentSwatch(work);picker.Flags=CC_FULLOPEN|CC_RGBINIT|CC_ANYCOLOR;
   if(!ChooseColorW(&picker))return;
@@ -2382,11 +2477,12 @@ public:
    case STARTUP:{bool requested=checked(id);if(!setStartup(requested)){SendMessageW(find(id),BM_SETCHECK,settings.startup?BST_CHECKED:BST_UNCHECKED,0);error(L"Startup couldn't be changed. Your organisation may manage startup apps.");return;}settings.startup=requested;break;}default:return;}}
   else if(code==CBN_SELCHANGE){switch(id){
    case IDLE_THRESHOLD:{int index=selected(id);if(index<0||index>=int(idleThresholdChoices.size()))return;settings.idleThresholdMinutes=idleThresholdChoices[index];break;}
-   case SOUND:settings.sound=selected(id);break;case MODE:settings.mode=selected(id);break;case MONITOR:settings.monitor=selected(id);break;case THEME:settings.theme=selected(id);break;case SELECT_MONITOR:{int index=selected(id);if(index>=0&&index<int(displays.size()))settings.selectedMonitor=utf8(displays[index].device);break;}default:return;}}
+   case SOUND:settings.sound=selected(id);break;case MODE:settings.mode=selected(id);break;case MONITOR:settings.monitor=selected(id);break;case THEME:settings.theme=selected(id);break;case TRAY_APPEARANCE:settings.trayAppearance=tray::safeAppearance(selected(id));break;case SELECT_MONITOR:{int index=selected(id);if(index>=0&&index<int(displays.size()))settings.selectedMonitor=utf8(displays[index].device);break;}default:return;}}
   else if(code==EN_KILLFOCUS&&(id==WORK||id==BREAK_SECONDS)){if(id==WORK)settings.workMinutes=integer(id,settings.workMinutes);else settings.breakSeconds=integer(id,settings.breakSeconds);settings.validate();SetWindowTextW(find(id),std::to_wstring(id==WORK?settings.workMinutes:settings.breakSeconds).c_str());}
   else return;
   settingsChanged();saveSettings();
   if(id==THEME)layoutSettings();
+  if(id==TRAY_APPEARANCE){if(HWND preview=find(TRAY_PREVIEW))InvalidateRect(preview,nullptr,FALSE);schedule();}
  }
  void captureBounds(){if(!main||IsIconic(main)||IsZoomed(main)||hidden)return;RECT r{};GetWindowRect(main,&r);settings.x=r.left;settings.y=r.top;settings.width=MulDiv(r.right-r.left,96,int(dpi));settings.height=MulDiv(r.bottom-r.top,96,int(dpi));settings.validate();normalBounds=r;haveNormalBounds=true;}
  void showMain(bool focusBreak=true){hidden=false;ShowWindow(main,IsIconic(main)?SW_RESTORE:SW_SHOW);dashboardRefresh();updateAccessibleTimer();InvalidateRect(main,nullptr,FALSE);SetForegroundWindow(main);updateRenderTimer();if(focusBreak&&engine->snapshot().phase==Phase::Break){if(!breakWindow)showBreak();else SetForegroundWindow(breakWindow);}else if(activeUpdateDialog&&IsWindowVisible(activeUpdateDialog))SetForegroundWindow(activeUpdateDialog);}
@@ -2400,6 +2496,7 @@ public:
    if(interval==renderTimerInterval)return;
    if(renderTimerInterval){KillTimer(main,RENDER);renderTimerInterval=0;}
    if(interval&&SetTimer(main,RENDER,interval,nullptr))renderTimerInterval=interval;
+   if(engine)schedule(false);
   }
  void observeEnvironment(bool force=false,bool accountIdleBoundary=true){
   if(engine->isSuspended()||quitting||updateExitPending)return;
@@ -2465,6 +2562,9 @@ public:
    next=next>0?std::min(next,nextScheduleCheck):nextScheduleCheck;
   }else nextScheduleCheck=0;
   if(!away&&!updateExitPending&&nextEnvironmentPoll>0)next=next>0?std::min(next,nextEnvironmentPoll):nextEnvironmentPoll;
+  // Alternative appearances reuse the existing engine worker for a once-per-second native refresh.
+  // This keeps the tray and Timer page current even if a WM_TIMER render tick is delayed or lost.
+  if(!away&&settings.trayAppearance!=0&&s.counting()){const double trayRefresh=now+1.0;next=next>0?std::min(next,trayRefresh):trayRefresh;}
   EnterCriticalSection(&deadlineLock);deadline=next;LeaveCriticalSection(&deadlineLock);SetEvent(dueEvent);
  }
   static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0,clockScale=1.0;
@@ -2666,6 +2766,7 @@ public:
        float(rect.top)+(float(rect.bottom-rect.top)-size)/2,float(size));
      return TRUE;
     }
+    if(a.paintTrayPreviews(*draw))return TRUE;
     return a.drawAccentSwatch(draw)?TRUE:FALSE;
    }
    case WM_NOTIFY:return a.drawButton(reinterpret_cast<NMHDR*>(l));
@@ -2795,14 +2896,16 @@ public:
     const auto previousTextScale=a.textScale;
     a.createFonts();
     if(a.breakWindow&&a.textScale!=previousTextScale)a.createBreakFonts(a.breakDpi);
-    a.applyTheme();a.layout();a.layoutBreak();
+    a.applyTheme();a.updateTray();a.layout();a.layoutBreak();
     RedrawWindow(hwnd,nullptr,nullptr,RDW_INVALIDATE|RDW_ALLCHILDREN);
     a.updateRenderTimer();if(msg==WM_SETTINGCHANGE)a.timeChanged();
    }return 0;
    case WM_TIMECHANGE:_tzset();a.timeChanged();return 0;
    case WM_DISPLAYCHANGE:a.refreshDisplays();return 0;
    case WM_VSCROLL:if(l&&reinterpret_cast<HWND>(l)==a.overviewBar){a.scrollOverview(LOWORD(w));return 0;}break;
-   case WM_COMMAND:a.command(LOWORD(w),HIWORD(w));return 0;
+   case WM_COMMAND:
+    if(HIWORD(w)==BN_CLICKED&&a.sidebarReceivingFocus&&reinterpret_cast<HWND>(l)==a.sidebarReceivingFocus)return 0;
+    a.command(LOWORD(w),HIWORD(w));return 0;
    case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();a.refreshHistoryDate();}else if(w==SCROLL)a.stepScroll();
 #ifdef EYEBREAK_WEBVIEW2
     else if(w==WEB_PREPARE_TIMER&&a.pagePresentation)a.failMainWeb();
@@ -2810,7 +2913,7 @@ public:
     return 0;
    case UPDATE_RESULT:{std::unique_ptr<UpdateMessage> result(reinterpret_cast<UpdateMessage*>(l));if(result)a.applyUpdateResult(std::move(*result));return 0;}
     case DEFERRED_UPDATE:a.dispatchDeferredAutomaticUpdate();return 0;
-    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
+    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();if(a.settings.trayAppearance!=0)a.refreshTimerDisplay(false);else a.updateTray();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
    case WM_APP+3:a.error(L"Eye Break Reminder couldn't load some saved data. Defaults or a fresh timer have been restored.");return 0;
    case WM_APP+4:a.hideMain();return 0;
    case HISTORY_SAVE_FAILED:if(!a.quitting)a.error(L"History couldn’t be saved. Check available disk space and permissions.");return 0;
@@ -2827,7 +2930,7 @@ public:
 #ifdef EYEBREAK_WEBVIEW2
    a.mainWeb.close();a.mainWebModel.clear();
 #endif
-   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->alive=false;a.updateDispatch->target=nullptr;}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();MSG pending{};while(PeekMessageW(&pending,hwnd,UPDATE_RESULT,UPDATE_RESULT,PM_REMOVE))delete reinterpret_cast<UpdateMessage*>(pending.lParam);KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);if(a.stopEvent)SetEvent(a.stopEvent);if(a.worker){WaitForSingleObject(a.worker,3000);CloseHandle(a.worker);a.worker=nullptr;}if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
+   a.quitting=true;if(a.updateDispatch){std::lock_guard<std::mutex> lock(a.updateDispatch->mutex);a.updateDispatch->alive=false;a.updateDispatch->target=nullptr;}if(a.updateCheckWorker.joinable())a.updateCheckWorker.detach();MSG pending{};while(PeekMessageW(&pending,hwnd,UPDATE_RESULT,UPDATE_RESULT,PM_REMOVE))delete reinterpret_cast<UpdateMessage*>(pending.lParam);KillTimer(hwnd,RENDER);KillTimer(hwnd,CHECKPOINT);KillTimer(hwnd,SCROLL);if(a.stopEvent)SetEvent(a.stopEvent);if(a.worker){WaitForSingleObject(a.worker,3000);CloseHandle(a.worker);a.worker=nullptr;}if(a.trayAdded)Shell_NotifyIconW(NIM_DELETE,&a.trayData);a.releaseTrayIcons();WTSUnRegisterSessionNotification(hwnd);if(a.trayMenuOwner){DestroyWindow(a.trayMenuOwner);a.trayMenuOwner=nullptr;}PostQuitMessage(0);return 0;}
   }return DefWindowProcW(hwnd,msg,w,l);
  }
  int run(HINSTANCE h,int show){instance=h;app=this;InitializeCriticalSection(&deadlineLock);stopEvent=CreateEventW(nullptr,TRUE,FALSE,nullptr);dueEvent=CreateEventW(nullptr,FALSE,FALSE,nullptr);if(!stopEvent||!dueEvent)throw std::runtime_error("Timer scheduler unavailable");

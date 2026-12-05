@@ -50,6 +50,11 @@ struct Document {
         if (!value.empty()) add(L"{\"type\":" + quote(type) + L",\"text\":" + quote(value) +
                                 (same ? L",\"same\":true}" : L"}"));
     }
+    void iconPreview(std::wstring_view source, std::wstring_view label, bool same) {
+        if (source.empty()) return;
+        add(L"{\"type\":\"iconPreview\",\"src\":" + quote(source) + L",\"label\":" + quote(label) +
+            L",\"same\":" + (same ? L"true}" : L"false}"));
+    }
     void button(std::wstring_view caption, Action action) {
         const int id = bind(std::move(action));
         add(L"{\"type\":\"button\",\"id\":" + std::to_wstring(id) + L",\"text\":" + quote(buttonText(caption)) + L"}");

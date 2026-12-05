@@ -3,7 +3,8 @@ param(
   [Parameter(Mandatory)][string]$EvidenceDirectory,
   [switch]$PublishedBaseline,
   [switch]$PublishedV200,
-  [switch]$PublishedV201
+  [switch]$PublishedV201,
+  [switch]$OverviewFocusProbe
 )
 $ErrorActionPreference = 'Stop'
 if ($env:GITHUB_ACTIONS -cne 'true' -or $env:RUNNER_ENVIRONMENT -cne 'github-hosted' -or
@@ -41,6 +42,8 @@ $null = New-Item -ItemType Directory -Path $profile
 Add-Type -Path (Join-Path $PSScriptRoot 'windows_intelligent_reminders_fixture.cs')
 Add-Type -AssemblyName System.Drawing
 Add-Type -AssemblyName System.Windows.Forms
+Add-Type -AssemblyName UIAutomationClient
+Add-Type -AssemblyName UIAutomationTypes
 $desktop = [Windows.Forms.Screen]::PrimaryScreen.Bounds
 $ffmpeg = Get-Command ffmpeg -CommandType Application -ErrorAction SilentlyContinue | Select-Object -First 1
 Add-Type @"
@@ -151,6 +154,71 @@ function Control([int]$Id, [IntPtr]$Root=$script:main) {
     }
   }
   throw "Visible control $Id missing."
+}
+
+function Find-AccessibleCombo([IntPtr]$Root,[string]$Name) {
+  $roots = [Collections.Generic.List[object]]::new()
+  $roots.Add([pscustomobject]@{Handle=$Root;Label='main'})
+  $settingsPane = [EbrReminderFixture]::Children($Root) | Where-Object {
+    [EbrReminderFixture]::Class($_) -ceq 'EyeBreakReminder.Settings'
+  } | Select-Object -First 1
+  if ($settingsPane) { $roots.Add([pscustomobject]@{Handle=[IntPtr]$settingsPane;Label='settings-pane'}) }
+  foreach ($child in [EbrReminderFixture]::Children($Root)) {
+    $class = [EbrReminderFixture]::Class($child)
+    if ($class -match '^(Chrome_WidgetWin|Chrome_RenderWidgetHost|WebView2)') {
+      $roots.Add([pscustomobject]@{Handle=[IntPtr]$child;Label=$class})
+    }
+  }
+  $diagnostics = [Collections.Generic.List[string]]::new()
+  foreach ($candidateRoot in $roots) {
+    try {
+      $window = [System.Windows.Automation.AutomationElement]::FromHandle($candidateRoot.Handle)
+      $elements = $window.FindAll([System.Windows.Automation.TreeScope]::Descendants,
+        [System.Windows.Automation.Condition]::TrueCondition)
+      foreach ($element in $elements) {
+        try { $current = $element.Current } catch { continue }
+        $type = $current.ControlType.ProgrammaticName
+        $candidateName = [string]$current.Name
+        if ($type -match 'ComboBox|List' -or $candidateName -match 'tray|appearance|original|numerical|circular' -or $current.AutomationId -ceq 'field-143') {
+          $diagnostics.Add("$($candidateRoot.Label): type=$type name='$candidateName' id='$($current.AutomationId)' focusable=$($current.IsKeyboardFocusable)")
+        }
+        if ($current.ControlType -eq [System.Windows.Automation.ControlType]::ComboBox -and
+            $candidateName.IndexOf($Name,[StringComparison]::OrdinalIgnoreCase) -ge 0) { return $element }
+      }
+    } catch { $diagnostics.Add("$($candidateRoot.Label): $($_.Exception.Message)") }
+  }
+  $details = if ($diagnostics.Count) { $diagnostics -join ' | ' } else { 'No named or combo/list controls were returned.' }
+  throw "UI Automation did not expose the '$Name' combo box. Scanned $($roots.Count) roots. $details"
+}
+
+function Find-BackingCombo([IntPtr]$Root,[int]$Id) {
+  foreach ($candidate in [EbrReminderFixture]::Children($Root)) {
+    if ([EbrReminderFixture]::GetDlgCtrlID($candidate) -eq $Id -and
+        [EbrReminderFixture]::Class($candidate) -ceq 'ComboBox') { return [IntPtr]$candidate }
+  }
+  throw "Native combo model $Id is missing."
+}
+
+function Get-AccessibleComboSelection($Element) {
+  $value = $null
+  if (-not $Element.TryGetCurrentPattern([System.Windows.Automation.ValuePattern]::Pattern,[ref]$value)) {
+    throw "The accessible combo '$($Element.Current.Name)' has no value pattern."
+  }
+  return [string]$value.Current.Value
+}
+
+function Click-VisibleTrayAppearance([IntPtr]$NativeCombo) {
+  $rect = [EbrReminderFixture+Rect]::new()
+  if (-not [EbrReminderFixture]::GetWindowRect($NativeCombo,[ref]$rect)) { throw 'Tray appearance selector bounds are unavailable.' }
+  $width = $rect.Right-$rect.Left; $height = $rect.Bottom-$rect.Top
+  if ($width -lt 40 -or $height -lt 18) { throw "Tray appearance selector has invalid bounds ($width x $height)." }
+  $x = $rect.Left + [int]($width/2); $y = $rect.Top + [int]($height/2)
+  if (-not [EbrMotion]::InjectMouse($x,$y,1)) { throw 'Could not move the pointer to the visible tray appearance selector.' }
+  Start-Sleep -Milliseconds 40
+  if (-not [EbrMotion]::InjectMouse($x,$y,2)) { throw 'Could not press the visible tray appearance selector.' }
+  Start-Sleep -Milliseconds 40
+  if (-not [EbrMotion]::InjectMouse($x,$y,4)) { throw 'Could not release the visible tray appearance selector.' }
+  Wait-For { (Find-AccessibleCombo $script:main 'System tray appearance').Current.HasKeyboardFocus } 'visible tray appearance selector focus'
 }
 
 function Click([int]$Id,[IntPtr]$Root=$script:main) {
@@ -522,11 +590,121 @@ function Stop-App {
   $script:app = $null
 }
 
+function Record-OverviewFocus([string]$Step) {
+  if (-not $OverviewFocusProbe) { return }
+  $focus = [EbrReminderFixture]::Focused($script:main)
+  $nav = foreach ($id in 10..13) {
+    $button = Control $id
+    if ([EbrReminderFixture]::Send($button,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -eq 1) { $id }
+  }
+  $bounds = [EbrReminderFixture+Rect]::new()
+  [void][EbrReminderFixture]::GetWindowRect($script:main,[ref]$bounds)
+  [ordered]@{
+    Step=$Step; Utc=[DateTime]::UtcNow.ToString('o'); FocusId=[EbrReminderFixture]::GetDlgCtrlID($focus)
+    FocusText=[EbrReminderFixture]::Text($focus); SelectedSidebar=@($nav)
+    OverviewActionVisible=(@([EbrReminderFixture]::Children($script:main) | Where-Object {
+      [EbrReminderFixture]::GetDlgCtrlID($_) -eq 53 -and [EbrReminderFixture]::IsWindowVisible($_)
+    }).Count -eq 1)
+    ForegroundIsMain=([EbrReminderFixture]::GetForegroundWindow() -eq $script:main)
+    WindowDpi=[EbrReminderFixture]::GetDpiForWindow($script:main)
+    WindowWidth=$bounds.Right-$bounds.Left; WindowHeight=$bounds.Bottom-$bounds.Top
+  } | ConvertTo-Json -Compress | Add-Content -LiteralPath (Join-Path $evidence 'focus-trace.jsonl')
+}
+function Test-OverviewBreakpoint([int]$theme) {
+  Open-App $theme 'text-scale-150-breakpoint' 790 700
+  $statusControl = Control 51
+  Record-OverviewFocus 'launch'
+  $settingsAction = Control 53
+  [void][EbrReminderFixture]::Activate($script:main)
+  Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'foreground Overview at the layout breakpoint'
+  if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview at the layout breakpoint.' }
+  $focusPath = [Collections.Generic.List[int]]::new()
+  $seenFocus = @{}
+  $focus = [EbrReminderFixture]::Focused($script:main)
+  $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
+  $seenFocus[[string]$focus.ToInt64()] = $true
+  Record-OverviewFocus 'initial-focus'
+  for ($tab=0; $tab -lt 64 -and $focus -ne $settingsAction; $tab++) {
+    $prior = $focus
+    [EbrReminderFixture]::PressKey(0x09)
+    Wait-For { [EbrReminderFixture]::Focused($script:main) -ne $prior } 'Tab advances through the Overview controls'
+    $focus = [EbrReminderFixture]::Focused($script:main)
+    $focusPath.Add([EbrReminderFixture]::GetDlgCtrlID($focus))
+    Record-OverviewFocus "Tab $($tab+1)"
+    if (-not [EbrReminderFixture]::IsWindowVisible($settingsAction) -or
+        [EbrReminderFixture]::Send((Control 10),0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -ne 1) {
+      throw "Tab changed the active Overview page at control $([EbrReminderFixture]::GetDlgCtrlID($focus))."
+    }
+    $focusKey = [string]$focus.ToInt64()
+    if ($seenFocus.ContainsKey($focusKey)) { break }
+    $seenFocus[$focusKey] = $true
+  }
+  if ($focus -ne $settingsAction) { throw ("Tab did not reach the Overview reminder settings action. Focus path: {0}" -f ($focusPath -join ' -> ')) }
+  $statusBounds = [EbrReminderFixture+Rect]::new()
+  $windowBounds = [EbrReminderFixture+Rect]::new()
+  Wait-For {
+    [EbrReminderFixture]::GetWindowRect($statusControl,[ref]$statusBounds) -and
+      [EbrReminderFixture]::GetWindowRect($script:main,[ref]$windowBounds) -and
+      $statusBounds.Top -ge $windowBounds.Top -and $statusBounds.Bottom -le $windowBounds.Bottom
+  } 'Overview reminder rows scroll fully into view near the 150 percent layout breakpoint'
+  $minimumReadableWidth = [Math]::Ceiling(215 * [EbrReminderFixture]::GetDpiForWindow($script:main) / 96.0)
+  if (($statusBounds.Right - $statusBounds.Left) -lt $minimumReadableWidth) {
+    throw 'Overview reminder rows are too narrow to show the labels and badges at 150 percent text scaling.'
+  }
+  if ($focusPath.IndexOf(52) -lt 0) { throw 'View history must precede Open settings in the Overview Tab order.' }
+  $accessibleAction = [Windows.Automation.AutomationElement]::FromHandle($settingsAction)
+  if ($accessibleAction.Current.ControlType -ne [Windows.Automation.ControlType]::Button -or
+      -not $accessibleAction.Current.HasKeyboardFocus -or $accessibleAction.Current.IsOffscreen) {
+    throw 'Open settings did not expose visible accessible button focus.'
+  }
+  Capture 'overview-reminders-text-scale-150-breakpoint'
+  [EbrReminderFixture]::PressShiftTab()
+  Wait-For { [EbrReminderFixture]::Focused($script:main) -eq (Control 52) } 'Shift+Tab returns from Open settings to View history'
+  Record-OverviewFocus 'Shift+Tab'
+  [EbrReminderFixture]::PressKey(0x09)
+  Wait-For { [EbrReminderFixture]::Focused($script:main) -eq $settingsAction } 'Tab returns from View history to Open settings'
+  [EbrReminderFixture]::PressKey(0x0D)
+  Wait-For {
+    $destination = Control 12
+    $reminders = @([EbrReminderFixture]::Children($script:main) | Where-Object {
+      [EbrReminderFixture]::GetDlgCtrlID($_) -eq 133
+    })
+    # The native section state is synchronized independently of whether WebView2 paints its fields.
+    $reminders.Count -eq 1 -and
+      [EbrReminderFixture]::Send($reminders[0],0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -eq 1 -and
+      [EbrReminderFixture]::Send($destination,0x00F0,[IntPtr]::Zero,[IntPtr]::Zero).ToInt64() -eq 1 -and
+      -not [EbrReminderFixture]::IsWindowVisible($settingsAction) -and
+      [EbrReminderFixture]::Focused($script:main) -eq $destination
+  } 'Enter opens Reminder settings and focuses its sidebar destination'
+  Record-OverviewFocus 'Enter on Open settings'
+  Capture 'overview-reminders-keyboard-activation'
+  Stop-App
+}
+
 $originalAnimation = 0
 $animationKnown = [EbrMotion]::ReadPreference(0x1042,0,[ref]$originalAnimation,0)
 try {
   if ($animationKnown -and -not [EbrMotion]::SetClientAnimation($true)) {
     Write-Warning 'The disposable desktop rejected enabling client-area animation.'
+  }
+  if ($OverviewFocusProbe) {
+    $key = [Microsoft.Win32.Registry]::CurrentUser.CreateSubKey('Software\Microsoft\Accessibility')
+    $previous = $key.GetValue('TextScaleFactor')
+    $kind = if ($null -ne $previous) { $key.GetValueKind('TextScaleFactor') }
+    try {
+      $key.SetValue('TextScaleFactor',150,[Microsoft.Win32.RegistryValueKind]::DWord)
+      Test-OverviewBreakpoint 2
+    } catch {
+      if ($script:main -ne [IntPtr]::Zero -and [EbrReminderFixture]::IsWindowVisible($script:main)) {
+        Capture 'overview-breakpoint-failure'
+      }
+      throw
+    } finally {
+      if ($null -eq $previous) { $key.DeleteValue('TextScaleFactor',$false) }
+      else { $key.SetValue('TextScaleFactor',$previous,$kind) }
+      $key.Dispose()
+    }
+    return
   }
   $stamp = [DateTimeOffset]::Now.ToUnixTimeSeconds()
   [IO.File]::WriteAllLines((Join-Path $profile 'history.dat'),@("$stamp 1 20","$stamp 1 20","$stamp 0 5"))
@@ -555,6 +733,32 @@ try {
     for ($id=130;$id -le 134;$id++) {
       Click $id
       Capture "$mode-settings-$id"
+      if (-not ($PublishedBaseline -or $PublishedV200 -or $PublishedV201) -and $id -eq 134) {
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if (-not $appearance.Current.IsKeyboardFocusable) { throw 'System tray appearance is not keyboard focusable.' }
+        $selected = Get-AccessibleComboSelection $appearance
+        if ($selected -cne 'Original icon (Default)') { throw "Missing tray appearance setting did not select Original by default; got '$selected'." }
+        $backingCombo = Find-BackingCombo $main 143
+        Click-VisibleTrayAppearance $backingCombo
+        [EbrReminderFixture]::PressKey(0x28)
+        Wait-For { 'trayAppearance=1' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Down selects Numerical countdown'
+        if ('trayAppearance=1' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Numerical countdown was not saved.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if ((Get-AccessibleComboSelection $appearance) -cne 'Numerical countdown') { throw 'Keyboard selection did not expose Numerical countdown to assistive technology.' }
+        Click-VisibleTrayAppearance $backingCombo
+        [EbrReminderFixture]::PressKey(0x28)
+        Wait-For { 'trayAppearance=2' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Down selects Circular progress indicator'
+        if ('trayAppearance=2' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard selection of Circular progress indicator was not saved.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if ((Get-AccessibleComboSelection $appearance) -cne 'Circular progress indicator') { throw 'Keyboard selection did not expose Circular progress indicator to assistive technology.' }
+        Click-VisibleTrayAppearance $backingCombo
+        [EbrReminderFixture]::PressKey(0x24)
+        Wait-For { 'trayAppearance=0' -cin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini')) } 'Home restores Original icon'
+        if ('trayAppearance=0' -cnotin (Get-Content -LiteralPath (Join-Path $profile 'settings.ini'))) { throw 'Keyboard restoration of Original icon was not saved.' }
+        $appearance = Find-AccessibleCombo $main 'System tray appearance'
+        if ((Get-AccessibleComboSelection $appearance) -cne 'Original icon (Default)') { throw 'Keyboard restoration did not expose Original icon to assistive technology.' }
+        Capture "$mode-settings-tray-appearance-keyboard"
+      }
       if (-not ($PublishedBaseline -or $PublishedV200) -and $id -eq 130) {
         $interval = Control 100
         if (-not [EbrReminderFixture]::Focus($interval)) { throw 'Interval input did not receive keyboard focus.' }
@@ -669,31 +873,7 @@ try {
           Stop-App
         }
         if ($scale -eq 150) {
-          Open-App $theme 'text-scale-150-breakpoint' 790 700
-          $statusControl = Control 51
-          $settingsAction = Control 53
-          [void][EbrReminderFixture]::Activate($script:main)
-          Wait-For { [EbrReminderFixture]::GetForegroundWindow() -eq $script:main } 'foreground Overview at the layout breakpoint'
-          if (-not [EbrReminderFixture]::Focus((Control 10))) { throw 'Could not focus Overview at the layout breakpoint.' }
-          for ($tab=0; $tab -lt 12 -and [EbrReminderFixture]::Focused($script:main) -ne $settingsAction; $tab++) {
-            $prior = [EbrReminderFixture]::Focused($script:main)
-            [EbrReminderFixture]::PressKey(0x09)
-            Wait-For { [EbrReminderFixture]::Focused($script:main) -ne $prior } 'Tab advances through the Overview controls'
-          }
-          if ([EbrReminderFixture]::Focused($script:main) -ne $settingsAction) { throw 'Tab did not reach the Overview reminder settings action.' }
-          $statusBounds = [EbrReminderFixture+Rect]::new()
-          $windowBounds = [EbrReminderFixture+Rect]::new()
-          Wait-For {
-            [EbrReminderFixture]::GetWindowRect($statusControl,[ref]$statusBounds) -and
-              [EbrReminderFixture]::GetWindowRect($script:main,[ref]$windowBounds) -and
-              $statusBounds.Top -ge $windowBounds.Top -and $statusBounds.Bottom -le $windowBounds.Bottom
-          } 'Overview reminder rows scroll fully into view near the 150 percent layout breakpoint'
-          $minimumReadableWidth = [Math]::Ceiling(215 * [EbrReminderFixture]::GetDpiForWindow($script:main) / 96.0)
-          if (($statusBounds.Right - $statusBounds.Left) -lt $minimumReadableWidth) {
-            throw 'Overview reminder rows are too narrow to show the labels and badges at 150 percent text scaling.'
-          }
-          Capture 'overview-reminders-text-scale-150-breakpoint'
-          Stop-App
+          Test-OverviewBreakpoint $theme
         }
       }
     } finally {

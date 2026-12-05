@@ -1,5 +1,6 @@
 """Regression checks for source-archive inclusion and machine-local exclusions."""
 import ast
+import json
 import re
 from pathlib import Path
 
@@ -26,8 +27,21 @@ loopback_certificate_policy = re.search(
 )
 loopback_certificate_region = loopback_certificate_policy.group(0) if loopback_certificate_policy else ""
 loopback_certificate_body = loopback_certificate_policy.group("body") if loopback_certificate_policy else ""
+baseline_manifest = json.loads((root / "release-inputs" / "v2.0.7" / "EyeBreakReminder-UpdateManifest.json").read_text(encoding="utf-8"))
+baseline_executable = next(asset for asset in baseline_manifest["assets"] if asset["name"] == "EyeBreakReminder.exe")
+baseline_acceptance = (root / "tests" / "windows_production_update_acceptance.ps1").read_text(encoding="utf-8")
+v210_baseline_hash = re.search(
+    r"if\s*\(\$ExpectedSuccessorVersion -ceq '2\.1\.0'\)\s*\{\s*\$publishedBaselineHash = '([0-9a-fA-F]{64})'",
+    baseline_acceptance,
+)
 
 checks = {
+    "v2.1.0 upgrade test uses the exact published v2.0.7 executable hash": (
+        baseline_manifest["version"] == "2.0.7"
+        and baseline_manifest["key_id"] == "p256-0aff97759ea95258"
+        and v210_baseline_hash is not None
+        and v210_baseline_hash.group(1).lower() == baseline_executable["sha256"].lower()
+    ),
     "exclude linked-worktree Git pointer": not included(Path(".git")),
     "exclude generated reports from their own source ZIP": all(
         not included(Path(path)) for path in (

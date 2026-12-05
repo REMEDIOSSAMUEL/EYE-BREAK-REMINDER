@@ -541,7 +541,22 @@ try {
     $firstProcess = Get-CimInstance Win32_Process -Filter "ProcessId=$($first.Process.Id)"
     Confirm ($firstProcess.CommandLine -ceq $command.Command -and $firstProcess.ExecutablePath -ieq $command.Image) 'Renewed process receives the verbatim registered command' (
       @{ ProcessId = $first.Process.Id; CommandLine = $firstProcess.CommandLine; WorkingDirectory = $retryCwd })
-    [void](Wait-For { (Read-Phase $stage) -ceq 'recovered' } 'persisted recovered state before startup confirmation')
+    try {
+      [void](Wait-For { (Read-Phase $stage) -ceq 'recovered' } 'persisted recovered state before startup confirmation')
+    } catch {
+      $diagnostic = [ordered]@{ CapturedUtc = [DateTime]::UtcNow.ToString('o'); Phase = Read-Phase $stage }
+      $journalPath = Join-Path $stage 'transaction-state.ini'
+      $diagnostic.Journal = if (Test-Path -LiteralPath $journalPath -PathType Leaf) { [IO.File]::ReadAllText($journalPath) } else { $null }
+      $diagnostic.StageFiles = @(Get-ChildItem -LiteralPath $stage -Force -ErrorAction SilentlyContinue | ForEach-Object { [ordered]@{ Name = $_.Name; Length = if ($_.PSIsContainer) { $null } else { $_.Length }; Attributes = [string]$_.Attributes } })
+      $diagnostic.Profile = @(foreach ($name in $profileNames) { $path = Join-Path $data $name; [ordered]@{ Name = $name; Exists = Test-Path -LiteralPath $path -PathType Leaf; Sha256 = if (Test-Path -LiteralPath $path -PathType Leaf) { Get-Sha $path } else { $null } } })
+      $diagnostic.Target = [ordered]@{ Exists = Test-Path -LiteralPath $target -PathType Leaf; Sha256 = if (Test-Path -LiteralPath $target -PathType Leaf) { Get-Sha $target } else { $null } }
+      $diagnostic.RunOnce = Read-Reg $runOnceKey $valueName
+      $diagnostic.DisplayVersion = (Read-Reg $uninstallKey 'DisplayVersion').Value
+      $diagnostic.RecoveryProcess = [ordered]@{ Id = $first.Process.Id; HasExited = $first.Process.HasExited; ExitCode = if ($first.Process.HasExited) { $first.Process.ExitCode } else { $null } }
+      $diagnostic.TransactionProcesses = @(Get-CimInstance Win32_Process | Where-Object { $_.ExecutablePath -and ($_.ExecutablePath -ieq $target -or $_.ExecutablePath.StartsWith($stage + '\', [StringComparison]::OrdinalIgnoreCase)) } | Select-Object ProcessId, ParentProcessId, ExecutablePath, CommandLine)
+      $report.RecoveryDiagnostic = $diagnostic
+      throw
+    }
     $restored = Wait-For { Find-OwnedTarget $first } 'previous application before its suppressed startup confirmation'
     $ownerProcesses.Add($restored)
     Confirm ((Get-Sha $target) -ceq $prior.Executable -and

@@ -368,6 +368,7 @@ public static class EbrReminderFixture
     }
 
     public static void PressKey(ushort key) { Inject(Key(key, false), Key(key, true)); }
+    public static void PressShiftTab() { Inject(Key(0x10, false), Key(9, false), Key(9, true), Key(0x10, true)); }
 
     public static void ReplaceSelectedText(string text)
     {

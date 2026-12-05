@@ -76,24 +76,55 @@ jobs:
           if ($LASTEXITCODE) { throw "Windows package verification failed ($LASTEXITCODE)." }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance'
+        if: (github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance') || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
         with:
           name: webview2-development-package
           path: |
             ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder.exe
             ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-Setup-x64.exe
             ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-Portable-x64.zip
+            ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-Source.zip
             ${{ runner.temp }}/ebr-webview2-package/EyeBreakReminder-SHA256.txt
             ${{ runner.temp }}/ebr-webview2-package/BINARY-VERIFICATION.json
           if-no-files-found: error
           retention-days: 14
 
+  windows-tray-renderer:
+    name: Native tray renderer tests
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          persist-credentials: false
+      - uses: msys2/setup-msys2@3c51bf698df1e37b2261f53cb67797b97761185c # v2
+        with:
+          msystem: MINGW64
+          update: true
+          install: >-
+            make
+            mingw-w64-x86_64-gcc
+      - name: Test native icon rendering, state mapping and owned-handle cleanup
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          make HOST_CXX=g++ WINDRES=windres tray-icon-test
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always()
+        with:
+          name: native-tray-renderer-evidence
+          path: |
+            build/tray-icon-contact-sheet.png
+            build/tray-icon-state-sheet.png
+          if-no-files-found: warn
+          retention-days: 30
+
   windows-verification:
     name: WebView2 Windows verification (${{ matrix.scope }})
-    if: github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance'
+    if: (github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance') || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
     needs: windows-package
     runs-on: windows-2025
-    timeout-minutes: 145
+    timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
@@ -111,24 +142,39 @@ jobs:
         shell: pwsh
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
-          ./tests/windows_candidate_binary_smoke.ps1 -StandaloneExecutable "$package/EyeBreakReminder.exe" -PortableArchive "$package/EyeBreakReminder-Portable-x64.zip" -ExpectedProductVersion '2.0.3' -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { '2.1.0' } else { '2.0.3' }
+          ./tests/windows_candidate_binary_smoke.ps1 -StandaloneExecutable "$package/EyeBreakReminder.exe" -PortableArchive "$package/EyeBreakReminder-Portable-x64.zip" -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
       - name: Check installer and uninstall preservation
         if: matrix.scope == 'installer'
         shell: pwsh
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
-          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
       - name: Verify hidden CPU and post-exit WebView2 processes
         if: matrix.scope == 'process-tree'
         shell: pwsh
-        run: ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
-      - name: Run the established 110-cycle resource soak
-        if: matrix.scope == 'established-soak'
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          ./tests/windows_webview2_process_tree.ps1 -Executable "$env:RUNNER_TEMP/ebr-package/EyeBreakReminder.exe" -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+      - name: Probe tray appearance switching and hidden countdown
+        if: matrix.scope == 'established-soak' && github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown'
         shell: pwsh
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP 'ebr-evidence'
           $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
-          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedProductVersion '2.0.3' -ExpectedResourceBehavior NoGrowth -Cycles 110
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedProductVersion '2.1.0' -TrayAppearanceProbe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Run the established 110-cycle resource soak
+        if: matrix.scope == 'established-soak' && !(github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
+        shell: pwsh
+        run: |
+          $evidence = Join-Path $env:RUNNER_TEMP 'ebr-evidence'
+          $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { '2.1.0' } else { '2.0.3' }
+          $soak = @{ ExecutablePath=$exe; EvidenceDirectory=$evidence; ExpectedProductVersion=$version; ExpectedResourceBehavior='NoGrowth'; Cycles=110 }
+          if ($version -eq '2.1.0') { $soak.TrayAppearanceCoverage=$true }
+          ./tests/windows_break_user_resource_soak.ps1 @soak
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/windows_resource_soak_summary_tests.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
@@ -141,7 +187,7 @@ jobs:
 
   validate:
     name: Core tests and Windows package
-    needs: [core, windows-package]
+    needs: [core, windows-package, windows-tray-renderer, windows-verification]
     if: always()
     runs-on: ubuntu-24.04
     steps:
@@ -149,4 +195,13 @@ jobs:
         env:
           CORE_RESULT: ${{ needs.core.result }}
           PACKAGE_RESULT: ${{ needs.windows-package.result }}
-        run: test "$CORE_RESULT" = success && test "$PACKAGE_RESULT" = success
+          TRAY_RESULT: ${{ needs.windows-tray-renderer.result }}
+          VERIFICATION_RESULT: ${{ needs.windows-verification.result }}
+          VERIFICATION_REQUIRED: ${{ github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown' }}
+        run: |
+          test "$CORE_RESULT" = success && test "$PACKAGE_RESULT" = success && test "$TRAY_RESULT" = success
+          if [ "$VERIFICATION_REQUIRED" = true ]; then
+            test "$VERIFICATION_RESULT" = success
+          else
+            test "$VERIFICATION_RESULT" = success || test "$VERIFICATION_RESULT" = skipped
+          fi
