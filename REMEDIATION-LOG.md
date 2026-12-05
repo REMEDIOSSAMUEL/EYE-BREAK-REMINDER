@@ -24,3 +24,7 @@ The code and Windows CI test integration are at `e641c7f5880730980cd9f60bcc2a010
 | `911280f` | Guard missing owner-draw and audio resource handles. |
 | `f17b521` | Test current live release interruption, TLS and response failures, and controlled rollback fixtures. |
 | `f3e02ce` | Reconcile the app's hidden state with native restoration and exercise the exact restore sequence before the candidate's 250-cycle desktop run. |
+
+## v2.1.1 maintenance candidate
+
+Commit f0f66df retains the verified payload handle. Commit 8f747fb versions the maintenance build, updates the version-sensitive test paths and adds release notes. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)

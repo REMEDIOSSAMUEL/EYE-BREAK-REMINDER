@@ -135,3 +135,7 @@ The clean source was extracted with `git archive --format=zip f3e02ce` and built
 | NOT TESTED | Actual disk exhaustion, interactive installation cancellation, distinct standard-user session, abrupt termination mid-write and active updater pathname race | Low-space simulation, a real locked installer file, controlled process and rollback failures, scratch-file persistence checked at the helper, and reparse-point validation passed. A true product update from published 2.1.0 to signed maintenance bytes still requires versioned candidate signing and separate validation. |
 
 Use the workflow's same source version and exact package digest when repeating the hosted foreground or recovery tests. Run memory and handle measurements over a single long-lived process on the disposable desktop. Retain naturally delivered countdown ticks as the acceptance gate. [GitHub-hosted job execution limits](https://docs.github.com/en/actions/reference/limits)
+
+## v2.1.1 maintenance candidate
+
+The v2.1.1 build passed 476 package assertions, 16,576 core assertions with ASan, and scoped native update checks. Final hosted and Windows 11 client runtime checks remain open. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)

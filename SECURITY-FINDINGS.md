@@ -33,3 +33,7 @@ The assessment build polls the updater mailbox on the scheduler even when the co
 Full application MSVC analysis identified an unconditional dereference in the settings pane's WM_DRAWITEM handler. The handler previously checked the pointer only in the first branch. Commit `911280f` rejects an absent request before either branch and checks the audio data resource handle before passing it to Windows. The published branch is affected. No cross-process route, elevated impact or exploit was established. Standard Windows messages that carry structures remain a distinct OS-managed interface.
 
 The path identity concern in EBR-SEC-002 remains informational. Static inspection, ACL checks and reparse-point rejection fixtures provide defensive evidence about expected staging paths. No active pathname race or cross-account exploitability was established. Authenticode and publisher-manifest signing remain separate release gates.
+
+## v2.1.1 maintenance candidate
+
+The 2.1.1 follow-up narrowed EBR-SEC-002 by holding the staged file through use. The active pathname and end-to-end installation gate remains open. No new Critical or High finding was confirmed. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)

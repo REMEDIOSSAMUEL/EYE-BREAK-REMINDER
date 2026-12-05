@@ -50,3 +50,7 @@ The published destroy handler stopped waiting for the scheduler after three seco
 Hosted run 47514939267 locked a disposable installed executable and ran the published setup. Setup returned 0 and left the previous payload hash unchanged. Preferences, history and the recovery copy survived in that case. An unattended caller could interpret the failed replacement as a successful install.
 
 Commit `7dca49b` stages the executable beside its destination and uses a write-through replacement. On failure the installer removes the temporary file, returns code 22 and skips registration. Fresh timer deletion follows successful required file writes. Ancillary files are written individually, so this guarantee is for the executable rather than the whole installer transaction. The updated test runs the corrected installer against a locked published executable, verifies unchanged payload and data, then verifies replacement after releasing the lock. [Published behavior in hosted test](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47514939267)
+
+## v2.1.1 maintenance candidate
+
+Local 2.1.1 deterministic and persistence helper regressions passed. The real client soak, cancellation, mid-write termination and disk-full gates remain open. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)

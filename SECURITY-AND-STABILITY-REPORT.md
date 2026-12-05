@@ -73,3 +73,7 @@ Deterministic timer tests cover schedule boundaries, pause, restore, repeated wa
 4. Characterize ACLs and stable file identity for the updater's staging and target directories, and review the NSIS and Evergreen runtime advisory posture before the next freeze.
 
 See [Security Test Results](SECURITY-TEST-RESULTS.md) for execution status and limitations. The campaign stopped before signing, merging, tagging or publishing. Tests used synthetic files and did not run the candidate application or installer against the user's installation.
+
+## v2.1.1 maintenance candidate
+
+The versioned 2.1.1 build passed local package and focused regression checks. The production decision remains NO-GO because final hosted CI, the client soak, fault injection and signing are incomplete. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)
