@@ -2,7 +2,7 @@ param(
   [Parameter(Mandatory=$true)][string]$ExecutablePath,
   [string]$EvidenceDirectory='build/hotfix-user-object-evidence/soak',
   [ValidateRange(10,300)][int]$Cycles=120,
-  [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')][string]$ExpectedProductVersion='1.2.1',
+  [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0','2.1.1')][string]$ExpectedProductVersion='1.2.1',
   [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth',
   [switch]$PickerPersistenceProbe,
   [switch]$TrayAppearanceCoverage,
@@ -11,7 +11,8 @@ param(
   [switch]$RequireNativeRestore
 )
 $ErrorActionPreference='Stop'
-if(($TrayAppearanceCoverage-or$TrayAppearanceProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and probes are reserved for the v2.1.0 candidate.'}
+$hasTrayAppearances=$ExpectedProductVersion -in '2.1.0','2.1.1'
+if(($TrayAppearanceCoverage-or$TrayAppearanceProbe)-and-not$hasTrayAppearances){throw 'Tray appearance coverage requires a version with selectable tray appearances.'}
 . (Join-Path $PSScriptRoot 'windows_resource_telemetry.ps1')
 . (Join-Path $PSScriptRoot 'windows_soak_profile_cleanup.ps1')
 [void][IO.Directory]::CreateDirectory($EvidenceDirectory)
@@ -329,7 +330,7 @@ try{
  $warm=@($script:metrics|Where-Object{$_.Stage -eq 'idle-baseline'}|ForEach-Object{[double]$_.UserObjects});$idleRange=[double](($warm|Measure-Object -Maximum).Maximum)-[double](($warm|Measure-Object -Minimum).Minimum)
  Add-Event 'Idle resource baseline captured' 'INFO' ([pscustomobject]@{Samples=$warm.Count;UserMinimum=($warm|Measure-Object -Minimum).Minimum;UserMaximum=($warm|Measure-Object -Maximum).Maximum;UserRange=$idleRange})
  $workControl=[EBR_SOAK_NATIVE]::ChildById($script:main,100);$breakControl=[EBR_SOAK_NATIVE]::ChildById($script:main,101);$workSetting=[EBR_SOAK_NATIVE]::Text($workControl).Trim();$breakSetting=[EBR_SOAK_NATIVE]::Text($breakControl).Trim()
- $traySetting=if($ExpectedProductVersion-eq'2.1.0'){Get-SavedSetting 'trayAppearance'}else{$null};$trayDefaultValid=$ExpectedProductVersion-ne'2.1.0'-or$traySetting-eq'0'
+ $traySetting=if($hasTrayAppearances){Get-SavedSetting 'trayAppearance'}else{$null};$trayDefaultValid=-not$hasTrayAppearances-or$traySetting-eq'0'
  Check ($workSetting -eq '1' -and $breakSetting -eq '30' -and $trayDefaultValid) 'Isolated UI loaded the one-minute work interval, 30-second break and applicable tray default' ([pscustomobject]@{WorkMinutes=$workSetting;BreakSeconds=$breakSetting;ExpectedProductVersion=$ExpectedProductVersion;TrayAppearance=$traySetting;SettingsSHA256=(Get-FileHash -LiteralPath (Join-Path $script:dataPath 'settings.ini') -Algorithm SHA256).Hash})
  if($workSetting -ne '1' -or $breakSetting -ne '30' -or -not$trayDefaultValid){throw "Test profile settings were not loaded through the application UI; work=$workSetting break=$breakSetting tray=$traySetting."}
  if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,21))){throw 'Timer reset button did not respond before the scheduled soak.'}

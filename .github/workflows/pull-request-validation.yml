@@ -260,7 +260,9 @@ jobs:
         shell: pwsh
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
+          $version = (Get-Content VERSION -Raw).Trim()
           if ('${{ matrix.scope }}' -eq 'published-soak') {
+            $version = '2.1.0'
             $exe = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder.exe'
             Invoke-WebRequest 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.1.0/EyeBreakReminder.exe' -OutFile $exe
             if ((Get-FileHash -LiteralPath $exe).Hash -ine 'd4c60c457c0c59433df4c901008bf108d8da298da41e87c237751af101459174') {
@@ -268,10 +270,10 @@ jobs:
             }
           }
           if ('${{ matrix.scope }}' -eq 'established-soak') {
-            ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence/native-restore" -ExpectedProductVersion '2.1.0' -TrayAppearanceProbe -RequireNativeRestore
+            ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence/native-restore" -ExpectedProductVersion $version -TrayAppearanceProbe -RequireNativeRestore
             if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
-          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence" -ExpectedProductVersion '2.1.0' -ExpectedResourceBehavior NoGrowth -Cycles 250 -TrayAppearanceCoverage -AcceleratedDesktop
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence" -ExpectedProductVersion $version -ExpectedResourceBehavior NoGrowth -Cycles 250 -TrayAppearanceCoverage -AcceleratedDesktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:

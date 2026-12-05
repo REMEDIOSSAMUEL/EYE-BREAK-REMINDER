@@ -1,11 +1,12 @@
 # Changelog
 
-## Unreleased maintenance
+## 2.1.1 — Maintenance candidate (unreleased)
 
 - Preserve earlier settings and timer recovery copies, and retry failed settings and history writes.
 - Keep update-check results in process-owned state and recover a missed completion notification through the scheduler.
 - Refresh a visible countdown if the regular Windows render timer stops delivering ticks, and join the scheduler before releasing its resources.
 - Stage setup's executable before replacing the live image and return a failure when replacement is blocked.
+- Hold the verified updater payload open without write or delete sharing while the installation transaction uses it.
 
 ## 2.1.0 — Live Tray Countdown
 

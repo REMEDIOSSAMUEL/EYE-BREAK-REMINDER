@@ -86,6 +86,9 @@ int main(){
     ok&=check(details.tag=="v1.4.1"&&details.releaseUrl==releaseUrl("v1.4.1")&&details.assets.size()==2&&details.notes.find("Release notes")!=std::string::npos,"retain validated stable metadata, asset list and release notes");
     ok&=check(evaluate(HttpResponse{200,releaseJson("v1.4.0"),Failure::None,0},"1.4.0").state==State::UpToDate,"treat an equal version as up to date");
     ok&=check(evaluate(HttpResponse{200,releaseJson("v1.3.0"),Failure::None,0},"1.4.0").state==State::InstalledNewer,"never offer an older stable version as an update");
+    ok&=check(evaluate(HttpResponse{200,releaseJson("v2.1.1"),Failure::None,0},"2.1.0").state==State::UpdateAvailable,"offer the maintenance version to a v2.1.0 installation");
+    ok&=check(evaluate(HttpResponse{200,releaseJson("v2.1.0"),Failure::None,0},"2.1.1").state==State::InstalledNewer,"reject a downgrade from the maintenance version");
+    ok&=check(evaluate(HttpResponse{200,releaseJson("v2.1.1"),Failure::None,0},"2.1.1").state==State::UpToDate,"do not offer a same-version update");
     ok&=check(evaluate(stable,"invalid").state==State::Failed,"reject a missing or invalid installed version");
 
     const std::vector<Failure> networkFailures={Failure::Offline,Failure::Timeout,Failure::SecureConnection,Failure::Other};
