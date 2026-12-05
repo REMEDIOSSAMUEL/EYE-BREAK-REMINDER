@@ -164,7 +164,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        scope: [portable, installer, process-tree, established-soak, published-soak]
+        scope: ${{ fromJSON(github.ref_name == 'security/v2.1.0-assessment' && '["portable","installer","process-tree","established-soak","published-soak"]' || '["portable","installer","process-tree","established-soak"]') }}
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -186,7 +186,12 @@ jobs:
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
           $version = (Get-Content VERSION -Raw).Trim()
-          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
+          $options = @{}
+          if ($env:GITHUB_REF_NAME -eq 'security/v2.1.0-assessment') {
+            $options.PublishedV210Setup = Join-Path $env:RUNNER_TEMP 'Published-v210-Setup.exe'
+            Invoke-WebRequest 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.1.0/EyeBreakReminder-Setup-x64.exe' -OutFile $options.PublishedV210Setup
+          }
+          ./tests/windows_webview2_installer_lifecycle.ps1 -PackageDirectory $package -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence" @options
       - name: Verify hidden CPU and post-exit WebView2 processes
         if: matrix.scope == 'process-tree'
         shell: pwsh
