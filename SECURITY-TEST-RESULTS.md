@@ -130,7 +130,7 @@ The clean source was extracted with `git archive --format=zip f3e02ce` and built
 
 | Status | Remaining gate | Detail |
 | --- | --- | --- |
-| BLOCKED | 24-hour genuine Windows desktop soak, sleep/resume, lock/unlock and real sign-in recovery | The available standard hosted virtual machines are limited to six hours per job and the personal desktop was outside the test scope. Disposable Windows 11 client coverage requires a separate authorized host. |
+| HISTORICAL BLOCKED; SUPERSEDED | 24-hour genuine Windows desktop soak, sleep/resume, lock/unlock and real sign-in recovery | This was an earlier acceptance gate. On 2026-12-05 the owner removed the default 24-hour requirement and authorized risk-based reuse. No 24-hour run was performed. |
 | BLOCKED | Final maintenance version and release signing | The verified artifacts still carry assessment version 2.1.0. Version the maintenance successor 2.1.1 after acceptance and use separately authorized signing infrastructure. |
 | NOT TESTED | Actual disk exhaustion, interactive installation cancellation, distinct standard-user session, abrupt termination mid-write and active updater pathname race | Low-space simulation, a real locked installer file, controlled process and rollback failures, scratch-file persistence checked at the helper, and reparse-point validation passed. A true product update from published 2.1.0 to signed maintenance bytes still requires versioned candidate signing and separate validation. |
 
@@ -144,7 +144,7 @@ The v2.1.1 build passed 476 package assertions, 16,576 core assertions with ASan
 
 ### Local native regression
 
-**PASS.** Invoked `make -j4 "HOST_CXX=g++ -pipe" WINDRES=windres PYTHON=python ... windows-test` through Git Bash, passing `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH` as explicit Make command-line variables. The paths pointed to workspace scratch and the current test user. Explicit Make variables were needed because inherited Windows temporary-directory variables were not forwarded to recipes. The final completed run started at `2026-12-05T13:33:45.2510712Z` and finished at `2026-12-05T13:33:53.1742725Z`; exact metadata is `build/v2.1.1-verification/final-local-regression-8.meta.json`, raw output is `build/v2.1.1-verification/final-local-regression-8.log`.
+**PASS.** Invoked `make -j4 "HOST_CXX=g++ -pipe" WINDRES=windres PYTHON=python ... windows-test` through Git Bash, passing `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH` as explicit Make command-line variables. The paths pointed to workspace scratch and the current test user. Explicit Make variables were needed because inherited Windows temporary-directory variables were not forwarded to recipes. The final completed run started at `2026-12-05T13:33:45.2510712Z` and finished at `2026-12-05T13:33:53.1742725Z`; raw log and metadata were moved to `%TEMP%\EyeBreakReminder-v2.1.1-20261205\evidence\local-regression\final-local-regression-8.log` and `.meta.json`.
 
 | Suite | Result |
 | --- | --- |
@@ -158,7 +158,7 @@ The v2.1.1 build passed 476 package assertions, 16,576 core assertions with ASan
 | Updater old-version fixture source contract | PASS — six static assertions. |
 | Package-source policy / standard-user event contracts | PASS. |
 
-The separate MSVC ASan build passed 16,582 core assertions with no sanitizer report. Its log contains warning C4834 at `tests/core_tests.cpp:737`, where a `[[nodiscard]]` result is intentionally ignored by that test. The log is `build/v2.1.1-verification/core-asan.log`. MSVC `/analyze:only` completed with Windows SDK annotation, large-stack-frame and Win32 API-contract warnings; it was not warning-free. See `build/v2.1.1-verification/app-static-analysis.log`.
+The separate MSVC ASan build passed 16,582 core assertions with no sanitizer report. Its log contains warning C4834 at `tests/core_tests.cpp:737`, where a `[[nodiscard]]` result is intentionally ignored by that test. The log is `%TEMP%\EyeBreakReminder-v2.1.1-20261205\evidence\local-regression\core-asan.log`. MSVC `/analyze:only` completed with Windows SDK annotation, large-stack-frame and Win32 API-contract warnings; it was not warning-free. See `%TEMP%\EyeBreakReminder-v2.1.1-20261205\evidence\local-regression\app-static-analysis.log`.
 
 ### Scoped updater checks and package extraction
 
@@ -176,7 +176,7 @@ The r2 report records 478 binary/package assertions and explicitly states runtim
 | Status | Gate | Evidence/limitation |
 | --- | --- | --- |
 | BLOCKED | Final hosted Windows CI | Previous run `47515891254` covers `f3e02ce`, not this candidate. No authorized route to execute the current branch was available. |
-| BLOCKED | Windows 11 interactive desktop and continuous 24-hour soak | No disposable Windows 11 client VM was available. Qualifying duration and cycles in this continuation: 0 hours and 0. Historical 250-cycle desktop evidence belongs to earlier bytes. |
+| NOT TESTED for exact r3 | Current-candidate interactive Windows 11 desktop run | No isolated interactive Windows 11 guest was available. The owner removed the 24-hour gate. Historical 14 focused restore assertions and 622 assertions over 250 desktop cycles are reused for unchanged countdown/restore/tray code; current local evidence adds 1,000 deterministic cycles and 302 tray assertions. No exact r3 GUI metrics are claimed. |
 | BLOCKED | Actual disk exhaustion, interactive cancellation, installer install/upgrade/rollback, abrupt termination during writes | Requires the disposable Windows guest and constrained virtual disk. |
 | NOT TESTED | Active updater pathname race | Same-handle digest checks do not prove path identity at process launch. |
 | BLOCKED | Production Authenticode and manifest signing | No authorized Authenticode identity or owner-operated signing console was available. No production credentials were read or used. |
@@ -186,6 +186,6 @@ The r2 report records 478 binary/package assertions and explicitly states runtim
 
 ### Follow-up verification after source-archive policy changes — 2026-12-05
 
-**PASS.** The complete local `windows-test` target was run again after excluding the v2.1.1 readiness and provenance reports from the source ZIP and adding tests for those exclusions. It ran against the then-current working-tree source HEAD `23b417cbe79d1f1292771e76f8f1b7fa1db5ec07`, from `2026-12-05T13:40:27.7902057Z` to `2026-12-05T13:40:31.7147414Z`. It passed 16,582 core assertions (including 1,000 deterministic cycles), 81 statistics/history checks, 105 updater metadata checks, 21 Windows storage-recovery assertions, 302 tray assertions with 310 generated icons destroyed, 12 signing-tool Python tests, 23 installer staging/abort source-contract assertions, six updater fixture-contract assertions, and package-source policy/standard-user event checks. Raw log: `build/v2.1.1-verification/final-local-regression-9.log`; exact command and timestamps: `build/v2.1.1-verification/final-local-regression-9.meta.json`.
+**PASS.** The complete local `windows-test` target was run again after excluding the v2.1.1 readiness and provenance reports from the source ZIP and adding tests for those exclusions. It ran against the then-current working-tree source HEAD `23b417cbe79d1f1292771e76f8f1b7fa1db5ec07`, from `2026-12-05T13:40:27.7902057Z` to `2026-12-05T13:40:31.7147414Z`. It passed 16,582 core assertions (including 1,000 deterministic cycles), 81 statistics/history checks, 105 updater metadata checks, 21 Windows storage-recovery assertions, 302 tray assertions with 310 generated icons destroyed, 12 signing-tool Python tests, 23 installer staging/abort source-contract assertions, six updater fixture-contract assertions, and package-source policy/standard-user event checks. Raw log and metadata: `%TEMP%\EyeBreakReminder-v2.1.1-20261205\evidence\local-regression\final-local-regression-9.log` and `.meta.json`.
 
 This run does not execute the GUI, setup, updater transaction or package verifier on final release bytes. It does not close any Windows 11 desktop, actual disk-exhaustion, interactive cancellation, abrupt-write-termination, active pathname-race, hosted CI or production-signing gate. The source changes had not yet been committed when this entry was written; final artifact identity is not established.
