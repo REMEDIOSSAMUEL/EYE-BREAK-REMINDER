@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased maintenance
+
+- Preserve earlier settings and timer recovery copies, and retry failed settings and history writes.
+- Keep update-check results in process-owned state and recover a missed completion notification at the next checkpoint.
+
 ## 2.1.0 — Live Tray Countdown
 
 - Add three selectable system tray appearances: the exact original icon (the default), a numerical countdown to the next eye break, and a circular progress indicator that retains the eye symbol.

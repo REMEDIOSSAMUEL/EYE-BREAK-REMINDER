@@ -16,3 +16,5 @@
 | Audio | Embedded PCM sounds mixed through Windows waveOut; only sample amplitudes are scaled. Global audio settings are unchanged. |
 
 Normal upgrades preserve preferences, history and the current timer checkpoint. Clean Install resets settings and the timer checkpoint; history is kept unless the user separately confirms its removal. Interactive uninstall offers Keep or Remove settings/history; silent uninstall keeps settings/history and removes the transient timer checkpoint. Uninstall removes program files, shortcuts and app registration without recursively deleting the shared Local AppData directory. Clear history in the app with confirmation, or quit and remove only the documented Eye Break Reminder data files to remove personal data.
+
+Recovery copies of damaged settings or timer files can remain beside the live files. Their names are `settings.ini.corrupt` and `timer.dat.corrupt`, with optional numbered suffixes. Remove unwanted copies manually after deciding which data to keep.

@@ -1,0 +1,32 @@
+# Stability findings
+
+## EBR-STAB-001 · Medium · Startup recovery can discard a previous recovery copy
+
+- **Affected source.** v2.1.0 `src/app.cpp:361–373` and `src/windows_services.hpp:71–85`. Settings and timer loads treat I/O failures and decode failures as corruption. The recovery rename uses one fixed name with replacement enabled. The caller ignores a failed rename and may later replace the original with runtime defaults.
+- **Reproduction and evidence.** In a new test directory create a synthetic `settings.ini` and a distinct `settings.ini.corrupt`. Invoke the published quarantine helper on the first file, then read the second. The baseline fixture returned the new damaged bytes at the backup path and the older copy was gone. The new Windows fixture also checks exclusive read refusal, readable data that cannot be renamed, and complete retention of oversized and successive corrupt copies. All 21 candidate assertions passed.
+- **Impact.** The only preserved copy from a prior recovery can be lost. A temporary access problem could also let defaults replace valid data once the file is available again. The backup overwrite was reproduced directly. The transient-access-to-later-save sequence was established by the source flow and verified at the candidate recovery helper, with the full app interaction still blocked.
+- **Correction.** Distinguish missing, readable, oversized and unavailable files. Keep previous recovery copies and use the first available numbered name. Allow writes only after a recoverable file loads or moves successfully. An unavailable settings file also protects its dependent timer checkpoint until restart. No on-disk format changed.
+- **Release impact.** Both installed and portable v2.1.0 are affected. Include the correction in the next maintenance build. [Published storage helper](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/blob/67d60d33680b43c8c59e2fd86b7fc6c4bab3ac43/src/windows_services.hpp#L71)
+
+## EBR-STAB-002 · Medium · Transient writes can lose changes without a retry
+
+- **Affected source.** v2.1.0 `src/app.cpp:301–315`, `2703`, `2909`, and `2927`. Settings clear their dirty flag even on write failure. History sets a failure flag but a checkpoint or graceful exit does not use it to retry the write.
+- **Reproduction and evidence.** A synthetic sharing lock causes the actual atomic save function to fail while preserving the original bytes. The published settings and history call paths establish which retries are missing. Release the lock to prove the underlying write is possible again. The candidate storage test passed the lock, preservation and successful-save checks. A full runtime fault and recovery test for each app call path is blocked.
+- **Impact.** Settings can remain unsaved after access returns. A recorded break can remain in memory until another history event, and can be lost on exit. Successful atomic writes and explicit user-confirmed deletion follow their existing code paths.
+- **Correction.** Keep settings dirty after failed saves. Retry failed history writes from the regular checkpoint and when saving during graceful exit or Windows end-session handling. A forced termination before a successful checkpoint can still lose pending in-memory changes.
+- **Release impact.** Both installed and portable v2.1.0 are affected. Include the correction in the next maintenance build. [Published save handlers](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/blob/67d60d33680b43c8c59e2fd86b7fc6c4bab3ac43/src/app.cpp#L301)
+
+## EBR-STAB-003 · Medium · Visible countdown stalled in the long-run qualification
+
+- **Affected source.** v2.1.0 `src/app.cpp:2233` (presentation refresh), `2491–2499` (render timer) and `2909` (timer dispatch). These are diagnostic locations. The root cause has not been determined.
+- **Reproduction and evidence.** The historical `established-resource-soak` job used the exact published executable. All 110 break cycles completed. On cycle 111, immediately before the hidden-tray measurement, the visible selected Timer page stayed at 60 seconds for a measured 7,912 ms. The runner recorded the countdown at 53 seconds after a single diagnostic render timer notification. That notification was explicitly marked diagnostic. A later focused run with the same hash passed 15 assertions across all tray modes and lifecycle checks, with zero break cycles in that run. This campaign did not rerun the long soak.
+- **Impact.** A user can see a stale visible countdown after prolonged operation. The observed correction when refreshing indicates elapsed time was still available. Whether reminders themselves are affected in other circumstances is unresolved.
+- **Correction.** Keep open. On a disposable host, rerun the established sequence once with focused telemetry for render timer registration, timer delivery, UI queue activity and WebView2 presentation transitions. Preserve the current thresholds and use naturally delivered ticks for the gate.
+- **Release impact.** Observed on the published executable. Plan a maintenance fix after cause and correction are verified. [Historical failed soak job](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47396217096) · [Focused follow-up and retained evidence](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/actions/runs/47436960383)
+
+## EBR-STAB-004 · Low · Update completion can be lost when notification delivery fails
+
+- **Affected source.** v2.1.0 `src/app.cpp:1425–1443` and `2914`. The worker relinquishes its result only on successful message posting. The worker can return while the UI state remains Checking. There is no completion polling in that version.
+- **Verification and impact.** Follow the failed-post branch to the end of the worker and check the UI state transitions. The branch discards its only result and a subsequent check is ignored while Checking. Queue saturation was not induced in a live app.
+- **Correction.** Retain the pending result until the UI takes it. The normal notification wakes the UI and the existing checkpoint supplies a fallback. A runtime test for failed message posting remains outstanding.
+- **Release impact.** Installed and portable v2.1.0 have the same code path. The maintenance update that carries EBR-SEC-001 also carries this correction. [Published update worker](https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/blob/67d60d33680b43c8c59e2fd86b7fc6c4bab3ac43/src/app.cpp#L1425)
