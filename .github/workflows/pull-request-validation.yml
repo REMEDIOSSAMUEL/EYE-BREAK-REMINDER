@@ -25,6 +25,8 @@ on:
       - .github/workflows/windows-v2.0.3-forced-colors.yml
       - .github/workflows/windows-v2.0.3-bridge-gate.yml
       - tests/windows_webview2_bridge_gate.ps1
+      - .github/workflows/windows-11-arm64-candidate-validation.yml
+      - tests/windows_arm64_emulation_acceptance.ps1
   pull_request:
     branches:
       - main

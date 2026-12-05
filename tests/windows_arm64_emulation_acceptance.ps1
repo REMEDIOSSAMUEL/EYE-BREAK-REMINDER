@@ -4,7 +4,7 @@ param(
   [Parameter(Mandatory=$true)][string]$PortableArchive,
   [Parameter(Mandatory=$true)][string]$EvidenceDirectory,
   [string]$CandidateSourceCommit,
-  [ValidatePattern('^1\.4\.0$')][string]$ExpectedVersion='1.4.0'
+  [ValidatePattern('^(?:1\.3\.0|1\.4\.0|2\.1\.1)$')][string]$ExpectedVersion='1.4.0'
 )
 $ErrorActionPreference='Stop'
 $InstallerPath=[IO.Path]::GetFullPath($InstallerPath)
