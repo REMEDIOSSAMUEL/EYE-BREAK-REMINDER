@@ -203,7 +203,7 @@ bool testInitialConnectionRefusal(const std::wstring&stage){
     std::string sentinelContents;const bool priorAppUntouched=eye::win::read(sentinel,sentinelContents,128)&&sentinelContents=="existing-app-must-remain-unchanged";const bool noPartial=GetFileAttributesW((stage+L"\\EyeBreakReminder-Setup-x64.exe.part").c_str())==INVALID_FILE_ATTRIBUTES;const bool noInstaller=GetFileAttributesW((stage+L"\\EyeBreakReminder-Setup-x64.exe").c_str())==INVALID_FILE_ATTRIBUTES;
     ok&=check(restoredProxy,"restore the caller's prior loopback-proxy environment setting");ok&=check(!result.ok&&!result.cancelled&&result.received==0&&!result.error.empty()&&result.error.find("connect")!=std::string::npos,"an initial refused HTTPS connection returns an actionable failure without accepting bytes");ok&=check(noPartial&&noInstaller,"initial connection refusal removes the partial file and does not stage an installer");ok&=check(priorAppUntouched,"initial connection refusal leaves the existing app sentinel byte-for-byte unchanged");ok&=check(DeleteFileW(sentinel.c_str())!=FALSE,"remove the connection-refusal prior-app sentinel after the assertion");return ok;
 }
-bool testDnsResolutionFailure(const std::wstring&stage){
+bool testDnsResolutionFailure(const std::wstring&stage,bool liveRetry=true){
     const std::wstring profile=stage+L"\\dns-profile",app=profile+L"\\EyeBreakReminder.exe",settings=profile+L"\\settings.ini",history=profile+L"\\history.dat",marker=stage+L"\\dns-installer-launched.marker";
     const bool profileCreated=CreateDirectoryW(profile.c_str(),nullptr)!=FALSE;
     const bool fixturesCreated=profileCreated&&writeBytes(app,"existing-application")&&writeBytes(settings,"theme=dark\nwork=47\n")&&writeBytes(history,"sessions=42\n");
@@ -230,13 +230,15 @@ bool testDnsResolutionFailure(const std::wstring&stage){
     ok&=check(response.status==0&&response.body.empty()&&response.failure==eye::updates::Failure::Offline&&response.errorCode==ERROR_WINHTTP_NAME_NOT_RESOLVED,"real WinHTTP resolution of the reserved .invalid origin returns DNS-name-not-resolved, not an HTTP error");
     const auto failed=eye::updates::evaluate(response,"1.4.0");
     ok&=check(failed.state==eye::updates::State::Failed&&failed.error.find("Could not reach GitHub")!=std::string::npos,"report DNS failure as a recoverable offline update-check message");
-    const auto liveRetryResponse=restoredEnvironment?eye::updates::latestStableReleaseResponse():eye::updates::HttpResponse{};eye::updates::ReleaseDetails liveRetryDetails;const auto liveRetry=eye::updates::evaluate(liveRetryResponse,"1.4.0",&liveRetryDetails);
-    if(!restoredEnvironment||liveRetryResponse.status!=200||liveRetryResponse.failure!=eye::updates::Failure::None||liveRetry.state==eye::updates::State::Failed){
+    if(liveRetry){
+    const auto liveRetryResponse=restoredEnvironment?eye::updates::latestStableReleaseResponse():eye::updates::HttpResponse{};eye::updates::ReleaseDetails liveRetryDetails;const auto liveRetryResult=eye::updates::evaluate(liveRetryResponse,"1.4.0",&liveRetryDetails);
+    if(!restoredEnvironment||liveRetryResponse.status!=200||liveRetryResponse.failure!=eye::updates::Failure::None||liveRetryResult.state==eye::updates::State::Failed){
         std::cout<<"INFO: live retry diagnostics status="<<liveRetryResponse.status<<" failure="<<static_cast<int>(liveRetryResponse.failure)
-                 <<" errorCode="<<liveRetryResponse.errorCode<<" message="<<liveRetry.error<<" bodyBytes="<<liveRetryResponse.body.size()
+                 <<" errorCode="<<liveRetryResponse.errorCode<<" message="<<liveRetryResult.error<<" bodyBytes="<<liveRetryResponse.body.size()
                  <<" tag="<<liveRetryDetails.tag<<"\n";
     }
-    ok&=check(restoredEnvironment&&liveRetryResponse.status==200&&liveRetryResponse.failure==eye::updates::Failure::None&&liveRetry.state!=eye::updates::State::Failed&&!liveRetryDetails.tag.empty(),"a real retry to the official GitHub release API succeeds after the test-only DNS failure is removed");
+    ok&=check(restoredEnvironment&&liveRetryResponse.status==200&&liveRetryResponse.failure==eye::updates::Failure::None&&liveRetryResult.state!=eye::updates::State::Failed&&!liveRetryDetails.tag.empty(),"a real retry to the official GitHub release API succeeds after the test-only DNS failure is removed");
+    }
     const std::string installerDigest="sha256:"+std::string(64,'c'),portableDigest="sha256:"+std::string(64,'b');
     const std::string newerRelease="{\"tag_name\":\"v1.4.1\",\"html_url\":\"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/tag/v1.4.1\",\"draft\":false,\"prerelease\":false,\"assets\":["
         "{\"name\":\"EyeBreakReminder-Setup-x64.exe\",\"browser_download_url\":\"https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.4.1/EyeBreakReminder-Setup-x64.exe\",\"size\":3,\"digest\":\""+installerDigest+"\"},"
@@ -265,7 +267,14 @@ bool testDnsResolutionFailure(const std::wstring&stage){
     ok&=check(repeatedHandleCountsStable&&stableHandleBaseline==finalHandles,"reuse the bounded process WinHTTP session without accumulating handles across repeated DNS failures");
     if(!repeatedHandleCountsStable||stableHandleBaseline!=finalHandles){std::cout<<"INFO: test-only no-proxy DNS process handles:";for(auto value:dnsHandleSamples)std::cout<<' '<<value;std::cout<<" activeWarmupSamples="<<warmupSamples<<" baseline="<<stableHandleBaseline<<" settled="<<finalHandles<<" (handle count failed to stabilize after bounded active-request warm-up).\n";}
     else std::cout<<"INFO: test-only no-proxy DNS handle count stabilized at "<<stableHandleBaseline<<" after "<<warmupSamples<<" active warm-up requests and stayed there for 20 repeated resolver failures.\n";
-    DeleteFileW(app.c_str());DeleteFileW(settings.c_str());DeleteFileW(history.c_str());RemoveDirectoryW(profile.c_str());DeleteFileW(marker.c_str());return ok;
+    DWORD cleanupError=0;
+    for(const auto* fixture:{&app,&settings,&history}){
+        if(!DeleteFileW(fixture->c_str()))cleanupError=GetLastError();
+    }
+    if(!RemoveDirectoryW(profile.c_str()))cleanupError=GetLastError();
+    if(cleanupError)std::cerr<<"DNS fixture cleanup: Windows error "<<cleanupError<<'\n';
+    ok&=check(cleanupError==0,"remove the owned DNS profile and all fixture files");
+    return ok;
 }
 bool createTestJunction(const std::wstring&link,const std::wstring&target){wchar_t systemDirectory[MAX_PATH]{};const UINT length=GetSystemDirectoryW(systemDirectory,MAX_PATH);if(!length||length>=MAX_PATH)return false;const std::wstring command=L"\""+std::wstring(systemDirectory)+L"\\cmd.exe\" /d /c mklink /J \""+link+L"\" \""+target+L"\"";std::vector<wchar_t>buffer(command.begin(),command.end());buffer.push_back(L'\0');STARTUPINFOW startup{};startup.cb=sizeof(startup);PROCESS_INFORMATION process{};if(!CreateProcessW(nullptr,buffer.data(),nullptr,nullptr,FALSE,CREATE_NO_WINDOW,nullptr,nullptr,&startup,&process))return false;WaitForSingleObject(process.hProcess,INFINITE);DWORD exitCode=1;GetExitCodeProcess(process.hProcess,&exitCode);CloseHandle(process.hThread);CloseHandle(process.hProcess);const DWORD attributes=GetFileAttributesW(link.c_str());return exitCode==0&&attributes!=INVALID_FILE_ATTRIBUTES&&(attributes&FILE_ATTRIBUTE_REPARSE_POINT)!=0;}
 std::wstring asciiWide(const char*text){std::wstring result;for(;*text;++text)result.push_back(static_cast<unsigned char>(*text));return result;}
@@ -409,10 +418,15 @@ int main(int argc,char**argv){
     if(argc==2&&std::string(argv[1])=="--test-signatures"){
         const bool ok=testSignedManifestVerification();if(ok)std::cout<<"PASS: "<<assertions<<" Windows CNG signature assertions executed.\n";return ok?0:1;
     }
-    if(argc==2&&std::string(argv[1])=="--dns-failure"){
-        const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
+    if(argc==2&&(std::string(argv[1])=="--dns-failure"||std::string(argv[1])=="--dns-failure-only")){
+        GUID id{};wchar_t guid[40]{};
+        if(FAILED(CoCreateGuid(&id))||!StringFromGUID2(id,guid,40))return 1;
+        const auto folder=std::filesystem::temp_directory_path()/(std::wstring(L"ebr-dns-")+guid);
+        if(!eye::updates::safeStagingDirectory(folder.parent_path().wstring())){std::cerr<<"FAIL: unsafe DNS scratch directory\n";return 1;}
         if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated DNS test folder must be new; refusing to reuse or remove it\n";return 1;}
-        const bool ok=testDnsResolutionFailure(folder.wstring());const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        const bool ok=testDnsResolutionFailure(folder.wstring(),std::string(argv[1])=="--dns-failure");
+        const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        if(!removed)std::cerr<<"DNS scratch cleanup: Windows error "<<GetLastError()<<'\n';
         if(ok&&removed)std::cout<<"PASS: "<<assertions<<" test-only real DNS-failure assertions executed; no production endpoint override was enabled.\n";
         return ok&&removed?0:1;
     }

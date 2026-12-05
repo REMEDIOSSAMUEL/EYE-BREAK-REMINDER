@@ -3,6 +3,7 @@ name: Pull request validation
 on:
   push:
     branches:
+      - security/v2.1.0-assessment
       - feature/v2.0.3-4k-60fps-performance
       - feature/v2.0.4-navigation-responsiveness
       - fix/v2.0.5-sidebar-rendering
@@ -76,7 +77,7 @@ jobs:
           if ($LASTEXITCODE) { throw "Windows package verification failed ($LASTEXITCODE)." }
 
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
-        if: (github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance') || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
+        if: github.ref_name == 'security/v2.1.0-assessment' || (github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance') || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
         with:
           name: webview2-development-package
           path: |
@@ -112,6 +113,38 @@ jobs:
       - name: Test recovery of unavailable and damaged settings
         shell: msys2 {0}
         run: make HOST_CXX=g++ storage-recovery-test
+      - name: Build assessment-only updater fixtures
+        if: github.ref_name == 'security/v2.1.0-assessment'
+        shell: msys2 {0}
+        run: |
+          set -euo pipefail
+          make HOST_CXX=g++ CROSS_CXX=g++ WINDRES=windres STRIP=strip build/updater-windows-tests.exe build/updater-production-policy-test.exe gui-test
+          g++ -std=c++17 -O2 -static -D_WIN32_WINNT=0x0A00 tests/updater_disk_acl_tests.cpp -o build/updater-disk-acl-tests.exe -lwinhttp -lbcrypt -lole32 -ladvapi32
+      - name: Exercise update trust, resolver failures, low disk and access controls
+        if: github.ref_name == 'security/v2.1.0-assessment'
+        shell: pwsh
+        run: |
+          $PSNativeCommandUseErrorActionPreference = $true
+          $ErrorActionPreference = 'Stop'
+          ./build/updater-windows-tests.exe --test-signatures
+          ./build/updater-production-policy-test.exe
+          ./build/updater-disk-acl-tests.exe
+          ./build/updater-windows-tests.exe --dns-failure-only
+          ./build/updater-windows-tests.exe --dns-failure
+      - name: Exercise dropped update completion and real HTTPS interruption
+        if: github.ref_name == 'security/v2.1.0-assessment'
+        shell: pwsh
+        run: |
+          ./tests/windows_dns_failure_gui_acceptance.ps1 -TestApplication build/gui-test/EyeBreakReminder.exe -DropCompletionNotification
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./tests/windows_updater_network_interruption.ps1
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
+        if: always() && github.ref_name == 'security/v2.1.0-assessment'
+        with:
+          name: assessment-updater-evidence
+          path: build/v1.4.0-updater-evidence/*.json
+          if-no-files-found: warn
+          retention-days: 7
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -124,14 +157,14 @@ jobs:
 
   windows-verification:
     name: WebView2 Windows verification (${{ matrix.scope }})
-    if: (github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance') || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
+    if: github.ref_name == 'security/v2.1.0-assessment' || (github.event_name == 'push' && github.ref_name == 'feature/v2.0.3-4k-60fps-performance') || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
     needs: windows-package
     runs-on: windows-2025
     timeout-minutes: 210
     strategy:
       fail-fast: false
       matrix:
-        scope: [portable, installer, process-tree, established-soak]
+        scope: [portable, installer, process-tree, established-soak, published-soak]
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -145,7 +178,7 @@ jobs:
         shell: pwsh
         run: |
           $package = Join-Path $env:RUNNER_TEMP 'ebr-package'
-          $version = if ($env:GITHUB_EVENT_NAME -eq 'pull_request') { '2.1.0' } else { '2.0.3' }
+          $version = if ($env:GITHUB_EVENT_NAME -eq 'pull_request' -or $env:GITHUB_REF_NAME -eq 'security/v2.1.0-assessment') { (Get-Content VERSION -Raw).Trim() } else { '2.0.3' }
           ./tests/windows_candidate_binary_smoke.ps1 -StandaloneExecutable "$package/EyeBreakReminder.exe" -PortableArchive "$package/EyeBreakReminder-Portable-x64.zip" -ExpectedProductVersion $version -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence"
       - name: Check installer and uninstall preservation
         if: matrix.scope == 'installer'
@@ -169,7 +202,7 @@ jobs:
           ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence -ExpectedProductVersion '2.1.0' -TrayAppearanceProbe
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - name: Run the established 110-cycle resource soak
-        if: matrix.scope == 'established-soak' && !(github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
+        if: matrix.scope == 'established-soak' && github.ref_name != 'security/v2.1.0-assessment' && !(github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown')
         shell: pwsh
         run: |
           $evidence = Join-Path $env:RUNNER_TEMP 'ebr-evidence'
@@ -180,6 +213,19 @@ jobs:
           ./tests/windows_break_user_resource_soak.ps1 @soak
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
           ./tests/windows_resource_soak_summary_tests.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence
+      - name: Run 250 real desktop break cycles using the assessment or published binary
+        if: github.ref_name == 'security/v2.1.0-assessment' && (matrix.scope == 'established-soak' || matrix.scope == 'published-soak')
+        shell: pwsh
+        run: |
+          $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
+          if ('${{ matrix.scope }}' -eq 'published-soak') {
+            $exe = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder.exe'
+            Invoke-WebRequest 'https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v2.1.0/EyeBreakReminder.exe' -OutFile $exe
+            if ((Get-FileHash -LiteralPath $exe).Hash -ine 'd4c60c457c0c59433df4c901008bf108d8da298da41e87c237751af101459174') {
+              throw 'Published v2.1.0 hash mismatch.'
+            }
+          }
+          ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence" -ExpectedProductVersion '2.1.0' -ExpectedResourceBehavior NoGrowth -Cycles 250 -TrayAppearanceCoverage -AcceleratedDesktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always()
         with:
@@ -200,7 +246,7 @@ jobs:
           PACKAGE_RESULT: ${{ needs.windows-package.result }}
           TRAY_RESULT: ${{ needs.windows-tray-renderer.result }}
           VERIFICATION_RESULT: ${{ needs.windows-verification.result }}
-          VERIFICATION_REQUIRED: ${{ github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown' }}
+          VERIFICATION_REQUIRED: ${{ github.ref_name == 'security/v2.1.0-assessment' || (github.event_name == 'pull_request' && github.head_ref == 'feature/v2.1.0-live-tray-countdown') }}
         run: |
           test "$CORE_RESULT" = success && test "$PACKAGE_RESULT" = success && test "$TRAY_RESULT" = success
           if [ "$VERIFICATION_REQUIRED" = true ]; then

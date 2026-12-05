@@ -1,12 +1,13 @@
 param(
   [Parameter(Mandatory=$true)][string]$ExecutablePath,
   [string]$EvidenceDirectory='build/hotfix-user-object-evidence/soak',
-  [ValidateRange(10,200)][int]$Cycles=120,
+  [ValidateRange(10,300)][int]$Cycles=120,
   [ValidateSet('1.2.0','1.2.1','1.3.0','1.4.0','1.5.0','1.6.0','2.0.0','2.0.1','2.0.2','2.0.3','2.0.4','2.0.5','2.0.6','2.1.0')][string]$ExpectedProductVersion='1.2.1',
   [ValidateSet('Growth','NoGrowth')][string]$ExpectedResourceBehavior='NoGrowth',
   [switch]$PickerPersistenceProbe,
   [switch]$TrayAppearanceCoverage,
-  [switch]$TrayAppearanceProbe
+  [switch]$TrayAppearanceProbe,
+  [switch]$AcceleratedDesktop
 )
 $ErrorActionPreference='Stop'
 if(($TrayAppearanceCoverage-or$TrayAppearanceProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and probes are reserved for the v2.1.0 candidate.'}
@@ -358,18 +359,21 @@ try{
  for($i=1;$i-le$cycleLimit;$i++){
   if($TrayAppearanceCoverage){$appearance=if($i-le10){0}elseif($i-le55){1}elseif($i-le100){2}elseif($i%2-eq1){1}else{2};if($appearance-ne$script:trayAppearance){Set-TrayAppearance $appearance $i}}
   $before=Sample $i 'before-break-window'
+  if($AcceleratedDesktop -and $i%50-ne0){
+   if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,22))){throw "Cycle $i could not start a manual break."}
+  }
   $window=Wait-Break 105 $i
   $opened=[EBR_SOAK_NATIVE]::CountWindows($script:process.Id,'EyeBreakReminder.Break')
   if($opened-ne 1){throw "Cycle $i expected one break window; got $opened."}
   $open=Sample $i 'break-window-open'
   if($i-eq 1 -or $i-eq [math]::Ceiling($Cycles/2) -or $i-eq $Cycles){[void](Capture $window ("break-window-cycle-{0:D4}.png"-f$i))}
-  if($i%30-eq 0){
+  if($i%30-eq 0 -and (-not $AcceleratedDesktop -or $i-eq 150)){
    $window=Snooze-Window $window $i
    $window=Snooze-Window $window $i
    Act-On-Break $window 'Skip' $i
    $action='Snooze twice then Skip';$windowCount=3
   }else{
-   switch($i%5){1{$action='Skip'} 2{$action='Complete'} 3{$action='Escape'} 4{$action='Close'} 0{$action='Natural'}}
+   switch($i%5){1{$action='Skip'} 2{$action='Complete'} 3{$action='Escape'} 4{$action='Close'} 0{$action=if($AcceleratedDesktop -and $i%50-ne0){'Complete'}else{'Natural'}}}
    Act-On-Break $window $action $i;$windowCount=1
   }
   Start-Sleep -Milliseconds 300;$after=Sample $i 'after-break-closed'
@@ -471,7 +475,7 @@ $script:processStopped=$true
   [void]$svg.AppendLine('</svg>')
   [IO.File]::WriteAllText((Join-Path $EvidenceDirectory 'resource-trends.svg'),$svg.ToString(),[Text.UTF8Encoding]::new($false))
  }
- if($script:result){$script:result.Events=$script:events.ToArray();$script:result.Pass=(@($script:events|Where-Object{$_.Status -eq 'PASS'}).Count);$script:result.Fail=(@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count);$script:result.NotTested=(@($script:events|Where-Object{$_.Status -eq 'NOT TESTED'}).Count);$script:result|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'soak-summary.json') -Encoding utf8;$script:result|ConvertTo-Json -Depth 6}
+ if($script:result){$script:result | Add-Member -NotePropertyName AcceleratedDesktop -NotePropertyValue ([bool]$AcceleratedDesktop);$script:result.Events=$script:events.ToArray();$script:result.Pass=(@($script:events|Where-Object{$_.Status -eq 'PASS'}).Count);$script:result.Fail=(@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count);$script:result.NotTested=(@($script:events|Where-Object{$_.Status -eq 'NOT TESTED'}).Count);$script:result|ConvertTo-Json -Depth 8|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'soak-summary.json') -Encoding utf8;$script:result|ConvertTo-Json -Depth 6}
  else{$failure=[pscustomobject]@{Version=$ExpectedProductVersion;Mode='Scheduled';CyclesRequested=$Cycles;CyclesCompleted=$script:cycleRecords.Count;Events=$script:events.ToArray();Fail=(@($script:events|Where-Object{$_.Status -eq 'FAIL'}).Count)};$failure|ConvertTo-Json -Depth 6|Set-Content -LiteralPath (Join-Path $EvidenceDirectory 'soak-summary.json') -Encoding utf8;$failure|ConvertTo-Json -Depth 6}
 }
 if(-not $script:result -or $script:result.Fail-gt 0){exit 1}
