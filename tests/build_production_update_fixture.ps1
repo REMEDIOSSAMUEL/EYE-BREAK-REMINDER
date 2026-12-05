@@ -106,7 +106,7 @@ try {
     $testInstallerText = $installerText.Replace($setupDefinition, $testSetupDefinition).Replace($applicationDefinition, $testApplicationDefinition)
     $quote = [string][char]34
     $applicationMacro = '$' + '{EB_APPLICATION_EXE}'
-    $expectedInstalledFileDirective = 'File ' + $quote + '/oname=EyeBreakReminder.exe' + $quote + ' ' + $quote + $applicationMacro + $quote
+    $expectedInstalledFileDirective = 'File ' + $quote + '/oname=$4' + $quote + ' ' + $quote + $applicationMacro + $quote
     if (-not $testInstallerText.Contains($testSetupDefinition) -or -not $testInstallerText.Contains($testApplicationDefinition) -or -not $testInstallerText.Contains($expectedInstalledFileDirective)) { throw 'The test-only NSIS fixture does not route its output and installed product filename to the matching v1.4.1 integration executable.' }
     [IO.File]::WriteAllText((Join-Path $fixtureRoot 'installer\setup-test.nsi'), $testInstallerText, [Text.UTF8Encoding]::new($false))
     Invoke-Checked $makensis @('-NOCD', 'installer/setup-test.nsi') 'build a separate test-only successor installer with matching executable identity'

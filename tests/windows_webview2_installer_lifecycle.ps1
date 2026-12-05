@@ -59,12 +59,19 @@ try{
             $report.ReplacementAttempts+=@{Name=$operation.Name;ExitCode=$code;InstalledHash=$actual;DataPreserved=$sameData}
             if($code -ne 0 -or $actual -ine $operation.Hash -or !$sameData){throw "Installer replacement failed: $($operation.Name)"}
         }
+        $baselineCode=Invoke-Package $PublishedV210Setup "/S /D=$target"
+        if($baselineCode -ne 0 -or (Get-FileHash -LiteralPath $installed).Hash -ine $publishedHash){throw 'Could not restore the published payload before the lock test.'}
         $lock=[IO.File]::Open($installed,[IO.FileMode]::Open,[IO.FileAccess]::Read,[IO.FileShare]::Read)
-        try { $code=Invoke-Package $PublishedV210Setup "/S /D=$target" } finally { $lock.Dispose() }
+        try { $code=Invoke-Package $setup "/S /D=$target" } finally { $lock.Dispose() }
         $afterLock=(Get-FileHash -LiteralPath $installed).Hash
         $sameData=@($fixtures | Where-Object { (Get-FileHash -LiteralPath $_.Path).Hash -ceq $_.Hash }).Count -eq $fixtures.Count
         $report.ReplacementAttempts+=@{Name='locked payload rejection';ExitCode=$code;InstalledHash=$afterLock;DataPreserved=$sameData}
-        if($code -eq 0 -or $afterLock -cne $assessmentHash -or !$sameData){throw 'Locked replacement did not fail safely.'}
+        if($code -ne 22 -or $afterLock -ine $publishedHash -or !$sameData){throw 'Locked replacement did not fail safely.'}
+        $retryCode=Invoke-Package $setup "/S /D=$target"
+        $retryHash=(Get-FileHash -LiteralPath $installed).Hash
+        $sameData=@($fixtures | Where-Object { (Get-FileHash -LiteralPath $_.Path).Hash -ceq $_.Hash }).Count -eq $fixtures.Count
+        $report.ReplacementAttempts+=@{Name='retry after lock release';ExitCode=$retryCode;InstalledHash=$retryHash;DataPreserved=$sameData}
+        if($retryCode -ne 0 -or $retryHash -cne $assessmentHash -or !$sameData){throw 'Replacement retry after the lock failed.'}
     }
     $report.UninstallExitCode=Invoke-Package (Join-Path $target 'Uninstall.exe') '/S'
     # NSIS launches its temporary uninstaller and the original process can exit first.

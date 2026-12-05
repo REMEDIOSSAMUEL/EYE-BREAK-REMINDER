@@ -345,6 +345,8 @@ Section "Eye Break Reminder (required)" MainSection
   SetRegView 64
   Call GuardPendingUpdate
   !insertmacro CloseRunningApp
+  StrCpy $3 0
+  StrCpy $4 ""
   ; A fresh install must not resume a timer left by an older uninstaller.
   ; Direct upgrades and repairs of the registered installation keep the timer.
   IfFileExists "$INSTDIR\EyeBreakReminder.exe" keep_timer
@@ -362,14 +364,27 @@ Section "Eye Break Reminder (required)" MainSection
   StrCmp $0 $2 0 fresh_install
   StrCmp $1 $2 keep_timer
   fresh_install:
-    Delete "$LOCALAPPDATA\EyeBreakReminder\timer.dat"
+    StrCpy $3 1
   keep_timer:
+  ClearErrors
   SetOutPath "$INSTDIR"
-  File "/oname=EyeBreakReminder.exe" "${EB_APPLICATION_EXE}"
+  IfErrors install_files_failed
+  GetTempFileName $4 "$INSTDIR"
+  IfErrors install_files_failed
+  File "/oname=$4" "${EB_APPLICATION_EXE}"
+  IfErrors install_files_failed
+  ; Commit the completed image in the destination directory without truncating the live executable.
+  System::Call 'kernel32::MoveFileExW(w r4, w "$INSTDIR\EyeBreakReminder.exe", i 9) i.r5'
+  StrCmp $5 0 install_files_failed
+  StrCpy $4 ""
   File "${EB_PROJECT_ROOT}\README.md"
+  IfErrors install_files_failed
   File "${EB_PROJECT_ROOT}\docs\PRIVACY.md"
+  IfErrors install_files_failed
   File "${EB_PROJECT_ROOT}\docs\VERIFICATION.md"
+  IfErrors install_files_failed
   WriteUninstaller "$INSTDIR\Uninstall.exe"
+  IfErrors install_files_failed
   CreateDirectory "$SMPROGRAMS\Eye Break Reminder"
   CreateShortcut "$SMPROGRAMS\Eye Break Reminder\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
   WriteRegStr HKCU "Software\EyeBreakReminder" "InstallDir" "$INSTDIR"
@@ -380,6 +395,17 @@ Section "Eye Break Reminder (required)" MainSection
   WriteRegStr HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "InstallLocation" "$INSTDIR"
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "NoModify" 1
   WriteRegDWORD HKCU "Software\Microsoft\Windows\CurrentVersion\Uninstall\EyeBreakReminder" "NoRepair" 1
+  ${If} $3 == 1
+    Delete "$LOCALAPPDATA\EyeBreakReminder\timer.dat"
+  ${EndIf}
+  Goto install_done
+  install_files_failed:
+    StrCmp $4 "" +2
+    Delete "$4"
+    MessageBox MB_OK|MB_ICONSTOP "Eye Break Reminder could not write its application files. Close the application and check the destination permissions and free space before trying again." /SD IDOK
+    SetErrorLevel 22
+    Abort
+  install_done:
 SectionEnd
 Section /o "Desktop shortcut" DesktopSection
   SetShellVarContext current
