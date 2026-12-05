@@ -158,6 +158,14 @@ bool testRepeatedPayloadVerification(const std::wstring&stage){
     const bool sourceCreated=writeBytes(source,"abc");DWORD baselineHandles=0;
     const bool baselineObserved=GetProcessHandleCount(GetCurrentProcess(),&baselineHandles)!=FALSE;
     eye::updates::ReleaseAsset asset{"EyeBreakReminder.exe","https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.3.0/EyeBreakReminder.exe","sha256:ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",3};
+    bool handleVerified=false;
+    if(sourceCreated){
+        const eye::updates::PayloadHandle payload(source);
+        const std::uint64_t wrongSize=asset.size+1;
+        std::string digest;
+        handleVerified=!payload.hash(digest,&wrongSize)&&payload.hash(digest,&asset.size)&&digest==asset.digest.substr(7);
+    }
+    check(handleVerified,"verify the signed size and SHA-256 from the same open file");
     std::atomic_bool cancelled{false};bool allVerified=sourceCreated&&baselineObserved;DWORD maximumPostCallHandles=baselineHandles;bool filesCleanPerIteration=true;
     for(unsigned i=0;i<iterations;++i){
         const auto result=eye::updates::downloadVerifiedFixture(asset,source,stage,L"EyeBreakReminder.exe",cancelled);
@@ -171,7 +179,7 @@ bool testRepeatedPayloadVerification(const std::wstring&stage){
     const bool sourceRemoved=DeleteFileW(source.c_str())!=FALSE;std::size_t finalEntries=0;const bool noResidualFiles=sourceRemoved&&countDirectoryEntries(stage,finalEntries)&&finalEntries==0;
     DWORD finalHandles=0;const bool finalHandlesObserved=GetProcessHandleCount(GetCurrentProcess(),&finalHandles)!=FALSE;
     const bool handlesStable=finalHandlesObserved&&finalHandles==baselineHandles&&maximumPostCallHandles==baselineHandles;
-    const bool passed=check(allVerified&&filesCleanPerIteration&&noResidualFiles&&handlesStable,"100 successful fixture SHA-256 verifications leave process handle counts and staging files at baseline");
+    const bool passed=check(allVerified&&filesCleanPerIteration&&noResidualFiles&&handlesStable,"100 successful fixture SHA-256 verifications leave process handle counts and staging files at baseline")&&handleVerified;
     std::cout<<"SHA256 soak: iterations="<<iterations<<" baseline_handles="<<baselineHandles<<" max_post_call_handles="<<maximumPostCallHandles<<" final_handles="<<finalHandles<<" residual_stage_entries="<<finalEntries<<"\n";
     return passed;
 }
