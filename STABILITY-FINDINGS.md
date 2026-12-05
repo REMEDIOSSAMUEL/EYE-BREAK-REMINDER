@@ -76,3 +76,8 @@ Local 2.1.1 deterministic and persistence helper regressions passed. The real cl
 ### EBR-STAB-003 current disposition
 
 The late visible countdown stall was reproduced on published bytes during the historical 250-cycle comparison. Native show/restore state reconciliation in `f3e02ce` passed 14 focused restoration assertions and 622 desktop assertions over 250 cycles. The current source also passes 1,000 deterministic state cycles. The owner removed the automatic 24-hour soak requirement. No exact r3 interactive desktop run was performed; the previous desktop evidence is reused only for unchanged countdown/restore/tray code. Current r3's isolated save-warning change has six helper assertions but no live error-dialog test. Status: **NOT REPRODUCED** in current deterministic tests; exact-candidate interactive behavior **NOT TESTED**. This is not a claim that r3 was run on a desktop.
+
+
+## Current risk-based verification update — 2026-12-05
+
+This file preserves its original assessment history. Its earlier current-status statements are superseded by the evidence snapshot in [V2.1.1 final campaign update](docs/V2.1.1_FINAL_CAMPAIGN_UPDATE.md) (or V2.1.1_FINAL_CAMPAIGN_UPDATE.md from within docs). That record identifies the current branch and product source, successful hosted CI, bounded desktop/resource run, Windows 11 ARM64 emulation smoke, tested and untested cases, exact candidate hashes, and owner-controlled signing handoff. No 24-hour soak was run or required. Published v2.1.0 and the personal installation remain untouched.

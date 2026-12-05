@@ -61,3 +61,8 @@ The product source/test changes are committed as `64c724ea1b21c2829ad76027764501
 This entry supersedes earlier statements above that r2 was the latest package or that no source commit had been created. Those checkpoint records are retained as history. Exact hashes, sizes, signature state, build log and verifier output are in [release readiness](docs/V2.1.1_RELEASE_READINESS.md), [provenance](docs/V2.1.1_RELEASE_PROVENANCE.md), and `%TEMP%\EyeBreakReminder-v2.1.1-20261205\evidence`. The package remains unsigned and unlaunched.
 
 **Current decision: NO-GO.** Exact-source hosted CI is blocked by unavailable authorized execution and invalid local GitHub CLI authentication. Interactive install/update and selected destructive fault injection require an isolated desktop; active updater pathname-race testing remains unexecuted. Production signing is not available to this process. The owner removed the automatic 24-hour soak gate. Published v2.1.0 and the personal installation remain untouched.
+
+
+## Current risk-based verification update — 2026-12-05
+
+This file preserves its original assessment history. Its earlier current-status statements are superseded by the evidence snapshot in [V2.1.1 final campaign update](docs/V2.1.1_FINAL_CAMPAIGN_UPDATE.md) (or V2.1.1_FINAL_CAMPAIGN_UPDATE.md from within docs). That record identifies the current branch and product source, successful hosted CI, bounded desktop/resource run, Windows 11 ARM64 emulation smoke, tested and untested cases, exact candidate hashes, and owner-controlled signing handoff. No 24-hour soak was run or required. Published v2.1.0 and the personal installation remain untouched.

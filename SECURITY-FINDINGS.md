@@ -45,3 +45,8 @@ No additional Critical or High security finding was confirmed in the cumulative 
 The full updater integration test was not accepted as passing. Its earlier local invocation supplied a v2.1.1 GUI binary where the fixture explicitly requires v1.4.0, and its registry sentinel could not be written under the managed host account. The Make target now uses the prepared v1.4.0 baseline and fails early if that file is absent. A six-assertion static contract test passes, but active updater transactions still require the disposable Windows runner. No message injection, hostile pathname race or production updater operation was run on the personal host.
 
 Signing-tool unit coverage passed 12 tests in the current local suite. These use disposable test keys and do not sign a release. Production Authenticode and owner-controlled manifest signing remain **BLOCKED**; signing status is not evidence of updater signature verification and vice versa.
+
+
+## Current risk-based verification update — 2026-12-05
+
+This file preserves its original assessment history. Its earlier current-status statements are superseded by the evidence snapshot in [V2.1.1 final campaign update](docs/V2.1.1_FINAL_CAMPAIGN_UPDATE.md) (or V2.1.1_FINAL_CAMPAIGN_UPDATE.md from within docs). That record identifies the current branch and product source, successful hosted CI, bounded desktop/resource run, Windows 11 ARM64 emulation smoke, tested and untested cases, exact candidate hashes, and owner-controlled signing handoff. No 24-hour soak was run or required. Published v2.1.0 and the personal installation remain untouched.
