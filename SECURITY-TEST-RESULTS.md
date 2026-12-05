@@ -1,6 +1,6 @@
 # Security test results
 
-**Assessment date** 2026-12-05. **Branch** `security/v2.1.0-assessment`. The local candidate build source is `e641c7f5880730980cd9f60bcc2a01097039616d`. PASS and FAIL refer to observed results. BLOCKED identifies a missing prerequisite. NOT TESTED identifies a scenario outside the executed coverage.
+**Assessment date** 2026-12-05. **Branch** `security/v2.1.0-assessment`. This record retains historical campaign results, including its initial local candidate build from `e641c7f5880730980cd9f60bcc2a01097039616d`; those results do not qualify the later v2.1.1 working tree. PASS and FAIL refer to observed results. BLOCKED identifies a missing prerequisite. NOT TESTED identifies a scenario outside the executed coverage.
 
 ## Published baseline and frozen source
 
@@ -139,3 +139,53 @@ Use the workflow's same source version and exact package digest when repeating t
 ## v2.1.1 maintenance candidate
 
 The v2.1.1 build passed 476 package assertions, 16,576 core assertions with ASan, and scoped native update checks. Final hosted and Windows 11 client runtime checks remain open. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)
+
+## Current continuation evidence — 2026-12-05
+
+### Local native regression
+
+**PASS.** Invoked `make -j4 "HOST_CXX=g++ -pipe" WINDRES=windres PYTHON=python ... windows-test` through Git Bash, passing `TEMP`, `TMP`, `TMPDIR`, `HOME`, `USERPROFILE`, `HOMEDRIVE` and `HOMEPATH` as explicit Make command-line variables. The paths pointed to workspace scratch and the current test user. Explicit Make variables were needed because inherited Windows temporary-directory variables were not forwarded to recipes. The final completed run started at `2026-12-05T13:33:45.2510712Z` and finished at `2026-12-05T13:33:53.1742725Z`; exact metadata is `build/v2.1.1-verification/final-local-regression-8.meta.json`, raw output is `build/v2.1.1-verification/final-local-regression-8.log`.
+
+| Suite | Result |
+| --- | --- |
+| Core logic | PASS — 16,582 assertions, including 1,000 deterministic countdown cycles and six persistence-warning checks. |
+| Statistics, calendar, history and CSV | PASS — 81 checks. The log measures helper processing at 0, 1, 500, 5,000, 10,000 and 50,000 records; this is not UI performance. |
+| Updater metadata and asset policy | PASS — 105 assertions. |
+| Storage recovery helper | PASS — 21 Windows assertions, zero failures, using a fresh workspace child supplied in `EBR_TEST_ROOT`. |
+| Native tray rendering/lifecycle | PASS — 302 assertions; 310 generated icons destroyed. |
+| Signing-tool unit tests | PASS — 12 Python tests with disposable keys; no production key access. |
+| Installer staging/abort source contract | PASS — 23 static assertions; not an interactive installer test. |
+| Updater old-version fixture source contract | PASS — six static assertions. |
+| Package-source policy / standard-user event contracts | PASS. |
+
+The separate MSVC ASan build passed 16,582 core assertions with no sanitizer report. Its log contains warning C4834 at `tests/core_tests.cpp:737`, where a `[[nodiscard]]` result is intentionally ignored by that test. The log is `build/v2.1.1-verification/core-asan.log`. MSVC `/analyze:only` completed with Windows SDK annotation, large-stack-frame and Win32 API-contract warnings; it was not warning-free. See `build/v2.1.1-verification/app-static-analysis.log`.
+
+### Scoped updater checks and package extraction
+
+- **PASS:** `--repeat-sha256` — two assertions, 100 payload verification iterations, process handles 106 at baseline/peak/end, zero residual staging entries.
+- **PASS:** `--invalid-temp-root` — one assertion.
+- **PASS:** `--test-signatures` — 11 Windows CNG assertions.
+- **PASS:** `updater-production-policy-test.exe` — eight URL-policy assertions.
+- **NOT TESTED:** live DNS-failure-only request and the complete updater integration suite on the current candidate. An earlier local invocation used a v2.1.1 GUI binary where the fixture required v1.4.0; the managed account also denied the HKCU sentinel write. The Make target and fixture guard are corrected, but the integration test was not rerun on this non-disposable host.
+- **PASS for r2 bytes only:** 7-Zip extracted the NSIS payload without executing setup. PowerShell expanded the portable ZIP. Both embedded executables matched standalone SHA-256 `b345d618bd2dab8ecfb2c756980e1858caa888543f0ebbd227659890729c8414`.
+
+The r2 report records 478 binary/package assertions and explicitly states runtime was not tested by that verifier. Exact r2 hashes are listed below. Its source ZIP predates the latest Makefile and test-harness edits, so r2 is **not** the final exact-source package. Do not use r2 hashes as final release hashes.
+
+### Current gates
+
+| Status | Gate | Evidence/limitation |
+| --- | --- | --- |
+| BLOCKED | Final hosted Windows CI | Previous run `47515891254` covers `f3e02ce`, not this candidate. No authorized route to execute the current branch was available. |
+| BLOCKED | Windows 11 interactive desktop and continuous 24-hour soak | No disposable Windows 11 client VM was available. Qualifying duration and cycles in this continuation: 0 hours and 0. Historical 250-cycle desktop evidence belongs to earlier bytes. |
+| BLOCKED | Actual disk exhaustion, interactive cancellation, installer install/upgrade/rollback, abrupt termination during writes | Requires the disposable Windows guest and constrained virtual disk. |
+| NOT TESTED | Active updater pathname race | Same-handle digest checks do not prove path identity at process launch. |
+| BLOCKED | Production Authenticode and manifest signing | No authorized Authenticode identity or owner-operated signing console was available. No production credentials were read or used. |
+| PASS | Preservation | No application executable or installer was launched on the user's host; the personal app profile was untouched. Published v2.1.0 bytes were not written. |
+
+**Decision remains NO-GO.** See [v2.1.1 release readiness](docs/V2.1.1_RELEASE_READINESS.md) for the complete gate matrix and continuation prerequisites.
+
+### Follow-up verification after source-archive policy changes — 2026-12-05
+
+**PASS.** The complete local `windows-test` target was run again after excluding the v2.1.1 readiness and provenance reports from the source ZIP and adding tests for those exclusions. It ran against the then-current working-tree source HEAD `23b417cbe79d1f1292771e76f8f1b7fa1db5ec07`, from `2026-12-05T13:40:27.7902057Z` to `2026-12-05T13:40:31.7147414Z`. It passed 16,582 core assertions (including 1,000 deterministic cycles), 81 statistics/history checks, 105 updater metadata checks, 21 Windows storage-recovery assertions, 302 tray assertions with 310 generated icons destroyed, 12 signing-tool Python tests, 23 installer staging/abort source-contract assertions, six updater fixture-contract assertions, and package-source policy/standard-user event checks. Raw log: `build/v2.1.1-verification/final-local-regression-9.log`; exact command and timestamps: `build/v2.1.1-verification/final-local-regression-9.meta.json`.
+
+This run does not execute the GUI, setup, updater transaction or package verifier on final release bytes. It does not close any Windows 11 desktop, actual disk-exhaustion, interactive cancellation, abrupt-write-termination, active pathname-race, hosted CI or production-signing gate. The source changes had not yet been committed when this entry was written; final artifact identity is not established.

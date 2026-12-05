@@ -28,3 +28,28 @@ The code and Windows CI test integration are at `e641c7f5880730980cd9f60bcc2a010
 ## v2.1.1 maintenance candidate
 
 Commit f0f66df retains the verified payload handle. Commit 8f747fb versions the maintenance build, updates the version-sensitive test paths and adds release notes. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)
+
+## Continuation work — 2026-12-05
+
+These changes are present in the current working tree based at evidence commit `23b417cbe79d1f1292771e76f8f1b7fa1db5ec07`; no new source commit had been created when this entry was written.
+
+| Area | Change | Evidence/status |
+| --- | --- | --- |
+| Persistence notices | Added `SaveWarningState` in `src/core.hpp`; `src/app.cpp` tracks settings and timer failures separately and resets a warning after a successful save. | Six focused core assertions pass within the 16,582-assertion suite. UI retry behavior is **NOT TESTED**. |
+| Installer staging | `installer/setup.nsi` stages the executable, required documents and uninstaller before replacement, commits the executable last, and removes staged files on failure or MUI abort. | NSIS compilation passed for r2; 23 static stage/abort assertions pass. Interactive cancellation and disk-full tests are **BLOCKED**. |
+| Updater test fixture | `Makefile` defaults `EBR_TEST_PREVIOUS_APP` to the prepared v1.4.0 baseline, checks it exists and passes it explicitly. | Six new fixture-contract assertions pass. The full updater integration test remains **BLOCKED** on this host; the earlier invocation had a wrong-version fixture and denied HKCU access. |
+| Storage test isolation | `tests/storage_recovery_tests.cpp` requires `EBR_TEST_ROOT` and refuses a path whose canonical parent escapes the checkout. The Make target supplies a new per-process workspace child. | 21 recovery assertions pass; the failed earlier run created no `C:\Windows` directory. |
+
+The successful local command was `make -j4 "HOST_CXX=g++ -pipe" WINDRES=windres PYTHON=python "TEMP=<workspace temp>" "TMP=<workspace temp>" "TMPDIR=<workspace temp>" "HOME=<user profile>" "USERPROFILE=<user profile>" "HOMEDRIVE=C:" "HOMEPATH=\\Users\\remed" windows-test`, invoked through Git Bash with explicit Make variables because inherited Windows temporary-directory variables were not forwarded to recipes. Result: **PASS**. Raw output: `build/v2.1.1-verification/final-local-regression-7.log`.
+
+Safe updater-only commands were compiled from `tests/updater_windows_tests.cpp` and run separately: `--repeat-sha256` **PASS** (2 assertions, 100 iterations, 106 handles baseline/peak/end, zero residual stage entries), `--invalid-temp-root` **PASS** (1 assertion), `--test-signatures` **PASS** (11), and `build/updater-production-policy-test.exe` **PASS** (8). The DNS-only live request and full updater integration suite were not run here.
+
+Installer and portable contents in `build/v2.1.1-candidate-r2` were extracted without execution and their embedded executable hashes matched the standalone hash `b345d618bd2dab8ecfb2c756980e1858caa888543f0ebbd227659890729c8414`. The r2 source archive predates the latest test-only Makefile and test-harness edits and is not the final exact-source archive. The 478 package checks remain historical for r2; a final package must be rebuilt from the eventual committed tree.
+
+Static-analysis output from the WebView2 app build remains in `build/v2.1.1-verification/app-static-analysis.log`; it reported Windows SDK annotations, large stack frames and Win32 API-contract warnings. This continuation did not rerun `/analyze` because application source was unchanged after that build. No application executable was launched on the host.
+
+The final local regression rerun after the documentation edits passed 2026-12-05 13:33:45.2510712–13:33:53.1742725 UTC. It used the same exact current source tree at HEAD `23b417c` (still uncommitted). Raw log: `build/v2.1.1-verification/final-local-regression-8.log`; timestamp/command metadata: `build/v2.1.1-verification/final-local-regression-8.meta.json`.
+
+### Final local source-policy rerun — 2026-12-05
+
+After adding exclusions for the final v2.1.1 readiness and provenance reports from the self-referential source archive, `make -j4 HOST_CXX=g++ -pipe WINDRES=windres PYTHON=python TEMP=<workspace-temp> TMP=<workspace-temp> TMPDIR=<workspace-temp> HOME=<user-home> USERPROFILE=<user-profile> HOMEDRIVE=C: HOMEPATH=\Users\remed windows-test` passed at working-tree HEAD `23b417cbe79d1f1292771e76f8f1b7fa1db5ec07`. It ran `2026-12-05T13:40:27.7902057Z`–`2026-12-05T13:40:31.7147414Z`. Results: 16,582 core, 81 statistics/history, 105 metadata, 21 storage, 302 tray (310 icons destroyed), 12 signing-tool, 23 installer source-contract, six updater-fixture contract assertions, and package-source policy/standard-user event checks all passed. Evidence: `build/v2.1.1-verification/final-local-regression-9.log` and `.meta.json`. This is local deterministic/helper evidence; runtime and external release gates remain open.

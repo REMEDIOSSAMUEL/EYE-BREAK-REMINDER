@@ -37,3 +37,11 @@ The path identity concern in EBR-SEC-002 remains informational. Static inspectio
 ## v2.1.1 maintenance candidate
 
 The 2.1.1 follow-up narrowed EBR-SEC-002 by holding the staged file through use. The active pathname and end-to-end installation gate remains open. No new Critical or High finding was confirmed. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)
+
+## Candidate re-review — 2026-12-05
+
+No additional Critical or High security finding was confirmed in the cumulative remediation diff. The update-result receiver continues to avoid dereferencing message-supplied pointers, and the updater keeps the verified payload handle open without write/delete sharing while the transaction uses it. The active rename/reparse-point race between verified handle and path-based Windows process launch remains **NOT TESTED**. Same-handle hash repetition and static reparse-root checks are narrower tests; they do not prove pathname identity through execution.
+
+The full updater integration test was not accepted as passing. Its earlier local invocation supplied a v2.1.1 GUI binary where the fixture explicitly requires v1.4.0, and its registry sentinel could not be written under the managed host account. The Make target now uses the prepared v1.4.0 baseline and fails early if that file is absent. A six-assertion static contract test passes, but active updater transactions still require the disposable Windows runner. No message injection, hostile pathname race or production updater operation was run on the personal host.
+
+Signing-tool unit coverage passed 12 tests in the current local suite. These use disposable test keys and do not sign a release. Production Authenticode and owner-controlled manifest signing remain **BLOCKED**; signing status is not evidence of updater signature verification and vice versa.

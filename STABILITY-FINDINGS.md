@@ -54,3 +54,25 @@ Commit `7dca49b` stages the executable beside its destination and uses a write-t
 ## v2.1.1 maintenance candidate
 
 Local 2.1.1 deterministic and persistence helper regressions passed. The real client soak, cancellation, mid-write termination and disk-full gates remain open. [Release readiness and evidence](docs/V2.1.1_RELEASE_READINESS.md)
+
+## Additional source review — 2026-12-05
+
+### EBR-STAB-007 · Medium · Setup could fail after replacing the executable
+
+- **Affected component.** `installer/setup.nsi` required-file section; published v2.1.0 installer.
+- **Evidence.** Before correction, setup replaced `EyeBreakReminder.exe` and then extracted required documentation and wrote `Uninstall.exe`. A later disk or file-operation failure followed the error path after the new executable was already live, so setup could return failure while the application had changed. This is source-confirmed; no disk-full or interactive fault injection was performed on the host.
+- **Correction.** Stage all required payloads and the uninstaller on the destination volume first. Commit documentation and uninstaller before the executable, then commit the executable last with `MoveFileExW` replacement/write-through flags. Failure and abort callbacks remove remaining staged files. This prevents a later payload-extraction failure from replacing the executable. A later ancillary-file rename failure can still leave some documentation updated; this change does not claim an atomic multi-file transaction.
+- **Verification.** NSIS compilation passed for r2; `tests/installer_transaction_tests.py` passed 23 contract assertions. Interactive cancellation, disk-full and rename-failure runtime tests remain **BLOCKED** pending a disposable Windows desktop.
+- **Release impact.** v2.1.0 is affected. A maintenance update is appropriate; source and package checks do not establish that the new installer passed runtime gates.
+
+### EBR-STAB-008 · Low · Persistence warning stayed suppressed after recovery
+
+- **Affected component.** `src/app.cpp:138,302`; published v2.1.0.
+- **Evidence.** One boolean was shared across settings and timer saves and remained set after any error. Following a reported error and subsequent successful save, a later independent failure could be silently suppressed for the rest of that process. Retry paths were separate and remain in place.
+- **Correction.** `SaveWarningState` is independent for settings and timer data; success resets the corresponding state, and failures suppressed during lock/sleep/shutdown do not consume a user-visible warning.
+- **Verification.** Six focused core assertions cover first warning, coalescing, independent streams, reset after success, and deferred reporting. Full UI retry and error-notification behavior remain **NOT TESTED**.
+- **Release impact.** v2.1.0 is affected. Include the correction in the maintenance update.
+
+### EBR-STAB-003 current disposition
+
+The late visible countdown stall was reproduced on published bytes during the historical 250-cycle comparison. Native show/restore state reconciliation in `f3e02ce` passed 14 focused restoration assertions and 622 desktop assertions over 250 cycles. The current working candidate also passes 1,000 deterministic state cycles. No current-candidate interactive desktop run or qualifying continuous soak was performed in this session. The shorter and accelerated passes mean **NOT REPRODUCED within those scopes**, not that the 24-hour release gate passed.
