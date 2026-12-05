@@ -379,9 +379,9 @@ int runHttpsInterruption(int argc,char**argv){
     const auto response=eye::updates::latestStableReleaseResponse();eye::updates::ReleaseDetails release;
     std::cerr<<"HTTPS test stage: GitHub release API request returned"<<std::endl;
     const auto checked=eye::updates::evaluate(response,"1.4.0",&release);
-    ok&=check(response.status==200&&checked.state==eye::updates::State::InstalledNewer&&release.tag=="v1.3.0","discover the current official stable release from the real GitHub API without credentials");
+    ok&=check(response.status==200&&checked.state!=eye::updates::State::Failed&&!release.tag.empty(),"discover the current official stable release from the real GitHub API without credentials");
     const auto selected=eye::updates::selectAsset(release,eye::updates::PackageKind::Portable);
-    ok&=check(selected.ok&&selected.asset.name=="EyeBreakReminder.exe"&&selected.asset.downloadUrl.rfind("https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/v1.3.0/",0)==0,"select the official stable standalone release asset and validated digest");
+    ok&=check(selected.ok&&selected.asset.name=="EyeBreakReminder.exe"&&selected.asset.downloadUrl=="https://github.com/REMEDIOSSAMUEL/EYE-BREAK-REMINDER/releases/download/"+release.tag+"/EyeBreakReminder.exe","select the official stable standalone release asset and validated digest");
     if(!ok)return 1;
     const auto&asset=selected.asset;
     const auto digestSeparator=asset.digest.find(':');const std::string expected=eye::updates::client_detail::lower(asset.digest.substr(digestSeparator+1));

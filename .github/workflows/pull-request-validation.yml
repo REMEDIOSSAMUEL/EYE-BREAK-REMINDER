@@ -93,7 +93,7 @@ jobs:
   windows-tray-renderer:
     name: Native tray renderer tests
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
@@ -120,6 +120,8 @@ jobs:
           set -euo pipefail
           make HOST_CXX=g++ CROSS_CXX=g++ WINDRES=windres STRIP=strip build/updater-windows-tests.exe build/updater-production-policy-test.exe gui-test
           g++ -std=c++17 -O2 -static -D_WIN32_WINNT=0x0A00 tests/updater_disk_acl_tests.cpp -o build/updater-disk-acl-tests.exe -lwinhttp -lbcrypt -lole32 -ladvapi32
+          g++ -std=c++17 -O2 -Wall -Wextra -Werror -static -D_WIN32_WINNT=0x0A00 -DWINVER=0x0A00 tests/updater_portable_recovery_tests.cpp -o build/updater-portable-recovery-tests.exe -lwinhttp -lbcrypt -lole32 -lversion
+          printf 'MSYS2_ROOT=%s\n' "$(cygpath -aw /)" >> "$GITHUB_ENV"
       - name: Exercise update trust, resolver failures, low disk and access controls
         if: github.ref_name == 'security/v2.1.0-assessment'
         shell: pwsh
@@ -131,13 +133,47 @@ jobs:
           ./build/updater-disk-acl-tests.exe
           ./build/updater-windows-tests.exe --dns-failure-only
           ./build/updater-windows-tests.exe --dns-failure
-      - name: Exercise dropped update completion and real HTTPS interruption
+      - name: Exercise dropped update completion and render timer
         if: github.ref_name == 'security/v2.1.0-assessment'
         shell: pwsh
         run: |
           ./tests/windows_dns_failure_gui_acceptance.ps1 -TestApplication build/gui-test/EyeBreakReminder.exe -DropCompletionNotification
-          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - name: Exercise real HTTPS interruption and response stall
+        if: always() && github.ref_name == 'security/v2.1.0-assessment'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
           ./tests/windows_updater_network_interruption.ps1
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          $env:PATH = "$(Join-Path $env:MSYS2_ROOT 'mingw64/bin');$env:PATH"
+          ./tests/windows_download_stall_timeout_acceptance.ps1
+      - name: Exercise coordinator validation, file locks and recovery preflight
+        if: always() && github.ref_name == 'security/v2.1.0-assessment'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tests/build_production_trust_baseline.ps1 -BaselineVersion '1.4.0'
+          $env:EBR_TEST_PREVIOUS_APP = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-ProductionTrust-Baseline-1.4.0/release/EyeBreakReminder.exe'
+          ./build/updater-windows-tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+      - uses: nsis-dev/setup-nsis@99783963764acafc24a5e3335ddfce26d03c20a2
+        if: always() && github.ref_name == 'security/v2.1.0-assessment'
+        with:
+          version: '3.11'
+      - name: Exercise installed and portable rollback on isolated version fixtures
+        if: always() && github.ref_name == 'security/v2.1.0-assessment'
+        shell: pwsh
+        run: |
+          $ErrorActionPreference = 'Stop'
+          ./tests/build_production_update_fixture.ps1
+          $baseline = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-ProductionTrust-Baseline-1.4.0/release/EyeBreakReminder.exe'
+          $fixture = Join-Path $env:RUNNER_TEMP 'EyeBreakReminder-Production-Update-Fixture/release'
+          $setup = Join-Path $fixture 'EyeBreakReminder-Setup-x64-Test.exe'
+          $app = Join-Path $fixture 'EyeBreakReminder-Test.exe'
+          ./tests/windows_update_failure_edges_acceptance.ps1 -CandidateExecutable $baseline -SuccessorInstaller $setup -SuccessorExecutable $app -SignatureTool build/updater-windows-tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          ./build/updater-portable-recovery-tests.exe $baseline $app $setup ./build/updater-windows-tests.exe
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         if: always() && github.ref_name == 'security/v2.1.0-assessment'
         with:

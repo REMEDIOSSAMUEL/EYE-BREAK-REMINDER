@@ -58,12 +58,24 @@ class Handler(socketserver.BaseRequestHandler):
             return
 
         request_line = bytes(data).split(b"\r\n", 1)[0].decode("ascii", "replace")
+        negative_bodies = {
+            "GET /truncated.bin HTTP/1.1": b"ab",
+            "GET /corrupt.bin HTTP/1.1": b"xyz",
+        }
+        if request_line in negative_bodies:
+            try:
+                self.request.sendall(b"HTTP/1.1 200 OK\r\nContent-Length: 3\r\nConnection: close\r\n\r\n"
+                                     + negative_bodies[request_line])
+            except OSError:
+                pass
+            return
         if request_line != "GET /stall.bin HTTP/1.1":
             try:
                 self.request.sendall(b"HTTP/1.1 404 Not Found\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
             except OSError:
                 pass
-            write_state(server.state_path, ready=True, unexpected_request=request_line)
+            if request_line != "GET /missing.bin HTTP/1.1":
+                write_state(server.state_path, ready=True, unexpected_request=request_line)
             return
 
         headers = (
