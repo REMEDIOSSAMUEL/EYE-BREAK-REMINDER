@@ -25,6 +25,25 @@ void geometryTests();
 void scheduleTests();
 void intelligentReminderTests();
 int main(int argc,char**argv){
+ block("countdown display fallback over repeated break cycles");
+ for(int runIndex=0;runIndex<4;++runIndex){
+  Fixture f;
+  CountdownRefresh refresh;
+  const double clockScale=runIndex%2==0?1:10;
+  for(int cycle=0;cycle<250;++cycle){
+   combination();
+   const double start=f.mono;
+   expect(refresh.schedule(true,start,clockScale)==start+2*clockScale,"visible countdown arms fallback");
+   expect(refresh.schedule(true,start+clockScale,clockScale)==start+2*clockScale,"other scheduling does not postpone fallback");
+   if(cycle%2==0)refresh.rendered(start+1.5*clockScale);
+   f.advance(2*clockScale);
+   expect(refresh.check(f.mono,clockScale)==(cycle%2!=0),"fallback detects missing primary render ticks only");
+   expect(!refresh.check(f.mono,clockScale),"fallback delivers at most once per deadline");
+   f.e.takeBreak();f.e.finish(cycle%2==0);
+   expect(f.e.snapshot().phase==Phase::Work&&f.records.size()==std::size_t(cycle+1),"break returns to work and records one event");
+   expect(refresh.schedule(false,f.mono,clockScale)==0&&!refresh.check(f.mono+4*clockScale,clockScale),"hidden countdown cancels fallback");
+  }
+ }
  block("theme palette contrast and Windows preference resolution");
  for(auto mode:{theme::Mode::Light,theme::Mode::Dark,theme::Mode::HighContrastDark,theme::Mode::HighContrastLight}){
   const auto palette=theme::resolve(mode,false);combination();expect(theme::contrastRatio(palette.foreground,palette.background)>=4.5,"normal text reaches AA contrast against the theme background");

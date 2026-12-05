@@ -898,7 +898,12 @@ public:
   }
  }
  void setUpdatePhase(UpdatePhase phase){
+  const bool checkingChanged=(updatePhase==UpdatePhase::Checking)!=(phase==UpdatePhase::Checking);
   updatePhase=phase;
+  if(checkingChanged){
+   updateResultPoll=phase==UpdatePhase::Checking?monotonic()+2*schedulerClockScale():0;
+   schedule(false);
+  }
   if(HWND button=find(UPDATE_CHECK)){
    SetWindowTextW(button,updateButtonText());
    EnableWindow(button,phase==UpdatePhase::Idle);
@@ -1453,7 +1458,10 @@ public:
      std::lock_guard<std::mutex> lock(dispatch->mutex);
      if(!dispatch->target)return;
      dispatch->pending.emplace(UpdateMessage{std::move(result),std::move(release),automatic});
-     // The checkpoint timer can consume the result if the window queue is full.
+#ifdef EYEBREAK_TEST_BUILD
+     if(updates::client_detail::testFailureEnabled(L"EBR_GUI_TEST_DROP_UPDATE_NOTIFICATION"))return;
+#endif
+     // The scheduler polls the mailbox while a check is active if the queue rejects this wakeup.
      PostMessageW(dispatch->target,UPDATE_RESULT,0,0);
     });}
    catch(...){setUpdateLabel(UPDATE_STATUS,L"Windows could not start the update check.");setUpdatePhase(UpdatePhase::Idle);}
@@ -2507,7 +2515,7 @@ public:
   void updateRenderTimer(){
    if(!main)return;
    UINT interval=0;
-   if(engine){auto s=engine->snapshot();if(!engine->isSuspended()&&s.counting()&&((!hidden&&!IsIconic(main)&&page==0)||breakWindow)){BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);interval=animations?250:1000;}}
+   if(engine&&visibleCountdown(engine->snapshot())){BOOL animations=TRUE;SystemParametersInfoW(SPI_GETCLIENTAREAANIMATION,0,&animations,0);interval=animations?250:1000;}
    InterlockedExchange(&resizeVisualInterval,LONG(interval));
    if(interval==renderTimerInterval)return;
    if(renderTimerInterval){KillTimer(main,RENDER);renderTimerInterval=0;}
@@ -2566,6 +2574,18 @@ public:
  // wall-clock instants, so with the schedule on the deadline is also re-derived at least once a minute; a clock or time-zone change
  // that Windows does not announce cannot leave a hidden window in the wrong state for long. The engine checks the schedule before
  // a due countdown can start a break.
+ CountdownRefresh countdownRefresh;
+ double updateResultPoll=0;
+ bool visibleCountdown(const Snapshot& s)const{
+  return !engine->isSuspended()&&s.counting()&&((!hidden&&!IsIconic(main)&&page==0)||breakWindow);
+ }
+ static constexpr double schedulerClockScale(){
+#ifdef EYEBREAK_TEST_BUILD
+  return monotonicScale;
+#else
+  return 1;
+#endif
+ }
  void schedule(bool refreshSchedule=true){
   auto s=engine->snapshot();double now=monotonic(),next=0;bool away=engine->isSuspended();
   if(!away&&s.counting())next=now+s.remaining;
@@ -2581,18 +2601,21 @@ public:
   // Alternative appearances reuse the existing engine worker for a once-per-second native refresh.
   // This keeps the tray and Timer page current even if a WM_TIMER render tick is delayed or lost.
   if(!away&&settings.trayAppearance!=0&&s.counting()){const double trayRefresh=now+1.0;next=next>0?std::min(next,trayRefresh):trayRefresh;}
+  const double fallback=countdownRefresh.schedule(!updateExitPending&&!quitting&&visibleCountdown(s),now,schedulerClockScale());
+  if(fallback>0)next=next>0?std::min(next,fallback):fallback;
+  if(updateResultPoll>0)next=next>0?std::min(next,updateResultPoll):updateResultPoll;
   EnterCriticalSection(&deadlineLock);deadline=next;LeaveCriticalSection(&deadlineLock);SetEvent(dueEvent);
  }
-  static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0,clockScale=1.0;
-#ifdef EYEBREAK_TEST_BUILD
-   clockScale=monotonicScale;
-#endif
+  static DWORD WINAPI work(LPVOID context){auto self=static_cast<Application*>(context);HANDLE events[]={self->stopEvent,self->dueEvent};double nextVisual=0;constexpr double clockScale=schedulerClockScale();
    for(;;){EnterCriticalSection(&self->deadlineLock);double when=self->deadline;LeaveCriticalSection(&self->deadlineLock);
    LONG interval=InterlockedCompareExchange(&self->resizeVisualInterval,0,0);bool resizing=InterlockedCompareExchange(&self->interactiveResize,0,0)!=0&&interval>0;double now=monotonic();if(resizing){if(nextVisual<=0)nextVisual=now+interval/1000.0*clockScale;}else nextVisual=0;
    double wakeAt=when;if(resizing&&(wakeAt<=0||nextVisual<wakeAt))wakeAt=nextVisual;DWORD timeout=wakeAt<=0?INFINITE:DWORD(std::clamp(std::ceil((wakeAt-now)*1000/clockScale),1.0,double(MAXDWORD-1)));
-   DWORD result=WaitForMultipleObjects(2,events,FALSE,timeout);if(result==WAIT_OBJECT_0||result==WAIT_FAILED)return 0;if(result==WAIT_TIMEOUT){double after=monotonic();bool due=false;
-    if(when>0&&after>=when){EnterCriticalSection(&self->deadlineLock);if(self->deadline==when){self->deadline=0;due=true;}LeaveCriticalSection(&self->deadlineLock);}if(due)PostMessageW(self->main,ENGINE_MESSAGE,0,0);
-    LONG currentInterval=InterlockedCompareExchange(&self->resizeVisualInterval,0,0);if(InterlockedCompareExchange(&self->interactiveResize,0,0)!=0&&currentInterval>0&&nextVisual>0&&after>=nextVisual){nextVisual=after+currentInterval/1000.0;if(InterlockedCompareExchange(&self->resizeRefreshPosted,1,0)==0&&!PostMessageW(self->main,RESIZE_REFRESH,0,0))InterlockedExchange(&self->resizeRefreshPosted,0);}}}}
+   DWORD result=WaitForMultipleObjects(2,events,FALSE,timeout);if(result==WAIT_OBJECT_0||result==WAIT_FAILED)return 0;if(result==WAIT_TIMEOUT){double after=monotonic();
+    if(when>0&&after>=when){EnterCriticalSection(&self->deadlineLock);if(self->deadline==when){
+      // Keep a bounded retry if the queue rejects this notification.
+      self->deadline=PostMessageW(self->main,ENGINE_MESSAGE,0,0)?0:after+0.1*clockScale;
+    }LeaveCriticalSection(&self->deadlineLock);}
+    LONG currentInterval=InterlockedCompareExchange(&self->resizeVisualInterval,0,0);if(InterlockedCompareExchange(&self->interactiveResize,0,0)!=0&&currentInterval>0&&nextVisual>0&&after>=nextVisual){nextVisual=after+currentInterval/1000.0*clockScale;if(InterlockedCompareExchange(&self->resizeRefreshPosted,1,0)==0&&!PostMessageW(self->main,RESIZE_REFRESH,0,0))InterlockedExchange(&self->resizeRefreshPosted,0);}}}}
  void changed(){auto snap=engine->snapshot();applyTheme();updateAccessibleTimer();
   if(snap.phase!=Phase::Break)dismissBreak();
   // Operating hours closed during a break the user started: it may finish, but no alarm, notification or snooze outside hours.
@@ -2922,14 +2945,31 @@ public:
    case WM_COMMAND:
     if(HIWORD(w)==BN_CLICKED&&a.sidebarReceivingFocus&&reinterpret_cast<HWND>(l)==a.sidebarReceivingFocus)return 0;
     a.command(LOWORD(w),HIWORD(w));return 0;
-   case WM_TIMER:if(w==RENDER)a.refreshTimerDisplay();else if(w==CHECKPOINT){a.saveTimer();if(a.dirtySettings)a.saveSettings();if(a.historyWriteFailed)a.saveHistory();a.refreshHistoryDate();a.takeUpdateResult();}else if(w==SCROLL)a.stepScroll();
+   case WM_TIMER:if(w==RENDER){a.countdownRefresh.rendered(monotonic());a.refreshTimerDisplay();}else if(w==CHECKPOINT){a.takeUpdateResult();if(!a.quitting){a.saveTimer();if(a.dirtySettings)a.saveSettings();if(a.historyWriteFailed)a.saveHistory();a.refreshHistoryDate();}}else if(w==SCROLL)a.stepScroll();
 #ifdef EYEBREAK_WEBVIEW2
     else if(w==WEB_PREPARE_TIMER&&a.pagePresentation)a.failMainWeb();
 #endif
     return 0;
    case UPDATE_RESULT:a.takeUpdateResult();return 0;
     case DEFERRED_UPDATE:a.dispatchDeferredAutomaticUpdate();return 0;
-    case ENGINE_MESSAGE:if(!a.quitting&&!a.updateExitPending){const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=monotonic();a.tickTimer();if(a.settings.trayAppearance!=0)a.refreshTimerDisplay(false);else a.updateTray();a.schedule(false);a.dispatchDeferredAutomaticUpdate();if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}}return 0;
+   case ENGINE_MESSAGE:
+    if(a.engine&&!a.quitting&&!a.updateExitPending){
+     const double now=monotonic();
+     if(a.updateResultPoll>0&&now>=a.updateResultPoll){
+      a.updateResultPoll=now+2*schedulerClockScale();
+      a.takeUpdateResult();
+      if(a.quitting||a.updateExitPending)return 0;
+     }
+     const bool scheduleDue=a.engine->scheduled()&&a.nextScheduleCheck<=now;
+     a.tickTimer();
+     const bool fallback=a.countdownRefresh.check(now,schedulerClockScale());
+     if(a.settings.trayAppearance!=0||fallback)a.refreshTimerDisplay(false);
+     else a.updateTray();
+     if(fallback&&!a.renderTimerInterval)a.updateRenderTimer();
+     a.schedule(false);a.dispatchDeferredAutomaticUpdate();
+     if(scheduleDue){a.updateAccessibleTimer();a.updateScheduleStatus();if(!a.hidden&&a.page==0)InvalidateRect(hwnd,nullptr,FALSE);}
+    }
+    return 0;
    case WM_APP+3:
     if(a.settingsUnavailable||a.timerUnavailable)a.error(L"Some saved data couldn't be read or backed up safely. The affected files will be left in place. Restart Eye Break Reminder after checking their availability.");
     else a.error(L"Eye Break Reminder saved a recovery copy of damaged data and loaded defaults or a fresh timer.");

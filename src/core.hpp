@@ -150,6 +150,23 @@ struct Snapshot { Phase phase; bool paused; double remaining, duration; std::uin
     bool idle=false, fullscreen=false, pending=false;
     bool counting() const {return !paused&&(phase==Phase::Break||(!held&&!idle&&!pending));}
     double progress() const {return std::clamp(1-remaining/duration,0.0,1.0);} };
+// Track a visible countdown's fallback independently of the primary UI timer.
+// Repeated scheduling must preserve a deadline which is already armed.
+class CountdownRefresh {
+    double deadline=0,lastTick=0;
+public:
+    double schedule(bool visible,double now,double clockScale=1) {
+        if(!visible){deadline=0;lastTick=0;}
+        else if(!deadline)deadline=now+2*clockScale;
+        return deadline;
+    }
+    void rendered(double now){lastTick=now;}
+    bool check(double now,double clockScale=1) {
+        if(!deadline||now<deadline)return false;
+        deadline=now+2*clockScale;
+        return now-lastTick>=1.5*clockScale;
+    }
+};
 class Engine {
     Settings settings;
     std::function<double()> monotonic;
