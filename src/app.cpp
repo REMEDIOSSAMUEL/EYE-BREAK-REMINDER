@@ -2581,7 +2581,7 @@ public:
  CountdownRefresh countdownRefresh;
  double updateResultPoll=0;
  bool visibleCountdown(const Snapshot& s)const{
-  return !engine->isSuspended()&&s.counting()&&((!hidden&&!IsIconic(main)&&page==0)||breakWindow);
+  return !engine->isSuspended()&&s.counting()&&((IsWindowVisible(main)&&!IsIconic(main)&&page==0)||breakWindow);
  }
  static constexpr double schedulerClockScale(){
 #ifdef EYEBREAK_TEST_BUILD
@@ -2886,12 +2886,24 @@ public:
    case WEB_FAILED:
     a.failMainWeb();
     return 0;
-   case WM_SHOWWINDOW:
-    if(!w)a.suspendPagePresentation();
-    else if(a.settingsPane&&!a.hidden&&!IsIconic(hwnd))a.openMainWeb();
-    break;
    case WM_MOVE:a.mainWeb.geometryChanged();break;
 #endif
+   case WM_SHOWWINDOW:
+    if(w)a.hidden=false;
+#ifdef EYEBREAK_WEBVIEW2
+    if(!w)a.suspendPagePresentation();
+    else if(a.settingsPane&&!IsIconic(hwnd))a.openMainWeb();
+#endif
+    break;
+   case WM_WINDOWPOSCHANGED:{
+    // Shell restore can show a tray-hidden window without calling showMain().
+    const auto* position=reinterpret_cast<const WINDOWPOS*>(l);
+    if(a.engine&&position&&(position->flags&(SWP_SHOWWINDOW|SWP_HIDEWINDOW))){
+     if(IsWindowVisible(hwnd)&&!IsIconic(hwnd))a.hidden=false;
+     a.updateRenderTimer();
+    }
+    break;
+   }
    case WM_SIZE:
     if(a.settingsPane&&!a.applyingMainDpi){
      if(w==SIZE_MINIMIZED){
@@ -2899,7 +2911,10 @@ public:
       a.suspendPagePresentation();
 #endif
       if(a.settings.tray)PostMessageW(hwnd,WM_APP+4,0,0);
-     }else a.layout();
+     }else{
+      if(IsWindowVisible(hwnd))a.hidden=false;
+      a.layout();
+     }
      a.updateRenderTimer();
     }
     return 0;
@@ -2995,7 +3010,7 @@ public:
     if(a.settingsUnavailable||a.timerUnavailable)a.error(L"Some saved data couldn't be read or backed up safely. The affected files will be left in place. Restart Eye Break Reminder after checking their availability.");
     else a.error(L"Eye Break Reminder saved a recovery copy of damaged data and loaded defaults or a fresh timer.");
     return 0;
-   case WM_APP+4:a.hideMain();return 0;
+   case WM_APP+4:if(a.settings.tray&&IsIconic(hwnd))a.hideMain();return 0;
    case HISTORY_SAVE_FAILED:if(!a.quitting)a.error(L"History couldn’t be saved. Check available disk space and permissions.");return 0;
     case PREVIEW_REFRESH:a.previewRefreshPosted=false;a.refreshPreview();return 0;
     case RESIZE_REFRESH:InterlockedExchange(&a.resizeRefreshPosted,0);if(!a.quitting&&InterlockedCompareExchange(&a.interactiveResize,0,0)!=0)a.refreshTimerDisplay(false);return 0;

@@ -7,7 +7,8 @@ param(
   [switch]$PickerPersistenceProbe,
   [switch]$TrayAppearanceCoverage,
   [switch]$TrayAppearanceProbe,
-  [switch]$AcceleratedDesktop
+  [switch]$AcceleratedDesktop,
+  [switch]$RequireNativeRestore
 )
 $ErrorActionPreference='Stop'
 if(($TrayAppearanceCoverage-or$TrayAppearanceProbe)-and$ExpectedProductVersion-ne'2.1.0'){throw 'Tray appearance coverage and probes are reserved for the v2.1.0 candidate.'}
@@ -341,9 +342,15 @@ try{
  if($TrayAppearanceProbe){
   [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,6)
   if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'tray-probe-minimize' 0)){throw 'Focused tray probe could not minimize the isolated main window.'}
+  if($RequireNativeRestore -and -not(Wait-Until {-not [EBR_SOAK_NATIVE]::IsWindowVisible($script:main)} 5 'tray-probe-hidden' 0)){throw 'Focused tray probe did not observe the real minimize-to-tray transition.'}
   [void][EBR_SOAK_NATIVE]::ShowWindow($script:main,9)
   if(-not(Wait-Until {[EBR_SOAK_NATIVE]::IsWindowVisible($script:main)-and-not[EBR_SOAK_NATIVE]::IsIconic($script:main)} 5 'tray-probe-restore' 0)){throw 'Focused tray probe could not restore the isolated main window.'}
   Check $true 'Focused tray probe restored the isolated main window before switching appearances'
+  if($RequireNativeRestore){
+   if(-not [EBR_SOAK_NATIVE]::Click([EBR_SOAK_NATIVE]::ChildById($script:main,21))){throw 'Reset control was unavailable after native restore.'}
+   $initial=CountdownSeconds
+   Check ($initial-ge55 -and (Wait-Until {(CountdownSeconds)-lt$initial} 8 'tray-native-restore-countdown' 0)) 'Original mode refreshed naturally after native restore without the app activation message'
+  }
   Set-TrayAppearance 1 0
   $numericalHidden=Measure-HiddenTray 20 0
   Set-TrayAppearance 2 0

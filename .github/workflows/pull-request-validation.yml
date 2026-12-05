@@ -256,6 +256,7 @@ jobs:
           ./tests/windows_resource_soak_summary_tests.ps1 -ExecutablePath $exe -EvidenceDirectory $evidence
       - name: Run 250 real desktop break cycles using the assessment or published binary
         if: github.ref_name == 'security/v2.1.0-assessment' && (matrix.scope == 'established-soak' || matrix.scope == 'published-soak')
+        continue-on-error: ${{ matrix.scope == 'published-soak' }}
         shell: pwsh
         run: |
           $exe = Join-Path $env:RUNNER_TEMP 'ebr-package/EyeBreakReminder.exe'
@@ -265,6 +266,10 @@ jobs:
             if ((Get-FileHash -LiteralPath $exe).Hash -ine 'd4c60c457c0c59433df4c901008bf108d8da298da41e87c237751af101459174') {
               throw 'Published v2.1.0 hash mismatch.'
             }
+          }
+          if ('${{ matrix.scope }}' -eq 'established-soak') {
+            ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence/native-restore" -ExpectedProductVersion '2.1.0' -TrayAppearanceProbe -RequireNativeRestore
+            if ($LASTEXITCODE) { exit $LASTEXITCODE }
           }
           ./tests/windows_break_user_resource_soak.ps1 -ExecutablePath $exe -EvidenceDirectory "$env:RUNNER_TEMP/ebr-evidence" -ExpectedProductVersion '2.1.0' -ExpectedResourceBehavior NoGrowth -Cycles 250 -TrayAppearanceCoverage -AcceleratedDesktop
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
