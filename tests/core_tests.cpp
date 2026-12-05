@@ -44,6 +44,18 @@ int main(int argc,char**argv){
    expect(refresh.schedule(false,f.mono,clockScale)==0&&!refresh.check(f.mono+4*clockScale,clockScale),"hidden countdown cancels fallback");
   }
  }
+ block("persistence warning suppression resets after recovery");
+ {
+  SaveWarningState settingsWarning,timerWarning;
+  combination();expect(settingsWarning.failed(true),"first eligible settings failure is reported");
+  combination();expect(!settingsWarning.failed(true),"repeated settings failures are coalesced");
+  combination();expect(timerWarning.failed(true),"timer failures have independent warning state");
+  settingsWarning.succeeded();
+  combination();expect(settingsWarning.failed(true),"a new settings failure is reported after a successful save");
+  SaveWarningState deferredWarning;
+  combination();expect(!deferredWarning.failed(false),"shutdown or lock suppression does not show a warning");
+  combination();expect(deferredWarning.failed(true),"a suppressed failure does not hide a later eligible warning");
+ }
  block("theme palette contrast and Windows preference resolution");
  for(auto mode:{theme::Mode::Light,theme::Mode::Dark,theme::Mode::HighContrastDark,theme::Mode::HighContrastLight}){
   const auto palette=theme::resolve(mode,false);combination();expect(theme::contrastRatio(palette.foreground,palette.background)>=4.5,"normal text reaches AA contrast against the theme background");

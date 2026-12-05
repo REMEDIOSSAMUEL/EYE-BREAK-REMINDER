@@ -135,7 +135,7 @@ public:
  Settings settings;std::unique_ptr<Engine> engine;std::unique_ptr<Audio> audio;std::vector<Record> history;bool historyUnavailable=false,historyWriteFailed=false;
  std::array<COLORREF,16> pickerCustomColors{{RGB(255,255,255),RGB(192,192,192),RGB(128,128,128),RGB(0,0,0),RGB(255,0,0),RGB(128,0,0),RGB(255,255,0),RGB(128,128,0),RGB(0,255,0),RGB(0,128,0),RGB(0,255,255),RGB(0,128,128),RGB(0,0,255),RGB(0,0,128),RGB(255,0,255),RGB(128,0,128)}};
  std::vector<Control> controls;std::array<HWND,4> nav{};std::array<HWND,SECTION_COUNT> sectionNav{};int settingsSection=0,previousSettingsSection=0,buildSection=0;HWND settingsPane{},sectionPicker{};std::vector<Monitor> displays;
- Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false,saveWarned=false;
+ Colors colors;std::wstring directory;UINT dpi=96,breakDpi=96;double textScale=1;bool hidden=false,locked=false,sleeping=false,quitting=false,quietBreak=false,loading=false,trayAdded=false,dirtySettings=false;SaveWarningState settingsSaveWarning,timerSaveWarning;
  int page=0,settingsHeight=0,breakHeight=0,settingsApplied=INT_MIN,breakApplied=INT_MIN;TimerPresentation timerPresentation;UINT renderTimerInterval=0;std::uint64_t notifiedCycle=0,alarmedCycle=0;NOTIFYICONDATAW trayData{};HICON trayDynamicIcon{},trayPreviewNumber{},trayPreviewRing{};std::wstring trayTooltipCache,trayIconCache,trayPreviewOriginalData,trayPreviewNumberData,trayPreviewRingData;int trayPreviewDpi=0;COLORREF trayPreviewAccent=0;double trayIconRetryAt=0;
  ScrollModel settingsScroller,breakScroller;
  std::array<double,SECTION_COUNT> settingsScrollDips{};
@@ -299,10 +299,10 @@ public:
   const std::wstring value=wide(theme::formatHexColor(themeColor(accentSwatch(work))));DrawTextW(draw->hDC,value.c_str(),-1,&text,DT_LEFT|DT_VCENTER|DT_SINGLELINE|DT_NOPREFIX);
   RestoreDC(draw->hDC,saved);return true;
  }
- bool saveFile(const wchar_t* name,const std::string&content){if(writeAtomic(directory+L"\\"+name,content))return true;if(!saveWarned&&!locked&&!sleeping&&!quitting){saveWarned=true;error(L"Your changes couldn't be saved. Check that your device has free space and try again.");}return false;}
+ bool saveFile(const wchar_t* name,const std::string&content,SaveWarningState&warning){if(writeAtomic(directory+L"\\"+name,content)){warning.succeeded();return true;}if(warning.failed(!locked&&!sleeping&&!quitting))error(L"Your changes couldn't be saved. Check that your device has free space and try again.");return false;}
  bool settingsUnavailable=false,timerUnavailable=false;
- void saveSettings(){captureBounds();dirtySettings=!settingsUnavailable&&!saveFile(L"settings.ini",encodeSettings(settings));}
- void saveTimer(){if(!timerUnavailable)saveFile(L"timer.dat",encodeTimer(engine->save()));}
+ void saveSettings(){captureBounds();dirtySettings=!settingsUnavailable&&!saveFile(L"settings.ini",encodeSettings(settings),settingsSaveWarning);}
+ void saveTimer(){if(!timerUnavailable)saveFile(L"timer.dat",encodeTimer(engine->save()),timerSaveWarning);}
  void saveHistory(){
   if(writeAtomic(directory+L"\\history.dat",encodeHistory(history))){
    historyWriteFailed=false;

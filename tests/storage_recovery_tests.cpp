@@ -1,16 +1,26 @@
 #include "../src/windows_services.hpp"
 #include <iostream>
-#include <objbase.h>
 
 int main() {
     using namespace eye::win;
-    GUID id{};
-    wchar_t name[40]{}, temp[MAX_PATH]{};
-    const DWORD length = GetTempPathW(DWORD(std::size(temp)), temp);
-    if (!length || length >= std::size(temp) || FAILED(CoCreateGuid(&id)) ||
-        !StringFromGUID2(id, name, int(std::size(name)))) return 2;
-    const auto root = std::filesystem::path(temp) / (std::wstring(L"ebr-storage-") + name);
-    if (!std::filesystem::create_directory(root)) return 2;
+    wchar_t configured[32768]{};
+    const DWORD length = GetEnvironmentVariableW(L"EBR_TEST_ROOT", configured, DWORD(std::size(configured)));
+    if (!length || length >= std::size(configured)) return 2;
+    const auto root = std::filesystem::path(configured);
+    if (!root.is_absolute() || root.filename().empty()) return 2;
+    std::error_code pathError;
+    const auto workspace = std::filesystem::weakly_canonical(std::filesystem::current_path(), pathError);
+    if (pathError) return 2;
+    const auto parent = std::filesystem::weakly_canonical(root.parent_path(), pathError);
+    if (pathError) return 2;
+    const auto relativeParent = parent.lexically_relative(workspace);
+    if (relativeParent.empty()) return 2;
+    for (const auto& part : relativeParent) if (part == L"..") return 2;
+    const DWORD parentAttributes = GetFileAttributesW(parent.c_str());
+    // Canonical containment above rejects a junction that escapes the checkout while allowing
+    // workspace directories managed by cloud-sync providers to carry their own reparse tag.
+    if (parentAttributes == INVALID_FILE_ATTRIBUTES || !(parentAttributes & FILE_ATTRIBUTE_DIRECTORY) ||
+        !CreateDirectoryW(root.c_str(), nullptr)) return 2;
 
     unsigned checks = 0, failures = 0;
     const auto check = [&](bool passed, const char* description) {

@@ -1,5 +1,6 @@
 Unicode true
 Target x86-unicode
+!define MUI_CUSTOMFUNCTION_ABORT EBR_InstallAbortCleanup
 !include "MUI2.nsh"
 !include "LogicLib.nsh"
 !include "nsDialogs.nsh"
@@ -99,6 +100,11 @@ Var UnKeepDataRadio
 Var UnRemoveDataRadio
 Var UnRemoveUserData
 Var InstallMutex
+Var StageExe
+Var StageReadme
+Var StagePrivacy
+Var StageVerification
+Var StageUninstaller
 Function .onInit
   SetRegView 64
   ${IfNot} ${IsNativeAMD64}
@@ -369,22 +375,45 @@ Section "Eye Break Reminder (required)" MainSection
   ClearErrors
   SetOutPath "$INSTDIR"
   IfErrors install_files_failed
-  GetTempFileName $4 "$INSTDIR"
+  ; Stage every required file on the destination volume before changing the installed files.
+  GetTempFileName $StageExe "$INSTDIR"
   IfErrors install_files_failed
-  File "/oname=$4" "${EB_APPLICATION_EXE}"
+  File "/oname=$StageExe" "${EB_APPLICATION_EXE}"
   IfErrors install_files_failed
-  ; Commit the completed image in the destination directory without truncating the live executable.
-  System::Call 'kernel32::MoveFileExW(w r4, w "$INSTDIR\EyeBreakReminder.exe", i 9) i.r5'
+  GetTempFileName $StageReadme "$INSTDIR"
+  IfErrors install_files_failed
+  File "/oname=$StageReadme" "${EB_PROJECT_ROOT}\README.md"
+  IfErrors install_files_failed
+  GetTempFileName $StagePrivacy "$INSTDIR"
+  IfErrors install_files_failed
+  File "/oname=$StagePrivacy" "${EB_PROJECT_ROOT}\docs\PRIVACY.md"
+  IfErrors install_files_failed
+  GetTempFileName $StageVerification "$INSTDIR"
+  IfErrors install_files_failed
+  File "/oname=$StageVerification" "${EB_PROJECT_ROOT}\docs\VERIFICATION.md"
+  IfErrors install_files_failed
+  GetTempFileName $StageUninstaller "$INSTDIR"
+  IfErrors install_files_failed
+  WriteUninstaller "$StageUninstaller"
+  IfErrors install_files_failed
+  ; Commit ancillary files first. The executable is the final payload commit, so no later extraction or
+  ; uninstaller write can fail after the new executable becomes live.
+  System::Call 'kernel32::MoveFileExW(w "$StageReadme", w "$INSTDIR\README.md", i 9) i.r5'
   StrCmp $5 0 install_files_failed
-  StrCpy $4 ""
-  File "${EB_PROJECT_ROOT}\README.md"
-  IfErrors install_files_failed
-  File "${EB_PROJECT_ROOT}\docs\PRIVACY.md"
-  IfErrors install_files_failed
-  File "${EB_PROJECT_ROOT}\docs\VERIFICATION.md"
-  IfErrors install_files_failed
-  WriteUninstaller "$INSTDIR\Uninstall.exe"
-  IfErrors install_files_failed
+  StrCpy $StageReadme ""
+  System::Call 'kernel32::MoveFileExW(w "$StagePrivacy", w "$INSTDIR\PRIVACY.md", i 9) i.r5'
+  StrCmp $5 0 install_files_failed
+  StrCpy $StagePrivacy ""
+  System::Call 'kernel32::MoveFileExW(w "$StageVerification", w "$INSTDIR\VERIFICATION.md", i 9) i.r5'
+  StrCmp $5 0 install_files_failed
+  StrCpy $StageVerification ""
+  System::Call 'kernel32::MoveFileExW(w "$StageUninstaller", w "$INSTDIR\Uninstall.exe", i 9) i.r5'
+  StrCmp $5 0 install_files_failed
+  StrCpy $StageUninstaller ""
+  ; Replace the completed image atomically without truncating it if the executable is locked.
+  System::Call 'kernel32::MoveFileExW(w "$StageExe", w "$INSTDIR\EyeBreakReminder.exe", i 9) i.r5'
+  StrCmp $5 0 install_files_failed
+  StrCpy $StageExe ""
   CreateDirectory "$SMPROGRAMS\Eye Break Reminder"
   CreateShortcut "$SMPROGRAMS\Eye Break Reminder\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0
   WriteRegStr HKCU "Software\EyeBreakReminder" "InstallDir" "$INSTDIR"
@@ -400,13 +429,34 @@ Section "Eye Break Reminder (required)" MainSection
   ${EndIf}
   Goto install_done
   install_files_failed:
-    StrCmp $4 "" +2
-    Delete "$4"
-    MessageBox MB_OK|MB_ICONSTOP "Eye Break Reminder could not write its application files. Close the application and check the destination permissions and free space before trying again." /SD IDOK
+    StrCmp $StageExe "" +2
+    Delete "$StageExe"
+    StrCmp $StageReadme "" +2
+    Delete "$StageReadme"
+    StrCmp $StagePrivacy "" +2
+    Delete "$StagePrivacy"
+    StrCmp $StageVerification "" +2
+    Delete "$StageVerification"
+    StrCmp $StageUninstaller "" +2
+    Delete "$StageUninstaller"
+    MessageBox MB_OK|MB_ICONSTOP "Setup could not complete the file update. The application executable was not replaced. Check the destination permissions and free space, then try again." /SD IDOK
     SetErrorLevel 22
     Abort
   install_done:
 SectionEnd
+Function EBR_InstallAbortCleanup
+  ; Cancellation can happen between staged File operations. Remove only this install transaction's private temporary files.
+  StrCmp $StageExe "" +2
+  Delete "$StageExe"
+  StrCmp $StageReadme "" +2
+  Delete "$StageReadme"
+  StrCmp $StagePrivacy "" +2
+  Delete "$StagePrivacy"
+  StrCmp $StageVerification "" +2
+  Delete "$StageVerification"
+  StrCmp $StageUninstaller "" +2
+  Delete "$StageUninstaller"
+FunctionEnd
 Section /o "Desktop shortcut" DesktopSection
   SetShellVarContext current
   CreateShortcut "$DESKTOP\Eye Break Reminder.lnk" "$INSTDIR\EyeBreakReminder.exe" "" "$INSTDIR\EyeBreakReminder.exe" 0

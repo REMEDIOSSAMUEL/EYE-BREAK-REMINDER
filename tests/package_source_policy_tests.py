@@ -49,6 +49,8 @@ checks = {
             "docs/V1.4.0_ACCEPTANCE_MATRIX.json",
             "docs/V1.4.0_FINAL_COMPLETION_AUDIT.md",
             "docs/V1.4.0_FINAL_PRE_RELEASE_VERIFICATION.md",
+            "docs/V2.1.1_RELEASE_READINESS.md",
+            "docs/V2.1.1_RELEASE_PROVENANCE.md",
         )
     ),
     "include public acceptance workflow": included(
@@ -92,6 +94,12 @@ checks = {
             "docs/V1.4.0_AUTONOMOUS_COMPLETION_PROGRESS.md",
             "docs/V1.4.0_ACCEPTANCE_MATRIX.json",
             "docs/V1.4.0_FINAL_COMPLETION_AUDIT.md",
+        )
+    ),
+    "verifier excludes self-referential v2.1.1 release evidence": all(
+        f"Path('{path}')" in verify_source for path in (
+            "docs/V2.1.1_RELEASE_READINESS.md",
+            "docs/V2.1.1_RELEASE_PROVENANCE.md",
         )
     ),
 }

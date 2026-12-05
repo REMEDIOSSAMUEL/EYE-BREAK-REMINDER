@@ -415,6 +415,28 @@ int runHttpsInterruption(int argc,char**argv){
 }
 }
 
+static std::filesystem::path configuredUpdaterTestRoot(){
+    wchar_t configured[32768]{};
+    const DWORD length=GetEnvironmentVariableW(L"EBR_TEST_ROOT",configured,DWORD(std::size(configured)));
+    if(length&&length<std::size(configured))return std::filesystem::path(configured);
+    if(length>=std::size(configured))return {};
+    return std::filesystem::current_path()/"build"/"updater-windows-tests";
+}
+static bool createUpdaterTestRoot(std::filesystem::path&folder){
+    folder=configuredUpdaterTestRoot();
+    if(folder.empty()||!folder.is_absolute()||folder.filename().empty())return false;
+    std::error_code error;
+    const auto workspace=std::filesystem::weakly_canonical(std::filesystem::current_path(),error);
+    if(error)return false;
+    const auto parent=std::filesystem::weakly_canonical(folder.parent_path(),error);
+    if(error)return false;
+    const auto relative=parent.lexically_relative(workspace);
+    if(relative.empty())return false;
+    for(const auto&part:relative)if(part==L"..")return false;
+    if(!eye::updates::safeStagingDirectory(parent.wstring()))return false;
+    return CreateDirectoryW(folder.c_str(),nullptr)!=FALSE;
+}
+
 int main(int argc,char**argv){
     if(argc==6&&std::string(argv[1])=="--verify-production-manifest")return verifyProductionManifestFiles(argv[2],argv[3],argv[4],argv[5]);
     if(argc==3&&std::string(argv[1])=="--hold-test-coordinator-mutex")return holdTestCoordinatorMutex(argv[2]);
@@ -439,21 +461,23 @@ int main(int argc,char**argv){
         return ok&&removed?0:1;
     }
     if(argc==2&&std::string(argv[1])=="--invalid-temp-root"){
-        const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
-        if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated test folder must be new; refusing to reuse or remove it\n";return 1;}
+        std::filesystem::path folder;
+        if(!createUpdaterTestRoot(folder)){std::cerr<<"FAIL: updater test root must be a new child of a non-reparse checkout directory\n";return 1;}
         const bool ok=testInvalidTemporaryRoot(folder.wstring());
-        if(ok)std::cout<<"PASS: "<<assertions<<" invalid temporary-root assertion executed.\n";
-        return ok?0:1;
+        const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        if(ok&&removed)std::cout<<"PASS: "<<assertions<<" invalid temporary-root assertion executed.\n";
+        return ok&&removed?0:1;
     }
     if(argc==2&&std::string(argv[1])=="--repeat-sha256"){
-        const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
-        if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated test folder must be new; refusing to reuse or remove it\n";return 1;}
-        const bool ok=testRepeatedPayloadVerification(folder.wstring());RemoveDirectoryW(folder.c_str());
-        if(ok)std::cout<<"PASS: "<<assertions<<" repeated payload verification assertion executed.\n";
-        return ok?0:1;
+        std::filesystem::path folder;
+        if(!createUpdaterTestRoot(folder)){std::cerr<<"FAIL: updater test root must be a new child of a non-reparse checkout directory\n";return 1;}
+        const bool ok=testRepeatedPayloadVerification(folder.wstring());
+        const bool removed=RemoveDirectoryW(folder.c_str())!=FALSE;
+        if(ok&&removed)std::cout<<"PASS: "<<assertions<<" repeated payload verification assertion executed.\n";
+        return ok&&removed?0:1;
     }
-    const auto folder=std::filesystem::current_path()/"build"/"updater-windows-tests";
-    if(!CreateDirectoryW(folder.c_str(),nullptr)){std::cerr<<"FAIL: isolated test folder must be new; refusing to reuse or remove it\n";return 1;}
+    std::filesystem::path folder;
+    if(!createUpdaterTestRoot(folder)){std::cerr<<"FAIL: updater test root must be a new child of a non-reparse checkout directory\n";return 1;}
     const std::wstring stage=folder.wstring();bool ok=true;
     ok&=testSignedManifestVerification();
     ok&=check(eye::updates::safeStagingDirectory(stage),"isolated staging directory is a regular non-reparse path");

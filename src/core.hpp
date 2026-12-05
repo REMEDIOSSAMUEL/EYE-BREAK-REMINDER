@@ -145,6 +145,14 @@ struct Settings {
 struct Record { std::int64_t at=0; bool completed=false; double seconds=0; };
 struct Saved { int phase=0; bool paused=false; double remaining=1200, duration=1200; std::uint64_t cycle=1; std::int64_t at=0;
     bool idle=false; std::int64_t pendingSince=0; };
+// Coalesces repeated persistence warnings while a save remains broken, and lets a later independent failure be reported after
+// storage has recovered. `canShow` keeps shutdown, lock and sleep suppression from consuming the next user-visible warning.
+class SaveWarningState {
+    bool shown_=false;
+public:
+    bool failed(bool canShow){if(!canShow||shown_)return false;shown_=true;return true;}
+    void succeeded(){shown_=false;}
+};
 // `paused` is the user's Pause (or lock pause); `held` means the operating schedule is closed. They are independent.
 struct Snapshot { Phase phase; bool paused; double remaining, duration; std::uint64_t cycle; bool held;
     bool idle=false, fullscreen=false, pending=false;
